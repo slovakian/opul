@@ -65,6 +65,19 @@ features:
     added: 2026-11-17
     updated: 2026-11-17
 
+  - id: pause-all-resume-all
+    title: Pause all and resume all
+    category: ui
+    source: competitor:transmission
+    status: planned
+    priority: p2
+    summary: Pause every running download at once and resume them all later with one command.
+    notes: "Per-item pause and resume exist for torrents, media, and direct files. The app menu, the keyboard shortcuts (Command-N, Command-comma, Command-F), and the Rust commands (Pause and Resume, each for one download) have no global pause or resume. This should cover torrents, media, and direct downloads, and live in the app menu with a keyboard shortcut. ADR 0004 still applies: quitting stops transfers. This is not a background or menu-bar feature. Transmission, qBittorrent, Motrix, Folx, Free Download Manager and Convoy all offer a global Pause All / Resume All."
+    reason: null
+    issue: null
+    added: 2026-11-30
+    updated: 2026-11-30
+
   - id: appearance
     title: Appearance
     category: ui

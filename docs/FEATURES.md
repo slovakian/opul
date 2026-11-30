@@ -26,10 +26,10 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `shipped`     |     32 |
 | `partial`     |     14 |
 | `in-progress` |      0 |
-| `planned`     |      2 |
+| `planned`     |      3 |
 | `idea`        |     18 |
 | `wont-do`     |      4 |
-| **Total**     | **70** |
+| **Total**     | **71** |
 
 ## Torrent
 
@@ -191,6 +191,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `library-search-and-filters` | Search and status filters | `shipped` | — | `opul-original` | Search the library and narrow it to all, active, finished, paused, or failed downloads. |
 | `show-in-finder` | Show in Finder | `shipped` | — | `opul-original` | Reveal a finished download's file in Finder. |
 | `guided-browser` | Guided browser | `partial` | — | `competitor:downie` | Open a page, sign in, and pick a media file Opul saw while you browsed. |
+| `pause-all-resume-all` | Pause all and resume all | `planned` | p2 | `competitor:transmission` | Pause every running download at once and resume them all later with one command. |
 
 ### Details
 
@@ -202,6 +203,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **Search and status filters** (`library-search-and-filters`) — Command-F focuses the search field.
 - **Show in Finder** (`show-in-finder`) — The action is offered when the download has output Opul can reveal.
 - **Guided browser** (`guided-browser`) — The Rust core can classify observations and download a chosen candidate with scoped cookies. ADR 0022 describes a WebKit browser. The Tauri app has no guided-browser window and does not call that API.
+- **Pause all and resume all** (`pause-all-resume-all`) — Per-item pause and resume exist for torrents, media, and direct files. The app menu, the keyboard shortcuts (Command-N, Command-comma, Command-F), and the Rust commands (Pause and Resume, each for one download) have no global pause or resume. This should cover torrents, media, and direct downloads, and live in the app menu with a keyboard shortcut. ADR 0004 still applies: quitting stops transfers. This is not a background or menu-bar feature. Transmission, qBittorrent, Motrix, Folx, Free Download Manager and Convoy all offer a global Pause All / Resume All.
 
 ## System
 
