@@ -25,3 +25,16 @@ features:
     issue: null
     added: 2026-11-17
     updated: 2026-11-17
+
+  - id: batch-link-paste
+    title: Paste a list of links
+    category: direct-download
+    source: qbittorrent
+    status: planned
+    priority: p2
+    summary: Paste a list of links and Opul adds each one as its own download.
+    notes: "The New Download field adds one magnet or one http(s) link in the selected workspace. A second line is search and is not reported. Each pasted line should become its own download, using the existing link-kind detection. An unrecognized line should be reported, not dropped. A playlist URL already becomes one download per entry. qBittorrent's Add torrent links dialog takes one link per line. Motrix's New Task takes one URL per line. Free Download Manager, Folx and Downie accept multiple pasted links. Harbor lists batch downloads: paste multiple links and add the supported downloads in one step."
+    reason: null
+    issue: null
+    added: 2026-12-07
+    updated: 2026-12-07
