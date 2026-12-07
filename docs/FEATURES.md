@@ -26,10 +26,10 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `shipped`     |     32 |
 | `partial`     |     14 |
 | `in-progress` |      0 |
-| `planned`     |      3 |
+| `planned`     |      4 |
 | `idea`        |     18 |
 | `wont-do`     |      4 |
-| **Total**     | **71** |
+| **Total**     | **72** |
 
 ## Torrent
 
@@ -153,11 +153,13 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | --- | --- | --- | --- | --- | --- |
 | `direct-http-downloads` | Direct HTTP downloads | `shipped` | — | `opul-original` | Paste a direct file link and Opul saves that file without video tools. |
 | `link-kind-detection` | Link kind detection | `shipped` | — | `opul-original` | Opul treats magnets and .torrent links as torrents, common file suffixes as files, and asks when a link is ambiguous. |
+| `batch-link-paste` | Paste a list of links | `planned` | p2 | `qbittorrent` | Paste a list of links and Opul adds each one as its own download. |
 
 ### Details
 
 - **Direct HTTP downloads** (`direct-http-downloads`) — Compatible video, audio, image, and subtitle responses use a Rust HTTP path with resumable partials, bounded redirects, a media-type check, and a collision-safe name. Format selection and post-processing stay on yt-dlp.
 - **Link kind detection** (`link-kind-detection`) — The prompt offers File, Video or playlist, or Torrent. Video is unavailable until video tools are turned on.
+- **Paste a list of links** (`batch-link-paste`) — The New Download field adds one magnet or one http(s) link in the selected workspace. A second line is search and is not reported. Each pasted line should become its own download, using the existing link-kind detection. An unrecognized line should be reported, not dropped. A playlist URL already becomes one download per entry. qBittorrent's Add torrent links dialog takes one link per line. Motrix's New Task takes one URL per line. Free Download Manager, Folx and Downie accept multiple pasted links. Harbor lists batch downloads: paste multiple links and add the supported downloads in one step.
 
 ## Organization
 
