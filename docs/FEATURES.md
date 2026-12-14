@@ -26,10 +26,10 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `shipped`     |     32 |
 | `partial`     |     14 |
 | `in-progress` |      0 |
-| `planned`     |      3 |
+| `planned`     |      4 |
 | `idea`        |     18 |
 | `wont-do`     |      4 |
-| **Total**     | **71** |
+| **Total**     | **72** |
 
 ## Torrent
 
@@ -51,6 +51,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `move-finished-files` | Move finished files | `partial` | — | `qbittorrent` | Move a finished download into another saved folder. |
 | `torrent-trackers` | Tracker list | `partial` | — | `qbittorrent` | See the trackers a torrent announced, and open one. |
 | `trash-on-remove` | Trash files on remove | `partial` | — | `qbittorrent` | Delete a download's files when you remove it from the library. |
+| `add-paused` | Add downloads paused | `planned` | p2 | `qbittorrent` | Add a torrent without starting it, so you can review it and start it when you want. |
 | `torrent-file-association` | Open .torrent files from Finder | `planned` | p0 | `qbittorrent` | Double-click a .torrent file or drop it on the Dock icon to add it to Opul. |
 | `magnet-handler` | Open magnet links from the browser | `planned` | p0 | `qbittorrent` | Click a magnet link anywhere and Opul opens it, shows the files, and lets you pick a workspace. |
 | `active-torrent-limit` | Active torrent limit | `idea` | — | `qbittorrent` | Queue torrents so only a chosen number download or seed at once. |
@@ -90,6 +91,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **Move finished files** (`move-finished-files`) — The state machine can record a move the shell already did. The desktop commands do not offer it. ADR 0027 says moving a finished torrent is not offered yet.
 - **Tracker list** (`torrent-trackers`) — The inspector lists tracker URLs. Adding, removing, or editing trackers is not offered.
 - **Trash files on remove** (`trash-on-remove`) — The core can trash output it verified. The desktop command always keeps files, and the confirmation says they stay on disk.
+- **Add downloads paused** (`add-paused`) — A magnet, a chosen .torrent, or a remote .torrent URL always starts immediately. The download is created queued, which starts the transfer. The engine stores user_paused false and adds it with default session options, so librqbit's paused flag stays false, then resume runs. Magnets and remote URLs list files only as an internal step before that add. Pause applies only after the download is in the library. Nothing adds a torrent stopped. This should fit the torrent review sheet planned for magnet-handler and torrent-file-association, and could later extend to media and direct downloads.
 - **Open .torrent files from Finder** (`torrent-file-association`) — Needs a fileAssociations entry for .torrent (application/x-bittorrent) and handling of opened file paths at launch and while running. Dropping a .torrent onto the window does not add it. Nothing listens for a file drop, and the only intake is the Open .torrent picker.
 - **Open magnet links from the browser** (`magnet-handler`) — Needs tauri-plugin-deep-link with the magnet scheme in the bundle config, single-instance forwarding to the running app, and a first-run or Settings prompt to make Opul the default magnet app. Transmission, qBittorrent, and Folx all support this.
 - **Active torrent limit** (`active-torrent-limit`) — The concurrent-download setting applies to video pages and direct files, not to a torrent queue.
