@@ -377,6 +377,19 @@ features:
     added: 2026-11-17
     updated: 2026-11-17
 
+  - id: add-paused
+    title: Add downloads paused
+    category: torrent
+    source: qbittorrent
+    status: planned
+    priority: p2
+    summary: Add a torrent without starting it, so you can review it and start it when you want.
+    notes: "A magnet, a chosen .torrent, or a remote .torrent URL always starts immediately. The download is created queued, which starts the transfer. The engine stores user_paused false and adds it with default session options, so librqbit's paused flag stays false, then resume runs. Magnets and remote URLs list files only as an internal step before that add. Pause applies only after the download is in the library. Nothing adds a torrent stopped. This should fit the torrent review sheet planned for magnet-handler and torrent-file-association, and could later extend to media and direct downloads."
+    reason: null
+    issue: null
+    added: 2026-12-14
+    updated: 2026-12-14
+
   - id: seeding-switch
     title: Seeding switch
     category: torrent
