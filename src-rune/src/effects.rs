@@ -58,7 +58,7 @@ pub fn horizontal_width(
         track = track.child(fill);
     }
     if motion == BarMotion::Sheen && !reduced && value != Some(1.0) {
-        track = track.child(sheen(key, value, theme, false));
+        track = track.child(sheen(key, value, theme, false, width));
     }
     track
 }
@@ -251,7 +251,7 @@ fn layer(key: String, active: bool, pop: bool, reduced: bool, child: El) -> El {
     layer
 }
 
-fn sheen(key: &str, value: Option<f32>, theme: &Theme, ring: bool) -> El {
+fn sheen(key: &str, value: Option<f32>, theme: &Theme, ring: bool, width: f32) -> El {
     let start = value.unwrap_or(0.0).clamp(0.0, 1.0);
     let (period, from, to) = if value.is_some() {
         (6.0, [1.0, 0.0], [-1.0, 0.0])
@@ -266,12 +266,8 @@ fn sheen(key: &str, value: Option<f32>, theme: &Theme, ring: bool) -> El {
         0.10
     };
     el().key(format!("{key}-empty"))
-        .absolute(start * if ring { RING } else { BAR_W }, 0.0)
-        .w(if ring {
-            RING * (1.0 - start)
-        } else {
-            BAR_W * (1.0 - start)
-        })
+        .absolute(start * width, 0.0)
+        .w(width * (1.0 - start))
         .h_full()
         .clip_soft(0.0)
         .a11y_hidden()
@@ -294,7 +290,7 @@ fn sheen(key: &str, value: Option<f32>, theme: &Theme, ring: bool) -> El {
 }
 
 fn circular_sheen(key: &str, theme: &Theme) -> El {
-    sheen(key, None, theme, true).child(
+    sheen(key, None, theme, true, RING).child(
         el().key(format!("{key}-hole"))
             .absolute(RING_STROKE, RING_STROKE)
             .size(RING - RING_STROKE * 2.0, RING - RING_STROKE * 2.0)
@@ -307,6 +303,7 @@ fn circular_sheen(key: &str, theme: &Theme) -> El {
 fn text_shimmer(id: &str, label: &str, color: Color, theme: &Theme) -> El {
     col()
         .key(format!("status-text-{id}"))
+        .label(label)
         .h(16.0)
         .child(
             text(label)
@@ -343,6 +340,7 @@ fn text_shimmer(id: &str, label: &str, color: Color, theme: &Theme) -> El {
 
 fn seeding_shimmer(id: &str, label: &str, color: Color, theme: &Theme) -> El {
     el().key(format!("status-text-{id}"))
+        .label(label)
         .h(16.0)
         .w(120.0)
         .child(
@@ -414,7 +412,10 @@ fn ring_canvas(key: String, fraction: f32, color: Color, size: f32, stroke: f32)
         .size(size, size)
 }
 
-fn ring_shape(fraction: f32, color: Color, size: f32, stroke: f32) -> Shape {
+pub(crate) fn ring_shape(fraction: f32, color: Color, size: f32, stroke: f32) -> Shape {
+    if fraction <= 0.0 {
+        return Shape::new();
+    }
     let radius = (size - stroke) / 2.0;
     let center = size / 2.0;
     let sweep = fraction.clamp(0.0, 1.0) * std::f32::consts::TAU;
@@ -431,24 +432,7 @@ fn ring_shape(fraction: f32, color: Color, size: f32, stroke: f32) -> Shape {
     }
     if fraction >= 0.999 {
         Shape::new().stroke_with(points, true, stroke, rune::LineCap::Round, color)
-    } else if fraction <= 0.0 {
-        Shape::new().stroke_with(
-            circle_points(center, radius, 32),
-            true,
-            stroke,
-            rune::LineCap::Round,
-            color,
-        )
     } else {
         Shape::new().stroke(points, stroke, color)
     }
-}
-
-fn circle_points(center: f32, radius: f32, steps: usize) -> Vec<[f32; 2]> {
-    (0..=steps)
-        .map(|i| {
-            let angle = std::f32::consts::TAU * (i as f32 / steps as f32);
-            [center + radius * angle.cos(), center + radius * angle.sin()]
-        })
-        .collect()
 }

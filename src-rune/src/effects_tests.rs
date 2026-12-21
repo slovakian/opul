@@ -1,10 +1,13 @@
 use super::*;
+use crate::effects::{horizontal_width, ring_shape};
 use crate::fixtures;
 use crate::row::{
-    BarMotion, CompletionPhase, Slot, is_getting_file_info, is_resuming, is_stalled, row_view,
+    BarMotion, BarView, CompletionPhase, Slot, is_getting_file_info, is_resuming, is_stalled,
+    row_view,
 };
-use crate::theme::Look;
+use crate::theme::{Look, Theme};
 use opul_core::{MachineDownload, MachineDownloadState, MachineSource};
+use rune::{Color, Cx, El, Env, Runtime, Shape};
 
 fn keyed(app: &Harness, key: &str) -> rune::ElementInfo {
     app.rt
@@ -313,5 +316,80 @@ fn live_pause_resume_and_error_keep_truthful_progress() {
     );
     let retry = keyed(&app, &format!("retry-{failed}"));
     assert_eq!(retry.role, "button");
+    app.close();
+}
+
+#[test]
+fn ring_shape_at_or_below_zero_is_empty() {
+    let color = Color::WHITE;
+    assert_eq!(ring_shape(0.0, color, 20.0, 3.0), Shape::new());
+    assert_eq!(ring_shape(-0.25, color, 20.0, 3.0), Shape::new());
+    assert_ne!(ring_shape(1.0, color, 20.0, 3.0), Shape::new());
+}
+
+fn wide_sheen_bar(_: &(), _: &mut Cx<()>) -> El {
+    horizontal_width(
+        "wide-progress",
+        &BarView {
+            value: Some(40.0),
+            motion: BarMotion::Sheen,
+            label: "Download progress".into(),
+        },
+        false,
+        false,
+        &Theme::new(false, Look::SoftEdge),
+        280.0,
+    )
+}
+
+#[test]
+fn horizontal_width_sheen_overlay_uses_requested_width() {
+    let mut rt = Runtime::new((), wide_sheen_bar, (400.0, 80.0), Env::new(false, 1.0));
+    rt.frame(1.0 / 60.0);
+    let track = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("wide-progress"))
+        .expect("missing wide-progress");
+    let empty = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("wide-progress-empty"))
+        .expect("missing wide-progress-empty");
+    let start = 0.4;
+    let width = 280.0;
+    assert!(
+        (track.rect[2] - width).abs() < 0.5,
+        "track width {:?} should be {width}",
+        track.rect
+    );
+    assert!(
+        (empty.rect[0] - (track.rect[0] + start * width)).abs() < 1.0,
+        "empty overlay x {:?} should follow width {width}, not 120",
+        empty.rect
+    );
+    assert!(
+        (empty.rect[2] - width * (1.0 - start)).abs() < 1.0,
+        "empty overlay width {:?} should follow width {width}, not 120",
+        empty.rect
+    );
+}
+
+#[test]
+fn shimmer_status_text_exposes_label_when_motion_is_enabled() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    show_fixtures(&mut app);
+    assert!(!app.rt.state.reduced_motion);
+    assert!(has(&app, "upload-mask-fx-seeding"));
+    assert!(has(&app, "text-sheen-fx-checking"));
+    assert_eq!(
+        keyed(&app, "status-text-fx-seeding").label.as_deref(),
+        Some("↑ 820000 B/s")
+    );
+    assert_eq!(
+        keyed(&app, "status-text-fx-checking").label.as_deref(),
+        Some("Checking files…")
+    );
     app.close();
 }
