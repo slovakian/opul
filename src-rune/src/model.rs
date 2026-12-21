@@ -4,6 +4,7 @@ use crate::intake::{self, DownloadMode, DownloadType};
 use crate::library::{Display, ListStyle, StatusFilter};
 use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
+use crate::picker::{IconEditor, PickerSession};
 use crate::preferences::{AggregateDestination, DestinationPreferences, Expansion, Startup};
 use crate::row::RowMemory;
 use crate::settings::{AppSettings, Appearance, SettingsDraft, SettingsSection, SettingsStore};
@@ -12,7 +13,8 @@ use opul_core::{
     MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
     MachineFolderRequest, MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest,
     MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspace,
-    MachineWorkspaceDraft, MachineWorkspaceIcon, MachineWorkspaceIconKind, MachineWorkspaceRequest,
+    MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft, MachineWorkspaceIcon,
+    MachineWorkspaceIconKind, MachineWorkspaceRequest, WorkspaceAppearance,
 };
 use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
@@ -47,9 +49,13 @@ pub struct WorkspaceForm {
     pub draft_error: Option<String>,
     pub name: TextEdit,
     pub path: TextEdit,
+    pub emoji: String,
+    pub appearance: WorkspaceAppearance,
     pub request_id: Option<String>,
     pub submitted: Option<String>,
     pub error: Option<String>,
+    pub pending_rename: Option<String>,
+    pub rename_request_id: Option<String>,
 }
 
 impl WorkspaceForm {
@@ -61,9 +67,13 @@ impl WorkspaceForm {
             draft_error: None,
             name: TextEdit::new(""),
             path: TextEdit::new(""),
+            emoji: "📁".into(),
+            appearance: WorkspaceAppearance::default(),
             request_id: None,
             submitted: None,
             error: None,
+            pending_rename: None,
+            rename_request_id: None,
         }
     }
 }
@@ -92,6 +102,10 @@ enum Purpose {
     },
     Rename {
         workspace: String,
+    },
+    Appearance {
+        workspace: String,
+        rename: Option<String>,
     },
     Delete {
         workspace: String,
@@ -139,6 +153,8 @@ pub struct State {
     pub navigation_open: bool,
     pub overlay: Option<Overlay>,
     pub workspace_form: Option<WorkspaceForm>,
+    pub picker: Option<PickerSession>,
+    pub icon_editor: Option<IconEditor>,
     pub delete_workspace: Option<String>,
     pub destination_confirm: Option<DestinationConfirm>,
     pub temporary: Option<Destination>,
@@ -211,6 +227,8 @@ impl State {
             navigation_open: false,
             overlay: None,
             workspace_form: None,
+            picker: None,
+            icon_editor: None,
             delete_workspace: None,
             destination_confirm: None,
             temporary: None,
@@ -770,6 +788,12 @@ impl State {
     pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
         let mut changed = false;
+        if let Some(picker) = &mut self.picker
+            && picker.search.text != picker.query
+        {
+            picker.refresh_rows();
+            changed = true;
+        }
         while let Ok(event) = self.events.try_recv() {
             changed = true;
             match event {
@@ -832,10 +856,48 @@ impl State {
                     if let Some(form) = &mut self.workspace_form {
                         match result {
                             Ok(draft) => {
+                                if form.draft.is_none() {
+                                    form.appearance = draft.appearance.clone();
+                                    if let Some(picker) = &mut self.picker {
+                                        picker.saved_preference =
+                                            form.appearance.preference.clone();
+                                    }
+                                }
                                 form.draft = Some(draft);
                                 form.draft_error = None;
                             }
                             Err(error) => form.draft_error = Some(error),
+                        }
+                    }
+                }
+                Event::AppearanceDraft(workspace_id, result) => {
+                    if let Some(editor) = &mut self.icon_editor
+                        && editor.workspace_id == workspace_id
+                    {
+                        match &result {
+                            Ok(appearance) => {
+                                if editor.appearance.automatic_folder.is_none() {
+                                    editor.appearance.automatic_folder =
+                                        appearance.automatic_folder.clone();
+                                }
+                                editor.loading = false;
+                                editor.error = None;
+                            }
+                            Err(error) => {
+                                editor.loading = false;
+                                editor.error = Some(error.clone());
+                            }
+                        }
+                    }
+                    if let Some(form) = &mut self.workspace_form
+                        && form.editing.as_ref() == Some(&workspace_id)
+                        && let Ok(appearance) = &result
+                        && form.appearance.automatic_folder.is_none()
+                    {
+                        form.appearance.automatic_folder = appearance.automatic_folder.clone();
+                        if let Some(draft) = &mut form.draft {
+                            draft.appearance.automatic_folder =
+                                form.appearance.automatic_folder.clone();
                         }
                     }
                 }
@@ -876,6 +938,12 @@ impl State {
                                 if let Some(form) = &mut self.workspace_form {
                                     form.error = Some(error.clone());
                                 }
+                                if let Some(editor) = &mut self.icon_editor {
+                                    editor.error = Some(
+                                        "Couldn't save the icon. Your changes are kept here; try again."
+                                            .into(),
+                                    );
+                                }
                                 if let Some(confirm) = &mut self.destination_confirm {
                                     confirm.error =
                                         Some("Couldn't add download. Try again.".into());
@@ -887,6 +955,13 @@ impl State {
                                     Purpose::Create { .. }
                                     | Purpose::Rename { .. }
                                     | Purpose::Delete { .. } => "workspace-save",
+                                    Purpose::Appearance { .. } => {
+                                        if self.icon_editor.is_some() {
+                                            "icon-save"
+                                        } else {
+                                            "workspace-save"
+                                        }
+                                    }
                                     Purpose::Folder { .. }
                                     | Purpose::DefaultFolder { .. }
                                     | Purpose::RemoveFolder { .. }
@@ -1130,6 +1205,7 @@ impl State {
                     .is_some_and(|s| s.workspaces.iter().any(|w| w.id == workspace))
                 {
                     self.workspace_form = None;
+                    self.picker = None;
                     self.navigate(Location::Workspace(workspace));
                 } else {
                     self.pending = Some(pending);
@@ -1143,10 +1219,44 @@ impl State {
                     .is_some_and(|s| s.workspaces.iter().any(|w| w.id == workspace))
                 {
                     self.workspace_form = None;
+                    self.picker = None;
                 } else {
                     self.pending = Some(pending);
                     return;
                 }
+            }
+            Purpose::Appearance { workspace, rename } => {
+                let expected = match &pending.command {
+                    Command::SetAppearance(request) => {
+                        Some((request.emoji.clone(), request.appearance.clone()))
+                    }
+                    _ => None,
+                };
+                let saved = self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.workspaces.iter().any(|item| {
+                        item.id == workspace
+                            && expected.as_ref().is_none_or(|(emoji, appearance)| {
+                                item.icon.value == *emoji && item.appearance == *appearance
+                            })
+                    })
+                });
+                if !saved {
+                    self.pending = Some(pending);
+                    return;
+                }
+                self.icon_editor = None;
+                self.picker = None;
+                if let Some(name) = rename {
+                    if let Some(form) = &mut self.workspace_form {
+                        form.pending_rename = None;
+                        if form.rename_request_id.is_none() {
+                            form.rename_request_id = Some(Uuid::new_v4().to_string());
+                        }
+                    }
+                    self.rename_workspace(workspace, name);
+                    return;
+                }
+                self.workspace_form = None;
             }
             Purpose::Delete {
                 workspace,
@@ -1728,6 +1838,7 @@ impl State {
         }
         self.workspace_form = Some(form);
         self.overlay = None;
+        self.picker = None;
         if let Err(error) = self.client.workspace_draft()
             && let Some(form) = &mut self.workspace_form
         {
@@ -1759,11 +1870,19 @@ impl State {
             draft_error: None,
             name: TextEdit::new(&workspace.name),
             path: TextEdit::new(default.map(|folder| folder.path.as_str()).unwrap_or("")),
+            emoji: crate::appearance::workspace_emoji(workspace),
+            appearance: workspace.appearance.clone(),
             request_id: None,
             submitted: None,
             error: None,
+            pending_rename: None,
+            rename_request_id: None,
         });
         self.overlay = None;
+        self.picker = None;
+        if workspace.appearance.automatic_folder.is_none() {
+            let _ = self.client.appearance_draft(workspace.id.clone());
+        }
     }
 
     pub fn retry_workspace_draft(&mut self) {
@@ -1801,6 +1920,136 @@ impl State {
         );
     }
 
+    fn rename_workspace(&mut self, workspace_id: String, name: String) {
+        let Some(workspace) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .cloned()
+        }) else {
+            return;
+        };
+        let default = workspace
+            .folders
+            .iter()
+            .find(|folder| folder.is_default)
+            .cloned();
+        let request_id = self
+            .workspace_form
+            .as_ref()
+            .and_then(|form| {
+                form.rename_request_id
+                    .clone()
+                    .or_else(|| form.request_id.clone())
+            })
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let request = MachineWorkspaceRequest {
+            request_id: request_id.clone(),
+            expected_revision: None,
+            workspace_id: workspace.id.clone(),
+            name,
+            icon: workspace.icon,
+            appearance: workspace.appearance,
+            folder_id: default
+                .as_ref()
+                .map(|folder| folder.id.clone())
+                .unwrap_or_default(),
+            folder_name: default
+                .as_ref()
+                .map(|folder| folder.name.clone())
+                .unwrap_or_default(),
+            folder_path: default
+                .as_ref()
+                .map(|folder| folder.path.clone())
+                .unwrap_or_default(),
+            default_format: workspace.default_format,
+            file_organization: workspace.file_organization,
+        };
+        self.send(
+            request_id,
+            Purpose::Rename {
+                workspace: workspace.id,
+            },
+            Command::UpdateWorkspace(request),
+        );
+    }
+
+    pub fn open_icon_editor(&mut self, workspace_id: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(workspace) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .cloned()
+        }) else {
+            return;
+        };
+        self.overlay = None;
+        self.workspace_form = None;
+        let editor = crate::picker::editor_from_workspace(&workspace);
+        let loading = editor.loading;
+        self.icon_editor = Some(editor);
+        self.picker = Some(crate::picker::PickerSession::open(
+            crate::picker::PickerOrigin::Editor,
+            workspace.id.clone(),
+            &workspace.appearance,
+            &crate::appearance::workspace_emoji(&workspace),
+        ));
+        if loading {
+            let _ = self.client.appearance_draft(workspace.id);
+        }
+    }
+
+    pub fn save_icon_editor(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(editor) = self.icon_editor.as_ref() else {
+            return;
+        };
+        if editor.loading {
+            return;
+        }
+        let serialized = format!(
+            "{}|{}",
+            editor.emoji,
+            serde_json::to_string(&editor.appearance).unwrap_or_default()
+        );
+        let request_id = if editor.submitted.as_ref() == Some(&serialized) {
+            editor
+                .request_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string())
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        let workspace_id = editor.workspace_id.clone();
+        let emoji = editor.emoji.clone();
+        let appearance = editor.appearance.clone();
+        if let Some(editor) = &mut self.icon_editor {
+            editor.request_id = Some(request_id.clone());
+            editor.submitted = Some(serialized);
+            editor.error = None;
+        }
+        self.send(
+            request_id.clone(),
+            Purpose::Appearance {
+                workspace: workspace_id.clone(),
+                rename: None,
+            },
+            Command::SetAppearance(MachineWorkspaceAppearanceRequest {
+                request_id,
+                workspace_id,
+                emoji,
+                appearance,
+            }),
+        );
+    }
+
     pub fn save_workspace(&mut self) {
         if self.busy() {
             return;
@@ -1817,11 +2066,13 @@ impl State {
             return;
         }
         let serialized = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             form.editing.clone().unwrap_or_default(),
             form.replacement_for.clone().unwrap_or_default(),
             name,
-            path
+            path,
+            form.emoji,
+            serde_json::to_string(&form.appearance).unwrap_or_default()
         );
         let request_id = if form.submitted.as_ref() == Some(&serialized) {
             form.request_id
@@ -1853,40 +2104,55 @@ impl State {
             }) else {
                 return;
             };
-            let default = workspace
-                .folders
-                .iter()
-                .find(|folder| folder.is_default)
-                .cloned();
-            let request = MachineWorkspaceRequest {
-                request_id: request_id.clone(),
-                expected_revision: None,
-                workspace_id: workspace.id.clone(),
-                name,
-                icon: workspace.icon,
-                appearance: workspace.appearance,
-                folder_id: default
+            let appearance_changed = crate::appearance::workspace_emoji(&workspace)
+                != self
+                    .workspace_form
                     .as_ref()
-                    .map(|folder| folder.id.clone())
-                    .unwrap_or_default(),
-                folder_name: default
+                    .map(|form| form.emoji.clone())
+                    .unwrap_or_default()
+                || workspace.appearance
+                    != self
+                        .workspace_form
+                        .as_ref()
+                        .map(|form| form.appearance.clone())
+                        .unwrap_or_default();
+            let name_changed = workspace.name != name;
+            if appearance_changed {
+                let emoji = self
+                    .workspace_form
                     .as_ref()
-                    .map(|folder| folder.name.clone())
-                    .unwrap_or_default(),
-                folder_path: default
+                    .map(|form| form.emoji.clone())
+                    .unwrap_or_else(|| "📁".into());
+                let appearance = self
+                    .workspace_form
                     .as_ref()
-                    .map(|folder| folder.path.clone())
-                    .unwrap_or_default(),
-                default_format: workspace.default_format,
-                file_organization: workspace.file_organization,
-            };
-            self.send(
-                request_id,
-                Purpose::Rename {
-                    workspace: workspace.id,
-                },
-                Command::UpdateWorkspace(request),
-            );
+                    .map(|form| form.appearance.clone())
+                    .unwrap_or_default();
+                if let Some(form) = &mut self.workspace_form {
+                    form.pending_rename = name_changed.then(|| name.clone());
+                    form.rename_request_id = name_changed.then(|| Uuid::new_v4().to_string());
+                }
+                self.send(
+                    request_id.clone(),
+                    Purpose::Appearance {
+                        workspace: workspace.id.clone(),
+                        rename: name_changed.then_some(name),
+                    },
+                    Command::SetAppearance(MachineWorkspaceAppearanceRequest {
+                        request_id,
+                        workspace_id: workspace.id,
+                        emoji,
+                        appearance,
+                    }),
+                );
+                return;
+            }
+            if !name_changed {
+                self.workspace_form = None;
+                self.picker = None;
+                return;
+            }
+            self.rename_workspace(workspace.id, name);
             return;
         }
         let request = MachineWorkspaceRequest {
@@ -1896,9 +2162,17 @@ impl State {
             name,
             icon: MachineWorkspaceIcon {
                 kind: MachineWorkspaceIconKind::Emoji,
-                value: "📁".into(),
+                value: self
+                    .workspace_form
+                    .as_ref()
+                    .map(|form| form.emoji.clone())
+                    .unwrap_or_else(|| "📁".into()),
             },
-            appearance: draft.appearance,
+            appearance: self
+                .workspace_form
+                .as_ref()
+                .map(|form| form.appearance.clone())
+                .unwrap_or(draft.appearance),
             folder_id: draft.folder_id,
             folder_name: destination::folder_name(&path),
             folder_path: path,
@@ -1952,6 +2226,7 @@ impl State {
             form.name = TextEdit::new("Downloads");
             self.workspace_form = Some(form);
             self.delete_workspace = Some(workspace_id);
+            self.picker = None;
             let _ = self.client.workspace_draft();
             return;
         }
@@ -2182,6 +2457,7 @@ impl State {
                     Command::CreateWorkspace(request) | Command::UpdateWorkspace(request) => {
                         request.request_id = id.clone();
                     }
+                    Command::SetAppearance(request) => request.request_id = id.clone(),
                     Command::DeleteWorkspace { request_id, .. } => *request_id = id.clone(),
                     Command::Download(request, _) => request.request_id = id.clone(),
                     Command::Recover => {}

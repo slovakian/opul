@@ -12,6 +12,8 @@ cargo build --locked -p opul-rune --target-dir "$BUILD_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BUILD_DIR/debug/opul-rune" "$APP_DIR/Contents/MacOS/opul-rune"
 cp src-rune/resources/rune-resources.json src-rune/LICENSE-Rune src-rune/NOTICE.md "$APP_DIR/Contents/Resources/"
+mkdir -p "$APP_DIR/Contents/Resources/emoji"
+cp src-rune/resources/emoji/LICENSE-emojibase src-rune/resources/emoji/LICENSE-frimousse src-rune/resources/emoji/README.md "$APP_DIR/Contents/Resources/emoji/"
 cp assets/AppIcon-macOS.png "$APP_DIR/Contents/Resources/AppIcon.png"
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

@@ -1,4 +1,4 @@
-use crate::components::{button, disclosure, folder_icon, menu};
+use crate::components::{button, disclosure, menu};
 use crate::model::State;
 use crate::navigation::Location;
 use crate::preferences::Startup;
@@ -62,11 +62,11 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
                     theme.surface
                 });
             // The icon remains in the leading slot; the disclosure replaces it on hover/focus.
-            let artwork = if workspace.icon.kind == opul_core::MachineWorkspaceIconKind::Emoji {
-                text(&workspace.icon.value).font(NAME).a11y_hidden()
-            } else {
-                folder_icon(theme)
-            };
+            let artwork = crate::appearance::workspace_artwork_keyed(
+                &format!("sidebar-artwork-{}", workspace.id),
+                workspace,
+                theme,
+            );
             let mut leading = row()
                 .key(format!("workspace-icon-{id}"))
                 .size(24.0, 28.0)
@@ -278,6 +278,7 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
         .find(|w| &w.id == id)?;
     let workspace_id = id.clone();
     let edit_id = id.clone();
+    let icon_id = id.clone();
     let delete_id = id.clone();
     let add = button(
         "menu-add-folder",
@@ -304,6 +305,15 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
     )
     .role("menuitem")
     .w_full();
+    let change_icon = button(
+        "menu-change-icon",
+        "Change icon…",
+        !state.busy(),
+        theme,
+        move |s: &mut State, _| s.open_icon_editor(icon_id.clone()),
+    )
+    .role("menuitem")
+    .w_full();
     let delete = button(
         "menu-delete-workspace",
         "Delete workspace",
@@ -318,7 +328,7 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
         &format!("{} actions", workspace.name),
         &format!("workspace-actions-{id}"),
         theme,
-        vec![add, edit, delete],
+        vec![add, edit, change_icon, delete],
         |s: &mut State| s.overlay = None,
     ))
 }

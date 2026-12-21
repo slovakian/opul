@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "appearance_tests.rs"]
+mod appearance_tests;
 #[path = "details_tests.rs"]
 mod details_tests;
 #[path = "effects_tests.rs"]

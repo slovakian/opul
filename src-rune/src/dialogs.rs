@@ -39,10 +39,20 @@ fn destination_picker(state: &State, theme: &Theme) -> El {
     if let Some(snapshot) = &state.snapshot {
         for workspace in &snapshot.workspaces {
             items.push(
-                text(&workspace.name)
-                    .font(CAPTION)
-                    .color(theme.muted)
-                    .key(format!("destination-group-{}", workspace.id)),
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(crate::appearance::workspace_artwork_keyed(
+                        &format!("destination-artwork-{}", workspace.id),
+                        workspace,
+                        theme,
+                    ))
+                    .child(
+                        text(&workspace.name)
+                            .font(CAPTION)
+                            .color(theme.muted)
+                            .key(format!("destination-group-{}", workspace.id)),
+                    ),
             );
             let mut folders = workspace.folders.clone();
             folders.sort_by_key(|folder| !folder.is_default);
@@ -116,17 +126,24 @@ fn workspace_dialog(state: &State, form: &crate::model::WorkspaceForm, theme: &T
         && !form.name.text.trim().is_empty()
         && (editing || !form.path.text.trim().is_empty());
     let mut body = vec![
-        form_field(
-            "workspace-name",
-            "Name",
-            &form.name,
-            "e.g. Personal",
-            !busy,
-            theme,
-            |s: &mut State| &mut s.workspace_form.as_mut().expect("workspace form").name,
-            |s: &mut State, _| s.save_workspace(),
-        )
-        .autofocus(),
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(crate::picker::form_icon_button(state, theme))
+            .child(
+                form_field(
+                    "workspace-name",
+                    "Name",
+                    &form.name,
+                    "e.g. Personal",
+                    !busy,
+                    theme,
+                    |s: &mut State| &mut s.workspace_form.as_mut().expect("workspace form").name,
+                    |s: &mut State, _| s.save_workspace(),
+                )
+                .autofocus(),
+            ),
     ];
     if !editing {
         body.push(
@@ -196,6 +213,7 @@ fn workspace_dialog(state: &State, form: &crate::model::WorkspaceForm, theme: &T
                 |s: &mut State, _| {
                     s.workspace_form = None;
                     s.delete_workspace = None;
+                    s.picker = None;
                 },
             ))
             .child(button(
@@ -219,6 +237,10 @@ fn workspace_dialog(state: &State, form: &crate::model::WorkspaceForm, theme: &T
         theme,
         body,
         |s: &mut State| {
+            if s.picker.is_some() {
+                s.picker = None;
+                return;
+            }
             s.workspace_form = None;
             s.delete_workspace = None;
         },
@@ -552,17 +574,39 @@ pub fn destination_control(state: &State, theme: &Theme) -> El {
     let path = destination
         .map(|(_, folder)| folder.path.clone())
         .unwrap_or_else(|| "Choose a download destination".into());
+    let aggregate = matches!(
+        state.location,
+        crate::navigation::Location::All
+            | crate::navigation::Location::InProgress
+            | crate::navigation::Location::Completed
+    );
     col()
         .gap(2.0)
         .child(
-            button(
-                "destination",
-                &label,
-                !state.busy(),
-                theme,
-                |s: &mut State, _| s.overlay = Some(Overlay::Destination),
-            )
-            .description(path),
+            row()
+                .gap(6.0)
+                .center_y()
+                .children(if aggregate {
+                    destination.map(|(workspace, _)| {
+                        crate::appearance::workspace_artwork_keyed(
+                            &format!("destination-control-artwork-{}", workspace.id),
+                            workspace,
+                            theme,
+                        )
+                    })
+                } else {
+                    None
+                })
+                .child(
+                    button(
+                        "destination",
+                        &label,
+                        !state.busy(),
+                        theme,
+                        |s: &mut State, _| s.overlay = Some(Overlay::Destination),
+                    )
+                    .description(path),
+                ),
         )
         .child(
             text(

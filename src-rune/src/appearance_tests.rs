@@ -1,0 +1,695 @@
+//! Workspace emoji and appearance journeys through the production Rune view.
+use super::*;
+use opul_core::{AppearancePreference, MachineWorkspaceIconKind};
+
+fn focused(app: &Harness, key: &str) -> bool {
+    app.rt
+        .elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key) && element.focused)
+}
+
+fn fill(app: &mut Harness, key: &str, value: &str) {
+    app.click(key);
+    app.rt.paste(value);
+    app.rt.frame(0.016);
+}
+
+fn labeled(app: &Harness, key: &str) -> Option<String> {
+    app.rt.elements().into_iter().find_map(|element| {
+        (element.key.as_deref() == Some(key))
+            .then(|| element.label.or(element.text).unwrap_or_default())
+    })
+}
+
+fn description(app: &Harness, key: &str) -> Option<String> {
+    labeled(app, key)
+}
+
+fn picker_open(state: &State) -> bool {
+    state.picker.is_some()
+}
+
+fn wait_draft(app: &mut Harness) {
+    app.wait(|state| {
+        state
+            .workspace_form
+            .as_ref()
+            .is_some_and(|form| form.draft.is_some())
+    });
+}
+
+fn search_emoji(app: &mut Harness, query: &str) {
+    app.click("emoji-search");
+    app.rt.state.picker.as_mut().unwrap().search = rune::TextEdit::new(query);
+    app.rt.frame(0.016);
+    app.wait(|state| {
+        state
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.query == query)
+    });
+}
+
+fn click_ready(app: &mut Harness, key: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        app.rt.frame(1.0 / 60.0);
+        if let Some((x, y)) = app.rt.find(key)
+            && let Some((rect, opacity)) = app.rt.presented(key)
+            && opacity > 0.95
+            && rect[1] >= 0.0
+            && let Some(hit) = app.rt.element_at(x, y)
+            && (hit.key() == Some(key) || hit.path().contains(&format!("/{key}")))
+        {
+            app.rt.pointer_down(x, y);
+            app.rt.pointer_up(x, y);
+            app.rt.frame(1.0 / 60.0);
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "control {key} never became hittable: find={:?} presented={:?} hit={:?}",
+            app.rt.find(key),
+            app.rt.presented(key),
+            app.rt
+                .element_at(
+                    app.rt.find(key).map(|point| point.0).unwrap_or(-1.0),
+                    app.rt.find(key).map(|point| point.1).unwrap_or(-1.0)
+                )
+                .map(|hit| (hit.key().map(str::to_string), hit.path().to_string()))
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn click_emoji_label(app: &mut Harness, label: &str) {
+    app.rt.frame(0.016);
+    let key = app
+        .rt
+        .elements()
+        .into_iter()
+        .find(|element| {
+            element
+                .key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("emoji-cell-"))
+                && element.label.as_deref() == Some(label)
+        })
+        .and_then(|element| element.key)
+        .unwrap_or_else(|| panic!("missing emoji {label}"));
+    app.click(&key);
+}
+
+fn wait_suggestions(app: &mut Harness) {
+    app.wait(|_| true);
+    app.rt.frame(0.016);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while suggestion_ids(app).len() < 6 && std::time::Instant::now() < deadline {
+        app.rt.frame(0.016);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn suggestion_ids(app: &Harness) -> Vec<String> {
+    let mut ids: Vec<String> = app
+        .rt
+        .elements()
+        .into_iter()
+        .filter(|element| !element.exiting)
+        .filter_map(|element| {
+            element
+                .key
+                .as_deref()
+                .and_then(|key| key.strip_prefix("color-"))
+                .filter(|id| *id != "more" && *id != "suggestions" && !id.starts_with("artwork-"))
+                .map(str::to_string)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn workspace<'a>(app: &'a Harness, id: &str) -> &'a opul_core::MachineWorkspace {
+    app.rt
+        .state
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.id == id)
+        .unwrap()
+}
+
+#[test]
+fn bundled_picker_search_keyboard_and_licenses_stay_offline() {
+    assert!(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/emoji/LICENSE-emojibase")
+            .is_file()
+    );
+    assert!(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/emoji/LICENSE-frimousse")
+            .is_file()
+    );
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    assert!(app.rt.find("emoji-search").is_some());
+    assert!(app.rt.find("emoji-category-jump-0").is_some());
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "🐼");
+    search_emoji(&mut app, "family man woman girl boy");
+    click_emoji_label(&mut app, "family: man, woman, girl, boy");
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "👨‍👩‍👧‍👦");
+    search_emoji(&mut app, "face");
+    app.click("emoji-cell-0-0");
+    let first = app.rt.state.workspace_form.as_ref().unwrap().emoji.clone();
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    app.rt.key(Key::Enter.into());
+    app.rt.frame(0.016);
+    assert_ne!(app.rt.state.workspace_form.as_ref().unwrap().emoji, first);
+    app.click("emoji-category-jump-3");
+    app.rt.frame(0.016);
+    assert!(
+        app.rt
+            .state
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.active)
+            .is_some()
+    );
+    app.close();
+}
+
+#[test]
+fn create_and_edit_share_picker_artwork_and_commit_exact_values() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    assert!(matches!(app.rt.state.look, crate::theme::Look::SoftEdge));
+    let original = app.rt.state.snapshot.as_ref().unwrap().workspaces[0].clone();
+    let folder = root.path().join("Studio");
+    std::fs::create_dir(&folder).unwrap();
+
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    let draft_id = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap()
+        .workspace_id
+        .clone();
+    let automatic = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .appearance
+        .automatic_folder
+        .clone();
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    wait_suggestions(&mut app);
+    let frozen = suggestion_ids(&app);
+    assert_eq!(frozen.len(), 6);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    app.click("appearance-original");
+    assert!(picker_open(&app.rt.state), "picker closed after Original");
+    search_emoji(&mut app, "file folder");
+    click_emoji_label(&mut app, "file folder");
+    wait_suggestions(&mut app);
+    assert_eq!(suggestion_ids(&app), frozen);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    app.click("appearance-original");
+    app.click("icon-done");
+    app.rt.frame(0.016);
+    assert!(!picker_open(&app.rt.state));
+    assert!(app.rt.state.workspace_form.is_some());
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "🐼");
+    fill(&mut app, "workspace-name", "Studio");
+    app.click("workspace-choose-folder");
+    app.rt.resolve_file_dialog(Some(folder.clone())).unwrap();
+    app.rt.frame(0.016);
+    app.click("workspace-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.workspace_form.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|item| item.id == draft_id && item.icon.value == "🐼")
+            })
+    });
+    let created = workspace(&app, &draft_id).clone();
+    assert_eq!(created.icon.kind, MachineWorkspaceIconKind::Emoji);
+    assert_eq!(created.icon.value, "🐼");
+    assert_eq!(
+        created.appearance.preference,
+        AppearancePreference::Original
+    );
+    assert_eq!(created.appearance.automatic_folder, automatic);
+    assert!(
+        labeled(&app, &format!("sidebar-artwork-{}", created.id))
+            .unwrap()
+            .contains("🐼")
+    );
+    assert!(
+        labeled(&app, &format!("heading-artwork-{}", created.id))
+            .unwrap()
+            .contains("🐼")
+    );
+    app.click("destination");
+    app.rt.frame(0.016);
+    assert!(
+        labeled(&app, &format!("destination-artwork-{}", created.id))
+            .unwrap()
+            .contains("🐼")
+    );
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+
+    app.click(&format!("workspace-{}", created.id));
+    app.click(&format!("workspace-actions-{}", created.id));
+    app.click("menu-edit-workspace");
+    app.wait(|state| state.workspace_form.is_some());
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    search_emoji(&mut app, "file folder");
+    click_emoji_label(&mut app, "file folder");
+    click_ready(&mut app, "appearance-automatic");
+    assert_eq!(
+        app.rt
+            .state
+            .workspace_form
+            .as_ref()
+            .unwrap()
+            .appearance
+            .preference,
+        AppearancePreference::Automatic
+    );
+    app.click("icon-done");
+    fill(&mut app, "workspace-name", " Atelier");
+    app.click("workspace-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.workspace_form.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.workspaces.iter().any(|item| {
+                    item.id == created.id
+                        && item.name.contains("Atelier")
+                        && item.icon.value == "📁"
+                })
+            })
+    });
+    let edited = workspace(&app, &created.id);
+    assert_eq!(edited.icon.value, "📁");
+    assert_eq!(
+        edited.appearance.preference,
+        AppearancePreference::Automatic
+    );
+    assert_eq!(edited.appearance.automatic_folder, automatic);
+    app.close();
+
+    let restarted = Harness::open(root.path());
+    let restored = workspace(&restarted, &created.id);
+    assert_eq!(restored.icon.value, "📁");
+    assert_eq!(
+        restored.appearance.preference,
+        AppearancePreference::Automatic
+    );
+    assert_eq!(restored.appearance.automatic_folder, automatic);
+    assert_eq!(
+        workspace(&restarted, &original.id).icon.value,
+        original.icon.value
+    );
+    restarted.close();
+}
+
+#[test]
+fn change_icon_drafts_cancel_save_custom_exclusions_and_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    let before = workspace(&app, &workspace_id).clone();
+
+    app.click(&format!("workspace-actions-{workspace_id}"));
+    app.click("menu-change-icon");
+    app.wait(picker_open);
+    wait_suggestions(&mut app);
+    let frozen = suggestion_ids(&app);
+    assert_eq!(frozen.len(), 6);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    wait_suggestions(&mut app);
+    let other = suggestion_ids(&app);
+    assert_eq!(other.len(), 6);
+    search_emoji(&mut app, "file folder");
+    click_emoji_label(&mut app, "file folder");
+    wait_suggestions(&mut app);
+    assert_eq!(suggestion_ids(&app), frozen);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    wait_suggestions(&mut app);
+    assert_eq!(suggestion_ids(&app), other);
+    assert_eq!(workspace(&app, &workspace_id).icon.value, before.icon.value);
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+    assert!(!picker_open(&app.rt.state));
+    assert_eq!(workspace(&app, &workspace_id).icon.value, before.icon.value);
+    assert!(focused(&app, &format!("workspace-actions-{workspace_id}")));
+
+    app.click(&format!("workspace-actions-{workspace_id}"));
+    app.click("menu-change-icon");
+    app.wait(picker_open);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    app.click("appearance-custom");
+    app.rt.frame(0.016);
+    assert!(app.rt.find("custom-hue").is_some());
+    app.click("custom-hue");
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    app.click("custom-back");
+    app.rt.frame(0.016);
+    assert!(app.rt.find("emoji-search").is_some());
+    let custom = app
+        .rt
+        .state
+        .icon_editor
+        .as_ref()
+        .unwrap()
+        .appearance
+        .clone();
+    let AppearancePreference::Custom {
+        hue,
+        saturation,
+        brightness,
+    } = custom.preference
+    else {
+        panic!("custom treatment");
+    };
+    app.click("icon-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.icon_editor.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|item| item.id == workspace_id && item.icon.value == "🐼")
+            })
+    });
+    let saved = workspace(&app, &workspace_id).clone();
+    assert_eq!(
+        saved.appearance.preference,
+        AppearancePreference::Custom {
+            hue,
+            saturation,
+            brightness
+        }
+    );
+    assert_eq!(
+        saved.appearance.automatic_folder,
+        before.appearance.automatic_folder
+    );
+    assert!(
+        description(&app, &format!("sidebar-artwork-{workspace_id}"))
+            .unwrap()
+            .contains(&format!("hue {hue}"))
+    );
+
+    app.click(&format!("workspace-actions-{workspace_id}"));
+    app.click("menu-change-icon");
+    app.wait(picker_open);
+    search_emoji(&mut app, "white circle");
+    click_emoji_label(&mut app, "white circle");
+    assert!(
+        picker_open(&app.rt.state),
+        "picker closed after excluded emoji"
+    );
+    assert!(app.rt.find("icon-appearance").is_none());
+    assert!(app.rt.find("appearance-original").is_none());
+    assert!(
+        app.rt.find("icon-save").is_some(),
+        "save missing; picker keys: {:?}",
+        app.rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.key)
+            .filter(|key| key.contains("icon") || key.contains("emoji") || key.contains("save"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "⚪");
+    app.click("icon-save");
+    app.wait(|state| {
+        state
+            .icon_editor
+            .as_ref()
+            .is_some_and(|editor| editor.error.is_some())
+            || (!state.busy()
+                && state.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .any(|item| item.id == workspace_id && item.icon.value.contains('⚪'))
+                }))
+    });
+    assert!(
+        app.rt.state.icon_editor.is_none(),
+        "save error: {:?}",
+        app.rt
+            .state
+            .icon_editor
+            .as_ref()
+            .and_then(|editor| editor.error.clone())
+    );
+    let excluded = workspace(&app, &workspace_id).clone();
+    assert_eq!(excluded.appearance.preference, saved.appearance.preference);
+    app.close();
+
+    let mut restarted = Harness::open(root.path());
+    let restored = workspace(&restarted, &workspace_id);
+    assert!(restored.icon.value.contains('⚪'));
+    assert_eq!(restored.appearance.preference, saved.appearance.preference);
+    restarted.click(&format!("workspace-actions-{workspace_id}"));
+    restarted.click("menu-change-icon");
+    restarted.wait(picker_open);
+    search_emoji(&mut restarted, "panda");
+    click_emoji_label(&mut restarted, "panda");
+    assert!(restarted.rt.find("saved-custom").is_some());
+    restarted.click("saved-custom");
+    restarted.rt.frame(0.016);
+    assert!(
+        picker_open(&restarted.rt.state),
+        "picker closed after saved custom"
+    );
+    restarted.click("icon-save");
+    restarted.wait(|state| {
+        !state.busy()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|item| item.id == workspace_id && item.icon.value == "🐼")
+            })
+    });
+    assert_eq!(
+        workspace(&restarted, &workspace_id).appearance.preference,
+        saved.appearance.preference
+    );
+    restarted.close();
+}
+
+#[test]
+fn nested_escape_drafts_failures_and_unrelated_updates_keep_appearance() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    wait_suggestions(&mut app);
+    let frozen = suggestion_ids(&app);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    app.rt.frame(0.05);
+    app.rt.frame(0.05);
+    search_emoji(&mut app, "file folder");
+    click_emoji_label(&mut app, "file folder");
+    wait_suggestions(&mut app);
+    assert_eq!(suggestion_ids(&app), frozen);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "🐼");
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+    assert!(!picker_open(&app.rt.state));
+    assert!(app.rt.state.workspace_form.is_some());
+    assert!(focused(&app, "workspace-emoji"));
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+    assert!(app.rt.state.workspace_form.is_none());
+    app.wait(|_| true);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.rt.find("new-workspace").is_none() && std::time::Instant::now() < deadline {
+        app.rt.frame(0.016);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let pos = app
+        .rt
+        .find("new-workspace")
+        .expect("new-workspace after cancel");
+    app.rt.pointer_down(pos.0, pos.1);
+    app.rt.pointer_up(pos.0, pos.1);
+    app.rt.frame(0.016);
+    wait_draft(&mut app);
+    let draft_id = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap()
+        .workspace_id
+        .clone();
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    search_emoji(&mut app, "panda");
+    click_emoji_label(&mut app, "panda");
+    app.click("appearance-original");
+    app.click("icon-done");
+    fill(&mut app, "workspace-name", "Retry");
+    let folder = root.path().join("Retry");
+    std::fs::create_dir(&folder).unwrap();
+    app.click("workspace-choose-folder");
+    app.rt.resolve_file_dialog(Some(folder.clone())).unwrap();
+    app.rt.frame(0.016);
+    let existing_folder = app.rt.state.snapshot.as_ref().unwrap().workspaces[0].folders[0]
+        .id
+        .clone();
+    let original_folder = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap()
+        .folder_id
+        .clone();
+    app.rt
+        .state
+        .workspace_form
+        .as_mut()
+        .unwrap()
+        .draft
+        .as_mut()
+        .unwrap()
+        .folder_id = existing_folder;
+    app.click("workspace-save");
+    app.wait(|state| {
+        state
+            .workspace_form
+            .as_ref()
+            .is_some_and(|form| form.error.is_some())
+    });
+    assert_eq!(
+        app.rt
+            .state
+            .workspace_form
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap()
+            .workspace_id,
+        draft_id
+    );
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "🐼");
+    assert!(
+        app.rt
+            .state
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .workspaces
+            .iter()
+            .all(|item| item.id != draft_id)
+    );
+    app.rt
+        .state
+        .workspace_form
+        .as_mut()
+        .unwrap()
+        .draft
+        .as_mut()
+        .unwrap()
+        .folder_id = original_folder;
+    app.click("workspace-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.workspace_form.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|item| item.id == draft_id && item.icon.value == "🐼")
+            })
+    });
+    let request_id = app
+        .rt
+        .state
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .workspaces
+        .iter()
+        .find(|item| item.id == draft_id)
+        .unwrap()
+        .appearance
+        .clone();
+    app.click(&format!("workspace-actions-{workspace_id}"));
+    app.click("menu-edit-workspace");
+    app.wait(|state| state.workspace_form.is_some());
+    app.click("workspace-save");
+    app.wait(|state| !state.busy() && state.workspace_form.is_none());
+    assert_eq!(workspace(&app, &draft_id).appearance, request_id);
+
+    app.rt.set_viewport((560.0, 540.0), 1.0);
+    app.rt.set_system_reduced_motion(true);
+    app.rt.frame(0.016);
+    app.click("open-navigation");
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    assert!(app.rt.find("emoji-search").is_some());
+    assert!(app.rt.find("icon-done").is_some());
+    app.click("icon-done");
+    app.click("workspace-cancel");
+    app.close();
+}

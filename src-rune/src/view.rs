@@ -38,6 +38,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                         |s: &mut State, _| s.navigation_open = true,
                     )
                 }))
+                .children(state.workspace().map(|workspace| {
+                    crate::appearance::workspace_artwork_keyed(
+                        &format!("heading-artwork-{}", workspace.id),
+                        workspace,
+                        &theme,
+                    )
+                }))
                 .child(
                     text(state.breadcrumb())
                         .key("breadcrumb")
@@ -341,6 +348,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         crate::settings_view::settings_dialog(state, &theme, cx.system_reduced_motion())
     {
         app = app.child(dialog);
+    }
+    if let Some(picker) = crate::picker::picker_overlay(state, &theme) {
+        app = app.child(picker);
     }
     let mut application = rune::el().key("application").w_full().h_full().child(app);
     if state.selected_download.is_some() && !reduced {

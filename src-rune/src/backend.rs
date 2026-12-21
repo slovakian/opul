@@ -5,8 +5,8 @@ use crate::preferences::{DestinationPreferences, Preferences};
 use crate::settings::AppSettings;
 use opul_core::{
     MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspaceDraft,
-    MachineWorkspaceRequest, OpulStateMachine,
+    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspaceAppearanceRequest,
+    MachineWorkspaceDraft, MachineWorkspaceRequest, OpulStateMachine, WorkspaceAppearance,
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -42,6 +42,7 @@ pub enum Command {
     RemoveFolder(MachineFolderRequest),
     CreateWorkspace(MachineWorkspaceRequest),
     UpdateWorkspace(MachineWorkspaceRequest),
+    SetAppearance(MachineWorkspaceAppearanceRequest),
     DeleteWorkspace {
         request_id: String,
         workspace_id: String,
@@ -83,6 +84,7 @@ impl Command {
             Self::RemoveFolder(request) => machine.remove_folder(request, false),
             Self::CreateWorkspace(request) => machine.create_workspace(request),
             Self::UpdateWorkspace(request) => machine.update_workspace(request),
+            Self::SetAppearance(request) => machine.set_workspace_appearance(request),
             Self::DeleteWorkspace {
                 request_id,
                 workspace_id,
@@ -124,6 +126,7 @@ pub enum Event {
     Settings(Result<AppSettings, String>),
     SettingsSaved(u64, Result<(), String>),
     Draft(Result<MachineWorkspaceDraft, String>),
+    AppearanceDraft(String, Result<WorkspaceAppearance, String>),
 }
 
 enum Work {
@@ -145,6 +148,7 @@ enum Work {
         concurrent_downloads: u32,
     },
     Draft,
+    AppearanceDraft(String),
 }
 
 type ShutdownResult = Arc<(Mutex<Option<Result<MachineSnapshot, String>>>, Condvar)>;
@@ -210,6 +214,11 @@ impl Client {
     pub fn workspace_draft(&self) -> Result<(), String> {
         self.commands
             .send(Work::Draft)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn appearance_draft(&self, workspace_id: String) -> Result<(), String> {
+        self.commands
+            .send(Work::AppearanceDraft(workspace_id))
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn execute(&self, id: String, command: Command) -> Result<(), String> {
@@ -474,6 +483,12 @@ fn run(
                 continue;
             }
             Work::Draft => Event::Draft(machine.workspace_draft().map_err(|e| e.to_string())),
+            Work::AppearanceDraft(workspace_id) => Event::AppearanceDraft(
+                workspace_id.clone(),
+                machine
+                    .workspace_appearance_draft(workspace_id)
+                    .map_err(|e| e.to_string()),
+            ),
             Work::Shutdown => break,
         };
         let _ = events.send(event);

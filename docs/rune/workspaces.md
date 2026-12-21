@@ -2,7 +2,7 @@
 
 Issue [#105](https://github.com/slovakian/opul/issues/105) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), and [library composition](library.md). Soft Edge remains the default look.
 
-The production Rune shell now creates, renames, and deletes Workspaces through the existing atomic core commands. Deleting the last Workspace opens a replacement form and sends the replacement with the delete. Rename keeps the current default Saved Folder and format. Create uses the core draft identity, emoji `📁`, Best format, and Automatic organization. Appearance editing remains #106.
+The production Rune shell now creates, renames, and deletes Workspaces through the existing atomic core commands. Deleting the last Workspace opens a replacement form and sends the replacement with the delete. Rename keeps the current default Saved Folder and format. Create uses the core draft identity, Best format, and Automatic organization. The create and edit dialogs share the emoji and color picker from [#106](appearance.md).
 
 Saved Folders can be added from the sidebar **Add Saved Folder…** control and from the destination picker’s **Add new location…**. Both use the native folder dialog. Sidebar additions wait for a matching receipt and a snapshot that contains the new folder, then navigate to it. Destination additions keep the current view and set a temporary destination. Choosing an already-saved path does not write again. Picker cancellation leaves the previous view and destination unchanged. A second dialog request while one is open reports the failure and does not add a folder.
 
