@@ -115,10 +115,15 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
                     "…",
                     true,
                     theme,
-                    move |s: &mut State, _| s.workspace_menu = Some(menu_id.clone()),
+                    move |s: &mut State, _| {
+                        s.overlay = Some(crate::model::Overlay::WorkspaceMenu(menu_id.clone()))
+                    },
                 )
                 .label(format!("{} actions", workspace.name))
-                .expanded(state.workspace_menu.as_ref() == Some(id))
+                .expanded(matches!(
+                    &state.overlay,
+                    Some(crate::model::Overlay::WorkspaceMenu(open)) if open == id
+                ))
                 .w(24.0)
                 .px(0.0),
             );
@@ -138,16 +143,42 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
                         if folder.is_default { " (Default)" } else { "" },
                         state.count(&location)
                     );
-                    folders = folders.child(
-                        navigation(
-                            &format!("folder-{}", folder.id),
-                            &label,
-                            location,
-                            state,
+                    let folder_id = folder.id.clone();
+                    let workspace_id = id.clone();
+                    let mut folder_row = row()
+                        .key(format!("folder-row-{}", folder.id))
+                        .w_full()
+                        .gap(4.0)
+                        .center_y()
+                        .child(
+                            navigation(
+                                &format!("folder-{}", folder.id),
+                                &label,
+                                location,
+                                state,
+                                theme,
+                            )
+                            .grow(1.0)
+                            .focus_return(format!("workspace-{id}")),
+                        );
+                    folder_row = folder_row.child(
+                        button(
+                            &format!("folder-actions-{}", folder.id),
+                            "…",
+                            true,
                             theme,
+                            move |s: &mut State, _| {
+                                s.overlay = Some(crate::model::Overlay::FolderMenu {
+                                    workspace: workspace_id.clone(),
+                                    folder: folder_id.clone(),
+                                })
+                            },
                         )
-                        .focus_return(format!("workspace-{id}")),
+                        .label(format!("{} folder actions", folder.name))
+                        .w(24.0)
+                        .px(0.0),
                     );
+                    folders = folders.child(folder_row);
                 }
                 list = list.child(folders);
             }
@@ -174,6 +205,13 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
                 })
                 .child(list),
         )
+        .child(button(
+            "new-workspace",
+            "New workspace",
+            !state.busy(),
+            theme,
+            |s: &mut State, _| s.open_create_workspace(),
+        ))
         .child(button(
             "choose-folder",
             "Add Saved Folder…",
@@ -222,7 +260,9 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
 }
 
 pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
-    let id = state.workspace_menu.as_ref()?;
+    let crate::model::Overlay::WorkspaceMenu(id) = state.overlay.as_ref()? else {
+        return None;
+    };
     let workspace = state
         .snapshot
         .as_ref()?
@@ -230,15 +270,39 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
         .iter()
         .find(|w| &w.id == id)?;
     let workspace_id = id.clone();
-    let item = button(
+    let edit_id = id.clone();
+    let delete_id = id.clone();
+    let add = button(
         "menu-add-folder",
         "Add Saved Folder…",
         !state.busy(),
         theme,
         move |s: &mut State, tx| {
-            s.workspace_menu = None;
-            s.choose_folder_for(workspace_id.clone(), tx);
+            s.overlay = None;
+            s.choose_folder_for(
+                workspace_id.clone(),
+                crate::model::FolderIntent::Sidebar,
+                tx,
+            );
         },
+    )
+    .role("menuitem")
+    .w_full();
+    let edit = button(
+        "menu-edit-workspace",
+        "Edit workspace",
+        !state.busy(),
+        theme,
+        move |s: &mut State, _| s.open_edit_workspace(edit_id.clone()),
+    )
+    .role("menuitem")
+    .w_full();
+    let delete = button(
+        "menu-delete-workspace",
+        "Delete workspace",
+        !state.busy(),
+        theme,
+        move |s: &mut State, _| s.request_delete_workspace(delete_id.clone()),
     )
     .role("menuitem")
     .w_full();
@@ -247,7 +311,53 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
         &format!("{} actions", workspace.name),
         &format!("workspace-actions-{id}"),
         theme,
-        vec![item],
-        |s: &mut State| s.workspace_menu = None,
+        vec![add, edit, delete],
+        |s: &mut State| s.overlay = None,
+    ))
+}
+
+pub fn folder_menu(state: &State, theme: &Theme) -> Option<El> {
+    let crate::model::Overlay::FolderMenu { workspace, folder } = state.overlay.as_ref()? else {
+        return None;
+    };
+    let item = state
+        .snapshot
+        .as_ref()?
+        .workspaces
+        .iter()
+        .find(|w| &w.id == workspace)?;
+    let saved = item.folders.iter().find(|item| &item.id == folder)?;
+    let can_remove = item.folders.len() > 1;
+    let default_workspace = workspace.clone();
+    let default_folder = folder.clone();
+    let remove_workspace = workspace.clone();
+    let remove_folder = folder.clone();
+    let set_default = button(
+        "menu-default-folder",
+        "Set as default",
+        !state.busy() && !saved.is_default,
+        theme,
+        move |s: &mut State, _| {
+            s.set_default_folder(default_workspace.clone(), default_folder.clone())
+        },
+    )
+    .role("menuitem")
+    .w_full();
+    let remove = button(
+        "menu-remove-folder",
+        "Remove saved folder",
+        !state.busy() && can_remove,
+        theme,
+        move |s: &mut State, _| s.remove_folder(remove_workspace.clone(), remove_folder.clone()),
+    )
+    .role("menuitem")
+    .w_full();
+    Some(menu(
+        "folder-menu",
+        &format!("{} folder actions", saved.name),
+        &format!("folder-actions-{folder}"),
+        theme,
+        vec![set_default, remove],
+        |s: &mut State| s.overlay = None,
     ))
 }

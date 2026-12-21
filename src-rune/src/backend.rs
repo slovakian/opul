@@ -1,10 +1,11 @@
 //! Only the worker calls the core. The UI consumes its existing projection publisher.
 use crate::library::{Display, LibraryPreferences};
 use crate::paths::Paths;
-use crate::preferences::Preferences;
+use crate::preferences::{DestinationPreferences, Preferences};
 use opul_core::{
     MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, OpulStateMachine,
+    MachineSessionState, MachineSnapshot, MachineWorkspaceDraft, MachineWorkspaceRequest,
+    OpulStateMachine,
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -26,6 +27,15 @@ pub enum DownloadAction {
 pub enum Command {
     Add(MachineMediaRequest),
     Folder(MachineFolderRequest),
+    DefaultFolder(MachineFolderRequest),
+    RemoveFolder(MachineFolderRequest),
+    CreateWorkspace(MachineWorkspaceRequest),
+    UpdateWorkspace(MachineWorkspaceRequest),
+    DeleteWorkspace {
+        request_id: String,
+        workspace_id: String,
+        replacement: Option<MachineWorkspaceRequest>,
+    },
     Download(MachineDownloadCommand, DownloadAction),
     Recover,
 }
@@ -35,6 +45,15 @@ impl Command {
         let result = match self {
             Self::Add(request) => machine.add_direct_media(request),
             Self::Folder(request) => machine.add_folder(request, false),
+            Self::DefaultFolder(request) => machine.set_default_folder(request),
+            Self::RemoveFolder(request) => machine.remove_folder(request, false),
+            Self::CreateWorkspace(request) => machine.create_workspace(request),
+            Self::UpdateWorkspace(request) => machine.update_workspace(request),
+            Self::DeleteWorkspace {
+                request_id,
+                workspace_id,
+                replacement,
+            } => machine.delete_workspace(request_id, None, workspace_id, replacement, false),
             Self::Recover => machine.acknowledge_recovery(),
             Self::Download(request, action) => match action {
                 DownloadAction::Pause => machine.pause_download(request),
@@ -64,6 +83,9 @@ pub enum Event {
     LibraryPreferences(Result<LibraryPreferences, String>),
     LibraryPreferencesSaved(u64, Result<(), String>),
     WorkspaceViewSaved(u64, String, Result<(), String>),
+    DestinationPreferences(Result<DestinationPreferences, String>),
+    DestinationPreferencesSaved(Result<(), String>),
+    Draft(Result<MachineWorkspaceDraft, String>),
 }
 
 enum Work {
@@ -75,6 +97,9 @@ enum Work {
     ReadLibraryPreferences,
     SaveLibraryPreferences(u64, LibraryPreferences),
     SetWorkspaceView(u64, String, Display),
+    ReadDestinationPreferences,
+    SaveDestinationPreferences(DestinationPreferences),
+    Draft,
 }
 
 type ShutdownResult = Arc<(Mutex<Option<Result<MachineSnapshot, String>>>, Condvar)>;
@@ -98,6 +123,24 @@ impl Client {
     ) -> Result<(), String> {
         self.commands
             .send(Work::SavePreferences(generation, preferences))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn read_destination_preferences(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::ReadDestinationPreferences)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn save_destination_preferences(
+        &self,
+        preferences: DestinationPreferences,
+    ) -> Result<(), String> {
+        self.commands
+            .send(Work::SaveDestinationPreferences(preferences))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn workspace_draft(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::Draft)
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn execute(&self, id: String, command: Command) -> Result<(), String> {
@@ -284,9 +327,13 @@ fn run(
     };
     let preferences_path = paths.data.join("navigation-preferences.json");
     let library_preferences_path = paths.data.join("library-preferences.json");
+    let destination_path = paths.data.join("destination-preferences.json");
     let _ = events.send(Event::Preferences(Preferences::read(&preferences_path)));
     let _ = events.send(Event::LibraryPreferences(LibraryPreferences::read(
         &library_preferences_path,
+    )));
+    let _ = events.send(Event::DestinationPreferences(DestinationPreferences::read(
+        &destination_path,
     )));
     wake();
     while let Ok(work) = commands.recv() {
@@ -321,6 +368,13 @@ fn run(
                     .map_err(|e| e.to_string());
                 Event::WorkspaceViewSaved(generation, workspace_id, result)
             }
+            Work::ReadDestinationPreferences => {
+                Event::DestinationPreferences(DestinationPreferences::read(&destination_path))
+            }
+            Work::SaveDestinationPreferences(preferences) => {
+                Event::DestinationPreferencesSaved(preferences.write(&destination_path))
+            }
+            Work::Draft => Event::Draft(machine.workspace_draft().map_err(|e| e.to_string())),
             Work::Shutdown => break,
         };
         let _ = events.send(event);

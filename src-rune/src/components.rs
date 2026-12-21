@@ -1,6 +1,6 @@
 //! Owned, reduced primitives adapted from Rune-kit at cca5df6. See ../NOTICE.md.
-use crate::theme::{BODY, Theme};
-use rune::{El, Icon, TextEdit, Tx, el, icon, row, text, text_input};
+use crate::theme::{BODY, CAPTION, NAME, Theme};
+use rune::{El, Icon, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 pub fn button<S: 'static>(
     key: &str,
@@ -63,8 +63,7 @@ pub fn field(
         .key(key)
         .label(label)
         .single_line()
-        .grow(1.0)
-        .min_w(80.0)
+        .w_full()
         .h(32.0)
         .padding(7.0)
         .placeholder(placeholder, theme.muted)
@@ -104,6 +103,44 @@ pub fn search(edit: &TextEdit, theme: &Theme) -> El {
         theme,
     )
     .on_edit(|s: &mut crate::model::State| &mut s.query)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn form_field<S: 'static>(
+    key: &str,
+    label: &str,
+    edit: &TextEdit,
+    placeholder: &str,
+    enabled: bool,
+    theme: &Theme,
+    access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+    submit: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let element = field(key, label, placeholder, edit, enabled, theme);
+    if enabled {
+        element.on_edit(access).on_submit(submit)
+    } else {
+        element
+    }
+}
+
+pub fn checkbox<S: 'static>(
+    key: &str,
+    label: &str,
+    checked: bool,
+    enabled: bool,
+    theme: &Theme,
+    action: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let caption = if checked {
+        format!("☑ {label}")
+    } else {
+        format!("☐ {label}")
+    };
+    button(key, &caption, enabled, theme, action)
+        .role("checkbox")
+        .checked(checked)
+        .w_full()
 }
 
 pub fn progress(key: &str, value: Option<f32>, theme: &Theme) -> El {
@@ -177,8 +214,6 @@ pub fn disclosure(key: &str, label: &str, open: bool, theme: &Theme, id: String)
     })
 }
 
-/// Reduced owned menu surface, adapted from Rune-kit's menu.rs. Rune owns roving
-/// keys, focus containment, outside/Escape dismissal and trigger restoration.
 /// Shared owned list surface for card and minimal presentations.
 pub fn list(key: &str, gap: f32, children: Vec<El>) -> El {
     rune::col()
@@ -217,15 +252,17 @@ pub fn table_row(key: &str, theme: &Theme, cells: Vec<El>) -> El {
         .children(cells)
 }
 
+/// Reduced owned menu surface, adapted from Rune-kit's menu.rs. Rune owns roving
+/// keys, focus containment, outside/Escape dismissal and trigger restoration.
 pub fn menu(
     key: &str,
     label: &str,
     trigger: &str,
     theme: &Theme,
     items: Vec<El>,
-    dismiss: fn(&mut crate::model::State),
+    dismiss: impl Fn(&mut crate::model::State) + 'static,
 ) -> El {
-    rune::col()
+    col()
         .key(key)
         .role("menu")
         .label(label)
@@ -233,7 +270,7 @@ pub fn menu(
         .focus_return(trigger)
         .modal(true, dismiss)
         .anchored_fit(trigger, rune::Side::Bottom, rune::Align::End, 6.0)
-        .w(210.0)
+        .w(240.0)
         .padding(6.0)
         .gap(4.0)
         .radius(theme.look.radius())
@@ -241,4 +278,74 @@ pub fn menu(
         .border(1.0, theme.border)
         .shadow(4.0, 12.0, rune::Color::BLACK.alpha(0.15))
         .children(items)
+}
+
+/// Owned popover, adapted from Rune-kit's overlay.rs. Nested menus stay above it.
+pub fn popover(
+    key: &str,
+    label: &str,
+    trigger: &str,
+    theme: &Theme,
+    items: Vec<El>,
+    dismiss: impl Fn(&mut crate::model::State) + 'static,
+) -> El {
+    col()
+        .key(key)
+        .role("dialog")
+        .label(label)
+        .focus_group()
+        .focus_return(trigger)
+        .modal(true, dismiss)
+        .anchored_fit(trigger, rune::Side::Bottom, rune::Align::Start, 6.0)
+        .w(280.0)
+        .padding(8.0)
+        .gap(6.0)
+        .radius(theme.look.radius())
+        .fill(theme.surface)
+        .border(1.0, theme.border)
+        .shadow(4.0, 12.0, rune::Color::BLACK.alpha(0.15))
+        .child(text(label).font(CAPTION).color(theme.muted))
+        .children(items)
+}
+
+/// Owned modal dialog, adapted from Rune-kit's dialog.rs. Escape and outside
+/// dismissal restore the trigger; nested popovers dismiss first.
+pub fn dialog(
+    key: &str,
+    title: &str,
+    description: &str,
+    theme: &Theme,
+    body: Vec<El>,
+    dismiss: impl Fn(&mut crate::model::State) + Clone + 'static,
+) -> El {
+    let close = dismiss.clone();
+    col()
+        .key(format!("{key}-layer"))
+        .absolute(0.0, 0.0)
+        .w_full()
+        .h_full()
+        .padding(16.0)
+        .center()
+        .child(
+            col()
+                .key(key)
+                .role("dialog")
+                .label(title)
+                .description(description)
+                .w_full()
+                .max_w(420.0)
+                .padding(16.0)
+                .gap(12.0)
+                .radius(theme.look.radius())
+                .fill(theme.surface)
+                .border(1.0, theme.border)
+                .shadow(8.0, 24.0, rune::Color::BLACK.alpha(0.18))
+                .modal(true, dismiss)
+                .child(text(title).font(NAME).color(theme.text))
+                .child(text(description).font(CAPTION).color(theme.muted))
+                .children(body)
+                .child(button("dialog-close", "Close", true, theme, move |s, _| {
+                    close(s)
+                })),
+        )
 }

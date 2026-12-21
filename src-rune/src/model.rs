@@ -1,13 +1,15 @@
 use crate::backend::{Client, Command, DownloadAction, Event};
+use crate::destination::{self, Destination};
 use crate::library::{Display, ListStyle, StatusFilter};
 use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
-use crate::preferences::{Expansion, Startup};
+use crate::preferences::{AggregateDestination, DestinationPreferences, Expansion, Startup};
 use crate::theme::Look;
 use opul_core::{
-    MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineFormat,
-    MachineMediaItem, MachineMediaPolicy, MachineMediaRequest, MachineSessionState,
-    MachineSnapshot, MachineWorkspace,
+    MachineCommandReceipt, MachineDownloadCommand, MachineFileOrganization, MachineFolderRequest,
+    MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest, MachineSessionState,
+    MachineSnapshot, MachineWorkspace, MachineWorkspaceDraft, MachineWorkspaceIcon,
+    MachineWorkspaceIconKind, MachineWorkspaceRequest,
 };
 use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
@@ -17,10 +19,86 @@ use uuid::Uuid;
 
 pub type Wake = Arc<Mutex<Option<rune::Waker>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Overlay {
+    WorkspaceMenu(String),
+    FolderMenu { workspace: String, folder: String },
+    Destination,
+    ConfirmWorkspace,
+    ConfirmFolder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderIntent {
+    Sidebar,
+    Destination,
+}
+
+pub struct WorkspaceForm {
+    pub editing: Option<String>,
+    pub replacement_for: Option<String>,
+    pub draft: Option<MachineWorkspaceDraft>,
+    pub draft_error: Option<String>,
+    pub name: TextEdit,
+    pub path: TextEdit,
+    pub request_id: Option<String>,
+    pub submitted: Option<String>,
+    pub error: Option<String>,
+}
+
+impl WorkspaceForm {
+    fn create() -> Self {
+        Self {
+            editing: None,
+            replacement_for: None,
+            draft: None,
+            draft_error: None,
+            name: TextEdit::new(""),
+            path: TextEdit::new(""),
+            request_id: None,
+            submitted: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DestinationConfirm {
+    pub workspace_id: String,
+    pub folder_id: Option<String>,
+    pub automatic: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Purpose {
-    Submit,
-    Folder(String, String),
+    Submit {
+        workspace: String,
+        folder: String,
+    },
+    Folder {
+        workspace: String,
+        id: String,
+        intent: FolderIntent,
+    },
+    Create {
+        workspace: String,
+    },
+    Rename {
+        workspace: String,
+    },
+    Delete {
+        workspace: String,
+        replacement: Option<String>,
+    },
+    DefaultFolder {
+        workspace: String,
+        folder: String,
+    },
+    RemoveFolder {
+        workspace: String,
+        folder: String,
+    },
     Control,
     Recover,
 }
@@ -49,10 +127,21 @@ pub struct State {
     pub snapshot: Option<MachineSnapshot>,
     pub url: TextEdit,
     pub selected_folder: Option<String>,
+    pub selected_workspace: Option<String>,
     pub location: Location,
     pub expansion: Expansion,
     pub navigation_open: bool,
-    pub workspace_menu: Option<String>,
+    pub overlay: Option<Overlay>,
+    pub workspace_form: Option<WorkspaceForm>,
+    pub delete_workspace: Option<String>,
+    pub destination_confirm: Option<DestinationConfirm>,
+    pub temporary: Option<Destination>,
+    pub last_used: Option<String>,
+    pub destination_preferences: DestinationPreferences,
+    pub destination_loaded: bool,
+    pub destination_error: Option<String>,
+    pub destination_saving: bool,
+    pub pending_automatic: Option<DestinationPreferences>,
     pub error: Option<String>,
     pub startup_error: Option<String>,
     pub look: Look,
@@ -67,6 +156,8 @@ pub struct State {
     failed_action: Option<FailedAction>,
     focus_request: Option<&'static str>,
     saw_recovery: bool,
+    submitted_url: Option<String>,
+    pending_confirm: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,16 +175,29 @@ impl State {
             snapshot: None,
             url: TextEdit::new(""),
             selected_folder: None,
+            selected_workspace: None,
             location: Location::All,
             expansion: Expansion::default(),
             navigation_open: false,
-            workspace_menu: None,
+            overlay: None,
+            workspace_form: None,
+            delete_workspace: None,
+            destination_confirm: None,
+            temporary: None,
+            last_used: None,
+            destination_preferences: DestinationPreferences::default(),
+            destination_loaded: false,
+            destination_error: None,
+            destination_saving: false,
+            pending_automatic: None,
             error: None,
             startup_error: None,
             pending: None,
             failed_action: None,
             focus_request: None,
             saw_recovery: false,
+            submitted_url: None,
+            pending_confirm: None,
             look: Look::default(),
             reduced_motion: false,
             quitting: false,
@@ -176,10 +280,22 @@ impl State {
 
     pub fn workspace(&self) -> Option<&MachineWorkspace> {
         let snapshot = self.snapshot.as_ref()?;
-        self.location.workspace(snapshot).or_else(|| {
-            // The baseline has an unambiguous contextual destination with one Workspace.
-            (snapshot.workspaces.len() == 1).then(|| &snapshot.workspaces[0])
-        })
+        self.location
+            .workspace(snapshot)
+            .or_else(|| (snapshot.workspaces.len() == 1).then(|| &snapshot.workspaces[0]))
+    }
+
+    pub fn destination(&self) -> Option<(&MachineWorkspace, &opul_core::MachineFolder)> {
+        destination::resolve(
+            self.snapshot.as_ref()?,
+            &self.location,
+            &self.destination_preferences.aggregate_destination,
+            self.temporary.as_ref(),
+        )
+    }
+
+    pub fn destination_label(&self) -> String {
+        destination::label(self.destination(), &self.location)
     }
 
     pub fn navigate(&mut self, location: Location) {
@@ -187,24 +303,44 @@ impl State {
         if let Some(snapshot) = &self.snapshot {
             self.location.normalize(snapshot);
         }
+        self.temporary = None;
         self.sync_destination();
         self.navigation_open = false;
-        self.workspace_menu = None;
+        self.overlay = None;
         self.library_menu = None;
         self.filter = StatusFilter::All;
     }
 
     fn sync_destination(&mut self) {
-        self.selected_folder = self
-            .workspace()
-            .and_then(|w| {
-                if let Location::Folder(_, folder) = &self.location {
-                    w.folders.iter().find(|f| &f.id == folder)
-                } else {
-                    w.folders.iter().find(|f| f.is_default)
-                }
+        if let Some(temporary) = &self.temporary
+            && self.snapshot.as_ref().is_none_or(|snapshot| {
+                destination::resolve(
+                    snapshot,
+                    &self.location,
+                    &self.destination_preferences.aggregate_destination,
+                    Some(temporary),
+                )
+                .is_none_or(|(workspace, folder)| {
+                    workspace.id != temporary.workspace_id || folder.id != temporary.folder_id
+                })
             })
-            .map(|f| f.id.clone());
+        {
+            self.temporary = None;
+        }
+        let resolved = self
+            .destination()
+            .map(|(workspace, folder)| (workspace.id.clone(), folder.id.clone()));
+        self.selected_workspace = resolved.as_ref().map(|(id, _)| id.clone());
+        self.selected_folder = resolved.map(|(_, id)| id);
+    }
+
+    pub fn select_destination(&mut self, workspace_id: String, folder_id: String) {
+        self.temporary = Some(Destination {
+            workspace_id,
+            folder_id,
+        });
+        self.overlay = None;
+        self.sync_destination();
     }
 
     pub fn count(&self, location: &Location) -> usize {
@@ -282,6 +418,7 @@ impl State {
         self.quitting
             || self.pending.is_some()
             || self.startup_error.is_some()
+            || self.destination_saving
             || self
                 .snapshot
                 .as_ref()
@@ -329,6 +466,45 @@ impl State {
                 Event::WorkspaceViewSaved(generation, workspace_id, result) => self
                     .views
                     .workspace_saved(generation, &workspace_id, result),
+                Event::DestinationPreferences(result) => {
+                    self.accept_destination_preferences(result)
+                }
+                Event::DestinationPreferencesSaved(result) => {
+                    self.destination_saving = false;
+                    match result {
+                        Ok(()) => {
+                            self.destination_error = None;
+                            if let Some(preferences) = self.pending_automatic.take() {
+                                self.destination_preferences = preferences;
+                            }
+                            if let Some(confirm) = &mut self.destination_confirm {
+                                confirm.error = None;
+                            }
+                            if let Some((workspace, folder)) = self.pending_confirm.take() {
+                                self.submit_to(workspace, folder);
+                            }
+                        }
+                        Err(error) => {
+                            self.destination_error =
+                                Some(format!("Couldn't write preferences. Try again. {error}"));
+                            if let Some(confirm) = &mut self.destination_confirm {
+                                confirm.error =
+                                    Some("Couldn't write preferences. Try again.".into());
+                            }
+                        }
+                    }
+                }
+                Event::Draft(result) => {
+                    if let Some(form) = &mut self.workspace_form {
+                        match result {
+                            Ok(draft) => {
+                                form.draft = Some(draft);
+                                form.draft_error = None;
+                            }
+                            Err(error) => form.draft_error = Some(error),
+                        }
+                    }
+                }
                 Event::Snapshot(snapshot) => self.accept_snapshot(snapshot),
                 Event::StartupFailed(error) => {
                     self.startup_error = Some(error);
@@ -353,20 +529,34 @@ impl State {
                             Ok(receipt) => pending.receipt = Some(receipt),
                             Err(error) => {
                                 let purpose = pending.purpose.clone();
-                                self.failed_action = Some(if purpose == Purpose::Submit {
-                                    FailedAction::Submit
-                                } else {
-                                    FailedAction::Command {
-                                        purpose: purpose.clone(),
-                                        command: Box::new(pending.command.clone()),
-                                    }
-                                });
-                                self.error = Some(error);
+                                self.failed_action =
+                                    Some(if matches!(purpose, Purpose::Submit { .. }) {
+                                        FailedAction::Submit
+                                    } else {
+                                        FailedAction::Command {
+                                            purpose: purpose.clone(),
+                                            command: Box::new(pending.command.clone()),
+                                        }
+                                    });
+                                self.error = Some(error.clone());
+                                if let Some(form) = &mut self.workspace_form {
+                                    form.error = Some(error.clone());
+                                }
+                                if let Some(confirm) = &mut self.destination_confirm {
+                                    confirm.error =
+                                        Some("Couldn't add download. Try again.".into());
+                                }
                                 self.pending = None;
                                 self.focus_request = Some(match purpose {
-                                    Purpose::Submit => "direct-url",
+                                    Purpose::Submit { .. } => "direct-url",
                                     Purpose::Recover => "acknowledge-recovery",
-                                    Purpose::Folder(_, _) | Purpose::Control => "retry-command",
+                                    Purpose::Create { .. }
+                                    | Purpose::Rename { .. }
+                                    | Purpose::Delete { .. } => "workspace-save",
+                                    Purpose::Folder { .. }
+                                    | Purpose::DefaultFolder { .. }
+                                    | Purpose::RemoveFolder { .. }
+                                    | Purpose::Control => "retry-command",
                                 });
                             }
                         }
@@ -381,6 +571,40 @@ impl State {
         changed
     }
 
+    fn accept_destination_preferences(&mut self, result: Result<DestinationPreferences, String>) {
+        match result {
+            Ok(preferences) => {
+                self.destination_preferences = preferences;
+                self.destination_loaded = true;
+                self.destination_error = None;
+            }
+            Err(error) => {
+                self.destination_loaded = false;
+                self.destination_error =
+                    Some(format!("Couldn't read destination preferences: {error}"));
+            }
+        }
+        self.sync_destination();
+    }
+
+    pub fn retry_destination_preferences(&mut self) {
+        if self.destination_loaded {
+            if let Some(pending) = self.pending_automatic.clone() {
+                self.save_destination_preferences(pending);
+            }
+        } else if let Err(error) = self.client.read_destination_preferences() {
+            self.destination_error = Some(error);
+        }
+    }
+
+    fn save_destination_preferences(&mut self, preferences: DestinationPreferences) {
+        self.destination_saving = true;
+        if let Err(error) = self.client.save_destination_preferences(preferences) {
+            self.destination_saving = false;
+            self.destination_error = Some(error);
+        }
+    }
+
     fn accept_snapshot(&mut self, snapshot: MachineSnapshot) {
         if let Some(current) = &self.snapshot
             && (snapshot.boot_id != current.boot_id || snapshot.sequence <= current.sequence)
@@ -390,31 +614,70 @@ impl State {
         let previous = self.snapshot.as_ref().map(|current| current.session);
         self.snapshot = Some(snapshot);
         self.startup_error = None;
-        let snapshot = self.snapshot.as_ref().unwrap();
-        if snapshot.session == MachineSessionState::RecoveryRequired && !self.saw_recovery {
+        let session = self.snapshot.as_ref().expect("snapshot").session;
+        if session == MachineSessionState::RecoveryRequired && !self.saw_recovery {
             self.saw_recovery = true;
             self.focus_request = Some("acknowledge-recovery");
-        } else if snapshot.session == MachineSessionState::Running
+        } else if session == MachineSessionState::Running
             && previous != Some(MachineSessionState::Running)
         {
             self.saw_recovery = false;
             self.focus_request = Some("direct-url");
         }
-        self.views.observe_snapshot(snapshot);
-        self.location.normalize(snapshot);
-        if self
-            .workspace_menu
+        self.views
+            .observe_snapshot(self.snapshot.as_ref().expect("snapshot"));
+        let workspace_ids: Vec<String> = self
+            .snapshot
             .as_ref()
-            .is_some_and(|id| !snapshot.workspaces.iter().any(|w| &w.id == id))
+            .expect("snapshot")
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        let folders: Vec<(String, String)> = self
+            .snapshot
+            .as_ref()
+            .expect("snapshot")
+            .workspaces
+            .iter()
+            .flat_map(|workspace| {
+                workspace
+                    .folders
+                    .iter()
+                    .map(|folder| (workspace.id.clone(), folder.id.clone()))
+            })
+            .collect();
+        self.location
+            .normalize(self.snapshot.as_ref().expect("snapshot"));
+        if let Some(Overlay::WorkspaceMenu(id) | Overlay::FolderMenu { workspace: id, .. }) =
+            &self.overlay
+            && !workspace_ids.iter().any(|item| item == id)
         {
-            self.workspace_menu = None;
+            self.overlay = None;
+        }
+        if let Some(Overlay::FolderMenu { workspace, folder }) = &self.overlay
+            && !folders
+                .iter()
+                .any(|(item, saved)| item == workspace && saved == folder)
+        {
+            self.overlay = None;
         }
         self.sync_destination();
-        // Telemetry does not initiate writes. Only confirmed membership changes do.
         let before = self.expansion.desired.clone();
         self.clean_expansion();
         if before != self.expansion.desired {
             self.save_expansion();
+        }
+        if let AggregateDestination::Workspace { workspace_id } =
+            &self.destination_preferences.aggregate_destination
+            && self.destination_loaded
+            && !workspace_ids.iter().any(|id| id == workspace_id)
+        {
+            let preferences = DestinationPreferences {
+                aggregate_destination: AggregateDestination::Prompt,
+            };
+            self.destination_preferences = preferences.clone();
+            self.save_destination_preferences(preferences);
         }
     }
 
@@ -428,22 +691,143 @@ impl State {
         if !committed {
             return;
         }
-        match self
-            .pending
-            .take()
-            .expect("committed pending command")
-            .purpose
-        {
-            Purpose::Submit => self.url = TextEdit::new(""),
-            Purpose::Folder(workspace, id) => {
+        let pending = self.pending.take().expect("committed pending command");
+        match pending.purpose.clone() {
+            Purpose::Submit { workspace, folder } => {
+                if self
+                    .submitted_url
+                    .as_ref()
+                    .is_some_and(|submitted| self.url.text.trim() == submitted)
+                {
+                    self.url = TextEdit::new("");
+                }
+                self.submitted_url = None;
+                self.last_used = Some(workspace.clone());
+                self.temporary = Some(Destination {
+                    workspace_id: workspace,
+                    folder_id: folder,
+                });
+                self.destination_confirm = None;
+                self.sync_destination();
+            }
+            Purpose::Folder {
+                workspace,
+                id,
+                intent,
+            } => {
                 if self.snapshot.as_ref().is_some_and(|s| {
                     s.workspaces
                         .iter()
                         .any(|w| w.id == workspace && w.folders.iter().any(|f| f.id == id))
                 }) {
-                    self.navigate(Location::Folder(workspace.clone(), id));
-                    self.expansion.set(workspace, true);
-                    self.save_expansion();
+                    match intent {
+                        FolderIntent::Sidebar => {
+                            self.navigate(Location::Folder(workspace.clone(), id));
+                            self.expansion.set(workspace, true);
+                            self.save_expansion();
+                        }
+                        FolderIntent::Destination => {
+                            if self.snapshot.as_ref().is_some_and(|s| {
+                                s.workspaces
+                                    .iter()
+                                    .any(|w| w.id == workspace && w.folders.len() > 1)
+                            }) {
+                                self.expansion.set(workspace.clone(), true);
+                                self.save_expansion();
+                            }
+                            self.select_destination(workspace, id);
+                        }
+                    }
+                } else {
+                    self.pending = Some(pending);
+                    return;
+                }
+            }
+            Purpose::Create { workspace } => {
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.workspaces.iter().any(|w| w.id == workspace))
+                {
+                    self.workspace_form = None;
+                    self.navigate(Location::Workspace(workspace));
+                } else {
+                    self.pending = Some(pending);
+                    return;
+                }
+            }
+            Purpose::Rename { workspace } => {
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.workspaces.iter().any(|w| w.id == workspace))
+                {
+                    self.workspace_form = None;
+                } else {
+                    self.pending = Some(pending);
+                    return;
+                }
+            }
+            Purpose::Delete {
+                workspace,
+                replacement,
+            } => {
+                let gone = self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.workspaces.iter().all(|w| w.id != workspace));
+                let replaced = replacement.as_ref().is_none_or(|id| {
+                    self.snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.workspaces.iter().any(|w| &w.id == id))
+                });
+                if gone && replaced {
+                    self.delete_workspace = None;
+                    self.workspace_form = None;
+                    if let Some(replacement) = replacement {
+                        self.navigate(Location::Workspace(replacement));
+                    } else {
+                        self.location.normalize(self.snapshot.as_ref().unwrap());
+                        self.temporary = None;
+                        self.sync_destination();
+                    }
+                } else {
+                    self.pending = Some(pending);
+                    return;
+                }
+            }
+            Purpose::DefaultFolder { workspace, folder } => {
+                let confirmed = self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.workspaces.iter().any(|item| {
+                        item.id == workspace
+                            && item
+                                .folders
+                                .iter()
+                                .any(|saved| saved.id == folder && saved.is_default)
+                    })
+                });
+                if !confirmed {
+                    self.pending = Some(pending);
+                    return;
+                }
+                self.overlay = None;
+                self.sync_destination();
+            }
+            Purpose::RemoveFolder { workspace, folder } => {
+                let removed = self.snapshot.as_ref().is_some_and(|s| {
+                    s.workspaces.iter().all(|w| {
+                        w.id != workspace || w.folders.iter().all(|item| item.id != folder)
+                    })
+                });
+                if removed {
+                    self.overlay = None;
+                    if let Some(snapshot) = &self.snapshot {
+                        self.location.normalize(snapshot);
+                    }
+                    self.sync_destination();
+                } else {
+                    self.pending = Some(pending);
+                    return;
                 }
             }
             Purpose::Control | Purpose::Recover => {}
@@ -466,7 +850,7 @@ impl State {
                 });
             }
             Err(error) => {
-                self.failed_action = Some(if purpose == Purpose::Submit {
+                self.failed_action = Some(if matches!(purpose, Purpose::Submit { .. }) {
                     FailedAction::Submit
                 } else {
                     FailedAction::Command {
@@ -484,32 +868,103 @@ impl State {
         if self.busy() {
             return;
         }
+        if !self.valid_direct_url() {
+            return;
+        }
+        if let Some((workspace, folder)) = self.destination() {
+            let workspace = workspace.id.clone();
+            let folder = folder.id.clone();
+            self.submit_to(workspace, folder);
+            return;
+        }
+        self.open_destination_confirm();
+    }
+
+    fn valid_direct_url(&mut self) -> bool {
         let value = self.url.text.trim();
-        let url = match url::Url::parse(value) {
+        match url::Url::parse(value) {
             Ok(url)
                 if matches!(url.scheme(), "http" | "https")
                     && url.host_str().is_some()
                     && url.username().is_empty()
                     && url.password().is_none() =>
             {
-                url
+                true
             }
             _ => {
                 self.error = Some("Enter a direct HTTP or HTTPS file link.".into());
                 self.failed_action = Some(FailedAction::Submit);
                 self.focus_request = Some("direct-url");
-                return;
+                false
             }
+        }
+    }
+
+    fn open_destination_confirm(&mut self) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
         };
-        let Some(workspace) = self.workspace() else {
+        let Some(workspace) = destination::recommended_workspace(
+            snapshot,
+            &self.destination_preferences.aggregate_destination,
+            self.last_used.as_deref(),
+        ) else {
             self.error = Some("Choose a Workspace or Saved Folder before downloading.".into());
             self.failed_action = Some(FailedAction::Submit);
             self.focus_request = Some("direct-url");
             return;
         };
-        let Some(folder_id) = &self.selected_folder else {
+        let folder_id = workspace
+            .folders
+            .iter()
+            .find(|folder| folder.is_default)
+            .map(|folder| folder.id.clone());
+        self.destination_confirm = Some(DestinationConfirm {
+            workspace_id: workspace.id.clone(),
+            folder_id,
+            automatic: false,
+            error: None,
+        });
+        self.overlay = None;
+    }
+
+    pub fn confirm_destination(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(confirm) = self.destination_confirm.clone() else {
             return;
         };
+        let Some(folder_id) = confirm.folder_id.clone() else {
+            return;
+        };
+        if confirm.automatic {
+            if !self.destination_loaded {
+                if let Some(dialog) = &mut self.destination_confirm {
+                    dialog.error = Some(
+                        "Couldn't save the automatic workspace until preferences can be read."
+                            .into(),
+                    );
+                }
+                return;
+            }
+            let preferences = DestinationPreferences {
+                aggregate_destination: AggregateDestination::Workspace {
+                    workspace_id: confirm.workspace_id.clone(),
+                },
+            };
+            self.pending_automatic = Some(preferences.clone());
+            self.pending_confirm = Some((confirm.workspace_id, folder_id));
+            self.save_destination_preferences(preferences);
+            return;
+        }
+        self.submit_to(confirm.workspace_id, folder_id);
+    }
+
+    fn submit_to(&mut self, workspace_id: String, folder_id: String) {
+        let value = self.url.text.trim().to_string();
+        self.submitted_url = Some(value.clone());
+        let url = url::Url::parse(&value).expect("validated URL");
         let request_id = Uuid::new_v4().to_string();
         let title = url
             .path_segments()
@@ -520,7 +975,7 @@ impl State {
         let request = MachineMediaRequest {
             request_id: request_id.clone(),
             expected_revision: None,
-            workspace_id: workspace.id.clone(),
+            workspace_id: workspace_id.clone(),
             folder_id: folder_id.clone(),
             format: MachineFormat::Original,
             policy: MachineMediaPolicy {
@@ -541,7 +996,14 @@ impl State {
                 playlist_index: None,
             }],
         };
-        self.send(request_id, Purpose::Submit, Command::Add(request));
+        self.send(
+            request_id,
+            Purpose::Submit {
+                workspace: workspace_id,
+                folder: folder_id,
+            },
+            Command::Add(request),
+        );
     }
 
     pub fn choose_folder(&mut self, tx: &mut Tx) {
@@ -552,10 +1014,34 @@ impl State {
             return;
         };
         let workspace_id = workspace.id.clone();
-        self.choose_folder_for(workspace_id, tx);
+        self.choose_folder_for(workspace_id, FolderIntent::Sidebar, tx);
     }
 
-    pub fn choose_folder_for(&mut self, workspace_id: String, tx: &mut Tx) {
+    pub fn choose_destination_folder(&mut self, tx: &mut Tx) {
+        if self.busy() {
+            return;
+        }
+        let workspace_id = self
+            .destination()
+            .map(|(workspace, _)| workspace.id.clone())
+            .or_else(|| {
+                self.snapshot.as_ref().and_then(|snapshot| {
+                    destination::recommended_workspace(
+                        snapshot,
+                        &self.destination_preferences.aggregate_destination,
+                        self.last_used.as_deref(),
+                    )
+                    .map(|workspace| workspace.id.clone())
+                })
+            });
+        let Some(workspace_id) = workspace_id else {
+            return;
+        };
+        self.overlay = None;
+        self.choose_folder_for(workspace_id, FolderIntent::Destination, tx);
+    }
+
+    pub fn choose_folder_for(&mut self, workspace_id: String, intent: FolderIntent, tx: &mut Tx) {
         if self.busy() {
             return;
         }
@@ -565,14 +1051,14 @@ impl State {
                 ..Default::default()
             },
             move |state: &mut Self, result, _| match result {
-                Ok(Some(path)) => state.add_folder(&workspace_id, path),
+                Ok(Some(path)) => state.add_folder(&workspace_id, path, intent),
                 Ok(None) => {}
                 Err(error) => state.error = Some(error.to_string()),
             },
         );
     }
 
-    fn add_folder(&mut self, workspace_id: &str, path: PathBuf) {
+    fn add_folder(&mut self, workspace_id: &str, path: PathBuf, intent: FolderIntent) {
         if self.busy() {
             return;
         }
@@ -588,7 +1074,14 @@ impl State {
             .iter()
             .find(|f| std::path::Path::new(&f.path) == path)
         {
-            self.navigate(Location::Folder(workspace.id.clone(), folder.id.clone()));
+            match intent {
+                FolderIntent::Sidebar => {
+                    self.navigate(Location::Folder(workspace.id.clone(), folder.id.clone()));
+                }
+                FolderIntent::Destination => {
+                    self.select_destination(workspace.id.clone(), folder.id.clone());
+                }
+            }
             return;
         }
         let id = Uuid::new_v4().to_string();
@@ -598,17 +1091,359 @@ impl State {
             expected_revision: None,
             workspace_id: workspace.id.clone(),
             folder_id: id.clone(),
-            name: path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-                .into_owned(),
+            name: destination::folder_name(&path.to_string_lossy()),
             path: path.to_string_lossy().into_owned(),
         };
         self.send(
             request_id,
-            Purpose::Folder(workspace_id.into(), id),
+            Purpose::Folder {
+                workspace: workspace_id.into(),
+                id,
+                intent,
+            },
             Command::Folder(request),
+        );
+    }
+
+    pub fn set_default_folder(&mut self, workspace_id: String, folder_id: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(folder) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .and_then(|workspace| {
+                    workspace
+                        .folders
+                        .iter()
+                        .find(|folder| folder.id == folder_id)
+                })
+        }) else {
+            return;
+        };
+        let request_id = Uuid::new_v4().to_string();
+        let request = MachineFolderRequest {
+            request_id: request_id.clone(),
+            expected_revision: None,
+            workspace_id: workspace_id.clone(),
+            folder_id: folder.id.clone(),
+            name: folder.name.clone(),
+            path: folder.path.clone(),
+        };
+        self.overlay = None;
+        self.send(
+            request_id,
+            Purpose::DefaultFolder {
+                workspace: workspace_id,
+                folder: folder_id,
+            },
+            Command::DefaultFolder(request),
+        );
+    }
+
+    pub fn remove_folder(&mut self, workspace_id: String, folder_id: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(folder) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .and_then(|workspace| {
+                    workspace
+                        .folders
+                        .iter()
+                        .find(|folder| folder.id == folder_id)
+                })
+        }) else {
+            return;
+        };
+        let request_id = Uuid::new_v4().to_string();
+        let request = MachineFolderRequest {
+            request_id: request_id.clone(),
+            expected_revision: None,
+            workspace_id: workspace_id.clone(),
+            folder_id: folder.id.clone(),
+            name: folder.name.clone(),
+            path: folder.path.clone(),
+        };
+        self.send(
+            request_id,
+            Purpose::RemoveFolder {
+                workspace: workspace_id,
+                folder: folder_id,
+            },
+            Command::RemoveFolder(request),
+        );
+    }
+
+    pub fn open_create_workspace(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let mut form = WorkspaceForm::create();
+        if let Some(path) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.workspaces.first())
+            .and_then(|workspace| workspace.folders.first())
+        {
+            form.path = TextEdit::new(&path.path);
+        }
+        self.workspace_form = Some(form);
+        self.overlay = None;
+        if let Err(error) = self.client.workspace_draft()
+            && let Some(form) = &mut self.workspace_form
+        {
+            form.draft_error = Some(error);
+        }
+    }
+
+    pub fn open_edit_workspace(&mut self, workspace_id: String) {
+        if self.busy() {
+            return;
+        }
+        let Some(workspace) = self.snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+        }) else {
+            return;
+        };
+        let default = workspace.folders.iter().find(|folder| folder.is_default);
+        self.workspace_form = Some(WorkspaceForm {
+            editing: Some(workspace.id.clone()),
+            replacement_for: None,
+            draft: Some(MachineWorkspaceDraft {
+                workspace_id: workspace.id.clone(),
+                folder_id: default.map(|folder| folder.id.clone()).unwrap_or_default(),
+                appearance: workspace.appearance.clone(),
+            }),
+            draft_error: None,
+            name: TextEdit::new(&workspace.name),
+            path: TextEdit::new(default.map(|folder| folder.path.as_str()).unwrap_or("")),
+            request_id: None,
+            submitted: None,
+            error: None,
+        });
+        self.overlay = None;
+    }
+
+    pub fn retry_workspace_draft(&mut self) {
+        if let Err(error) = self.client.workspace_draft()
+            && let Some(form) = &mut self.workspace_form
+        {
+            form.draft_error = Some(error);
+        }
+    }
+
+    pub fn choose_workspace_path(&mut self, tx: &mut Tx) {
+        if self.busy() || self.workspace_form.is_none() {
+            return;
+        }
+        tx.open_folder(
+            rune::FileDialogOptions {
+                title: "Choose workspace folder".into(),
+                ..Default::default()
+            },
+            |state: &mut Self, result, _| match result {
+                Ok(Some(path)) => {
+                    if let Some(form) = &mut state.workspace_form {
+                        form.path = TextEdit::new(path.to_string_lossy());
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if let Some(form) = &mut state.workspace_form {
+                        form.error = Some(error.to_string());
+                    } else {
+                        state.error = Some(error.to_string());
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn save_workspace(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(form) = self.workspace_form.as_ref() else {
+            return;
+        };
+        let Some(draft) = form.draft.clone() else {
+            return;
+        };
+        let name = form.name.text.trim().to_string();
+        let path = form.path.text.trim().to_string();
+        if name.is_empty() || (form.editing.is_none() && path.is_empty()) {
+            return;
+        }
+        let serialized = format!(
+            "{}|{}|{}|{}",
+            form.editing.clone().unwrap_or_default(),
+            form.replacement_for.clone().unwrap_or_default(),
+            name,
+            path
+        );
+        let request_id = if form.submitted.as_ref() == Some(&serialized) {
+            form.request_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string())
+        } else {
+            Uuid::new_v4().to_string()
+        };
+        if let Some(form) = &mut self.workspace_form {
+            form.request_id = Some(request_id.clone());
+            form.submitted = Some(serialized);
+            form.error = None;
+        }
+        let editing = self
+            .workspace_form
+            .as_ref()
+            .and_then(|form| form.editing.clone());
+        let replacement_for = self
+            .workspace_form
+            .as_ref()
+            .and_then(|form| form.replacement_for.clone());
+        if let Some(existing) = editing {
+            let Some(workspace) = self.snapshot.as_ref().and_then(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == existing)
+                    .cloned()
+            }) else {
+                return;
+            };
+            let default = workspace
+                .folders
+                .iter()
+                .find(|folder| folder.is_default)
+                .cloned();
+            let request = MachineWorkspaceRequest {
+                request_id: request_id.clone(),
+                expected_revision: None,
+                workspace_id: workspace.id.clone(),
+                name,
+                icon: workspace.icon,
+                appearance: workspace.appearance,
+                folder_id: default
+                    .as_ref()
+                    .map(|folder| folder.id.clone())
+                    .unwrap_or_default(),
+                folder_name: default
+                    .as_ref()
+                    .map(|folder| folder.name.clone())
+                    .unwrap_or_default(),
+                folder_path: default
+                    .as_ref()
+                    .map(|folder| folder.path.clone())
+                    .unwrap_or_default(),
+                default_format: workspace.default_format,
+                file_organization: workspace.file_organization,
+            };
+            self.send(
+                request_id,
+                Purpose::Rename {
+                    workspace: workspace.id,
+                },
+                Command::UpdateWorkspace(request),
+            );
+            return;
+        }
+        let request = MachineWorkspaceRequest {
+            request_id: request_id.clone(),
+            expected_revision: None,
+            workspace_id: draft.workspace_id.clone(),
+            name,
+            icon: MachineWorkspaceIcon {
+                kind: MachineWorkspaceIconKind::Emoji,
+                value: "📁".into(),
+            },
+            appearance: draft.appearance,
+            folder_id: draft.folder_id,
+            folder_name: destination::folder_name(&path),
+            folder_path: path,
+            default_format: MachineFormat::Best,
+            file_organization: MachineFileOrganization::Automatic,
+        };
+        if let Some(deleted) = replacement_for {
+            self.send(
+                request_id.clone(),
+                Purpose::Delete {
+                    workspace: deleted.clone(),
+                    replacement: Some(draft.workspace_id.clone()),
+                },
+                Command::DeleteWorkspace {
+                    request_id,
+                    workspace_id: deleted,
+                    replacement: Some(request),
+                },
+            );
+            return;
+        }
+        self.send(
+            request_id,
+            Purpose::Create {
+                workspace: draft.workspace_id,
+            },
+            Command::CreateWorkspace(request),
+        );
+    }
+
+    pub fn request_delete_workspace(&mut self, workspace_id: String) {
+        if self.busy() {
+            return;
+        }
+        let last = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.workspaces.len() == 1);
+        self.overlay = None;
+        if last {
+            let mut form = WorkspaceForm::create();
+            form.replacement_for = Some(workspace_id.clone());
+            if let Some(path) = self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.workspaces.first())
+                .and_then(|workspace| workspace.folders.first())
+            {
+                form.path = TextEdit::new(&path.path);
+            }
+            form.name = TextEdit::new("Downloads");
+            self.workspace_form = Some(form);
+            self.delete_workspace = Some(workspace_id);
+            let _ = self.client.workspace_draft();
+            return;
+        }
+        self.delete_workspace = Some(workspace_id);
+    }
+
+    pub fn confirm_delete_workspace(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(workspace_id) = self.delete_workspace.clone() else {
+            return;
+        };
+        let request_id = Uuid::new_v4().to_string();
+        self.send(
+            request_id.clone(),
+            Purpose::Delete {
+                workspace: workspace_id.clone(),
+                replacement: None,
+            },
+            Command::DeleteWorkspace {
+                request_id,
+                workspace_id,
+                replacement: None,
+            },
         );
     }
 
@@ -673,7 +1508,13 @@ impl State {
                 let id = Uuid::new_v4().to_string();
                 match command.as_mut() {
                     Command::Add(request) => request.request_id = id.clone(),
-                    Command::Folder(request) => request.request_id = id.clone(),
+                    Command::Folder(request)
+                    | Command::DefaultFolder(request)
+                    | Command::RemoveFolder(request) => request.request_id = id.clone(),
+                    Command::CreateWorkspace(request) | Command::UpdateWorkspace(request) => {
+                        request.request_id = id.clone();
+                    }
+                    Command::DeleteWorkspace { request_id, .. } => *request_id = id.clone(),
                     Command::Download(request, _) => request.request_id = id.clone(),
                     Command::Recover => {}
                 }
@@ -689,8 +1530,6 @@ impl State {
     pub fn shutdown(&mut self) {
         if !self.quitting {
             self.quitting = true;
-            // AppKit may terminate after this hook. Await the worker's durable Stopped
-            // projection here; doing it only after App::run returns misses native Quit.
             if let Err(error) = self.client.wait_for_shutdown() {
                 eprintln!("Rune shutdown failed: {error}");
                 std::process::exit(1);

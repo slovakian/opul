@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 #[path = "library_tests.rs"]
 mod library_tests;
+#[path = "organization_tests.rs"]
+mod organization_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
 #[path = "sidebar_tests.rs"]
@@ -48,6 +50,7 @@ impl Harness {
             s.snapshot
                 .as_ref()
                 .is_some_and(|s| s.session == MachineSessionState::Running)
+                && s.destination_loaded
         });
         harness
     }

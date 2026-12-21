@@ -1,4 +1,4 @@
-use crate::components::{button, folder_icon, input};
+use crate::components::{button, input};
 use crate::model::State;
 use crate::theme::{BODY, CAPTION, Theme};
 use opul_core::MachineSessionState;
@@ -14,15 +14,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         && state.pending_idle()
         && state.snapshot.is_some()
         && state.startup_error.is_none();
-    let workspace = state.workspace();
     let narrow = cx
         .layout_with("app", |rect| rect[2] < 820.0)
         .unwrap_or(false);
-    let destination = workspace.and_then(|w| {
-        w.folders
-            .iter()
-            .find(|f| state.selected_folder.as_ref() == Some(&f.id))
-    });
     let mut content = col()
         .key("library")
         .grow(1.0)
@@ -59,15 +53,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 ),
         )
         .child(crate::library_view::toolbar(state, &theme, narrow))
-        .child(
-            row().gap(8.0).center_y().child(folder_icon(&theme)).child(
-                text(destination.map_or("Choose a destination", |f| &f.path))
-                    .key("destination")
-                    .font(CAPTION)
-                    .color(theme.muted)
-                    .truncate(),
-            ),
-        )
+        .child(crate::dialogs::destination_control(state, &theme))
         .child(
             row()
                 .w_full()
@@ -77,7 +63,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .child(button(
                     "submit-download",
                     "Download",
-                    !busy && state.selected_folder.is_some() && !state.url.text.trim().is_empty(),
+                    !busy && state.snapshot.is_some() && !state.url.text.trim().is_empty(),
                     &theme,
                     |s: &mut State, _| s.submit(),
                 )),
@@ -144,6 +130,23 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 |s: &mut State, _| s.retry_command(),
             ));
         }
+    }
+    if let Some(error) = &state.destination_error {
+        content = content
+            .child(
+                text(error)
+                    .key("destination-error")
+                    .role("alert")
+                    .font(BODY)
+                    .color(theme.danger),
+            )
+            .child(button(
+                "retry-destination-preferences",
+                "Retry destination preferences",
+                !state.quitting,
+                &theme,
+                |s: &mut State, _| s.retry_destination_preferences(),
+            ));
     }
     if let Some(snapshot) = &state.snapshot {
         content = content.child(
@@ -276,7 +279,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .focus_return("open-navigation")
                 .modal(true, |s: &mut State| {
                     s.navigation_open = false;
-                    s.workspace_menu = None;
+                    s.overlay = None;
                 })
                 .child(button(
                     "close-navigation",
@@ -293,8 +296,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     {
         app = app.child(menu);
     }
+    if (!narrow || state.navigation_open)
+        && let Some(menu) = crate::sidebar::folder_menu(state, &theme)
+    {
+        app = app.child(menu);
+    }
     if let Some(menu) = crate::library_view::library_menu(state, &theme, narrow) {
         app = app.child(menu);
+    }
+    for layer in crate::dialogs::overlays(state, &theme) {
+        app = app.child(layer);
     }
     app
 }

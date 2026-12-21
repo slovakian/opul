@@ -24,7 +24,7 @@ pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
             true,
             theme,
             |s: &mut State, _| {
-                s.workspace_menu = None;
+                s.overlay = None;
                 s.library_menu = Some(crate::model::LibraryMenu::Filter);
             },
         ));
@@ -35,7 +35,7 @@ pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
         true,
         theme,
         |s: &mut State, _| {
-            s.workspace_menu = None;
+            s.overlay = None;
             s.library_menu = Some(crate::model::LibraryMenu::View);
         },
     ));

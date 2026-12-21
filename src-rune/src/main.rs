@@ -1,5 +1,7 @@
 mod backend;
 mod components;
+mod destination;
+mod dialogs;
 mod library;
 mod library_prefs;
 mod library_view;
