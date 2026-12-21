@@ -29,6 +29,8 @@ mod settings_tests;
 mod sidebar_tests;
 #[path = "tools_fixture.rs"]
 mod tools_fixture;
+#[path = "tools_maintenance_tests.rs"]
+mod tools_maintenance_tests;
 #[path = "tools_tests.rs"]
 mod tools_tests;
 #[path = "torrent_tests.rs"]
@@ -86,6 +88,7 @@ impl Harness {
                 downloads: root.join("Downloads"),
                 resources: None,
                 tools_fixture: Some(default_tools_fixture().sources.clone()),
+                nightly_available: false,
             },
         )
     }
@@ -119,6 +122,7 @@ impl Harness {
             downloads: root.join("Downloads"),
             resources: None,
             tools_fixture: Some(default_tools_fixture().sources.clone()),
+            nightly_available: false,
         };
         let (events, receiver) = mpsc::channel();
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
@@ -182,6 +186,7 @@ impl Harness {
                 downloads: root.join("Downloads"),
                 resources,
                 tools_fixture: Some(fixture.sources.clone()),
+                nightly_available: fixture.nightly_available,
             },
         );
         harness.wait(|s| {

@@ -355,6 +355,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(notice) = crate::updates_view::notice(state, &theme) {
         app = app.child(notice);
     }
+    if let Some(notice) = crate::tools_view::tools_update_notice(state, &theme) {
+        app = app.child(notice);
+    }
     if let Some(dialog) = crate::updates_view::restart_dialog(state, &theme) {
         app = app.child(dialog);
     }
@@ -362,6 +365,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         app = app.child(dialog);
     }
     if let Some(dialog) = crate::tools_view::setup_dialog(state, &theme) {
+        app = app.child(dialog);
+    }
+    if let Some(dialog) = crate::tools_view::removal_dialog(state, &theme) {
         app = app.child(dialog);
     }
     let mut application = rune::el().key("application").w_full().h_full().child(app);

@@ -102,6 +102,55 @@ pub fn setup_progress_label(snapshot: &VideoToolsSnapshot) -> Option<String> {
     }
 }
 
+pub fn failure_hint(reason: FailureReason) -> &'static str {
+    match reason {
+        FailureReason::Download => "The download couldn't finish.",
+        FailureReason::Verification => "The download couldn't be verified.",
+        FailureReason::HealthCheck => "The video tools didn't pass their health check.",
+        FailureReason::StoppedWorking => "Files may be missing or blocked by macOS.",
+    }
+}
+
+pub fn checked_ago(seconds: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(seconds);
+    let elapsed = now.saturating_sub(seconds);
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 3_600;
+    const DAY: u64 = 86_400;
+    const WEEK: u64 = 604_800;
+    const MONTH: u64 = 2_592_000;
+    const YEAR: u64 = 31_536_000;
+    if elapsed >= YEAR {
+        format!("checked {} years ago", elapsed / YEAR)
+    } else if elapsed >= MONTH {
+        format!("checked {} months ago", elapsed / MONTH)
+    } else if elapsed >= WEEK {
+        format!("checked {} weeks ago", elapsed / WEEK)
+    } else if elapsed >= DAY {
+        format!("checked {} days ago", elapsed / DAY)
+    } else if elapsed >= HOUR {
+        format!("checked {} hours ago", elapsed / HOUR)
+    } else if elapsed >= MINUTE {
+        format!("checked {} minutes ago", elapsed / MINUTE)
+    } else {
+        "checked just now".into()
+    }
+}
+
+pub fn relying_download_count(state: &crate::model::State) -> usize {
+    state.snapshot.as_ref().map_or(0, |snapshot| {
+        snapshot
+            .workspaces
+            .iter()
+            .flat_map(|workspace| workspace.downloads.iter())
+            .filter(|download| download.relies_on_video_tools)
+            .count()
+    })
+}
+
 pub fn needs_consent(state: &VideoToolsState) -> bool {
     matches!(state, VideoToolsState::NotSetUp)
 }

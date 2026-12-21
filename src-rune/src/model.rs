@@ -228,6 +228,12 @@ pub struct State {
     pub consent_turn_off: bool,
     pub tools_error: Option<String>,
     pub tools_busy: bool,
+    pub removal_open: bool,
+    pub removal_turn_off: bool,
+    pub tools_details_open: bool,
+    pub copied_tools_details: bool,
+    pub tools_update_notice: Option<String>,
+    tools_notice_requested: bool,
     setup_after_add: bool,
     offered_setup: bool,
     refreshed_published_size: bool,
@@ -341,6 +347,12 @@ impl State {
             consent_turn_off: false,
             tools_error: None,
             tools_busy: false,
+            removal_open: false,
+            removal_turn_off: false,
+            tools_details_open: false,
+            copied_tools_details: false,
+            tools_update_notice: None,
+            tools_notice_requested: false,
             setup_after_add: false,
             offered_setup: false,
             refreshed_published_size: false,
@@ -1114,6 +1126,21 @@ impl State {
                 Event::VideoToolsFailed(error) => {
                     self.tools_busy = false;
                     self.tools_error = Some(error);
+                }
+                Event::VideoToolsDetails(result) => match result {
+                    Ok(details) => {
+                        tx.copy(details);
+                        self.copied_tools_details = true;
+                    }
+                    Err(error) => {
+                        self.tools_error = Some(error);
+                    }
+                },
+                Event::VideoToolsUpdateNotice(result) => {
+                    self.tools_notice_requested = false;
+                    if let Ok(Some(notice)) = result {
+                        self.tools_update_notice = Some(notice.version);
+                    }
                 }
                 Event::SetupPreference(result) => self.accept_setup_preference(result),
                 Event::SetupPreferenceSaved(result) => {
@@ -2955,8 +2982,23 @@ impl State {
         {
             self.error = None;
         }
+        if !matches!(
+            self.video_tools.as_ref().map(|snapshot| &snapshot.state),
+            Some(VideoToolsState::Ready { .. } | VideoToolsState::NotWorking { .. })
+        ) {
+            self.removal_open = false;
+            self.removal_turn_off = false;
+        }
+        if !matches!(
+            self.video_tools.as_ref().map(|snapshot| &snapshot.state),
+            Some(VideoToolsState::NotWorking { .. })
+        ) {
+            self.tools_details_open = false;
+            self.copied_tools_details = false;
+        }
         self.maybe_offer_setup();
         self.maybe_refresh_published_size();
+        self.maybe_claim_tools_update_notice();
     }
 
     fn accept_setup_preference(&mut self, result: Result<SetupPreference, String>) {
@@ -3054,11 +3096,82 @@ impl State {
         }
     }
 
+    pub fn open_removal(&mut self) {
+        self.removal_open = true;
+        self.removal_turn_off = false;
+        self.tools_error = None;
+        self.focus_request = Some("tools-remove-confirm");
+    }
+
+    pub fn cancel_removal(&mut self) {
+        self.removal_open = false;
+        self.removal_turn_off = false;
+        self.focus_request = Some("settings-remove-tools");
+    }
+
     pub fn remove_tools(&mut self, turn_off: bool) {
         self.tools_error = None;
         self.tools_busy = true;
         if let Err(error) = self.client.remove_video_tools(turn_off) {
             self.tools_busy = false;
+            self.tools_error = Some(error);
+        }
+    }
+
+    pub fn confirm_removal(&mut self) {
+        self.remove_tools(self.removal_turn_off);
+    }
+
+    pub fn copy_tools_details(&mut self) {
+        self.copied_tools_details = false;
+        if let Err(error) = self.client.video_tools_details() {
+            self.tools_error = Some(error);
+        }
+    }
+
+    pub fn activate_tools_update_notice(&mut self) {
+        self.tools_update_notice = None;
+        self.execute_tools(VideoToolsOperation::Update);
+        self.open_settings();
+        self.settings_section = crate::settings::SettingsSection::Tools;
+    }
+
+    pub fn dismiss_tools_update_notice(&mut self) {
+        self.tools_update_notice = None;
+    }
+
+    fn maybe_claim_tools_update_notice(&mut self) {
+        let Some(snapshot) = &self.video_tools else {
+            return;
+        };
+        let available = !snapshot.keep_up_to_date
+            && matches!(
+                snapshot.state,
+                VideoToolsState::Ready {
+                    update_flag: opul_core::video_tools::UpdateFlag::Available { .. },
+                    ..
+                }
+            );
+        if !available {
+            if snapshot.keep_up_to_date
+                || !matches!(
+                    snapshot.state,
+                    VideoToolsState::Ready {
+                        update_flag: opul_core::video_tools::UpdateFlag::Available { .. },
+                        ..
+                    }
+                )
+            {
+                self.tools_update_notice = None;
+            }
+            return;
+        }
+        if self.tools_update_notice.is_some() || self.tools_notice_requested {
+            return;
+        }
+        self.tools_notice_requested = true;
+        if let Err(error) = self.client.take_video_tools_update_notice() {
+            self.tools_notice_requested = false;
             self.tools_error = Some(error);
         }
     }

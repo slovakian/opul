@@ -460,7 +460,7 @@ fn download_row(
     let mapped = mapped_download(download, completion.phase, completion.from);
     let view = row_view(&mapped, looking);
     let status = description(download, looking);
-    let details = col()
+    let mut details = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(if list_style == ListStyle::Minimal {
@@ -488,6 +488,28 @@ fn download_row(
                 })
                 .truncate(),
         );
+    if download.capabilities.can_update_video_tools {
+        details = details.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("An update may fix this")
+                        .key(format!("tools-update-advice-{id}"))
+                        .font(CAPTION)
+                        .color(theme.muted),
+                )
+                .child(button(
+                    &format!("update-tools-{id}"),
+                    "Update",
+                    !busy,
+                    theme,
+                    |s: &mut State, _| {
+                        s.execute_tools(opul_core::video_tools::VideoToolsOperation::Update);
+                    },
+                )),
+        );
+    }
     let height = if list_style == ListStyle::Minimal {
         50.0
     } else {

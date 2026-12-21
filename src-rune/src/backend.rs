@@ -147,6 +147,8 @@ pub enum Event {
     AppearanceDraft(String, Result<WorkspaceAppearance, String>),
     VideoTools(VideoToolsSnapshot, BuiltInToolVersions),
     VideoToolsFailed(String),
+    VideoToolsDetails(Result<String, String>),
+    VideoToolsUpdateNotice(Result<Option<opul_core::video_tools::UpdateNotice>, String>),
     SetupPreference(Result<SetupPreference, String>),
     SetupPreferenceSaved(Result<(), String>),
 }
@@ -175,6 +177,8 @@ enum Work {
     RemoveVideoTools {
         turn_off: bool,
     },
+    VideoToolsDetails,
+    TakeVideoToolsUpdateNotice,
     SaveSetupPreference(SetupPreference),
 }
 
@@ -246,6 +250,16 @@ impl Client {
     pub fn remove_video_tools(&self, turn_off: bool) -> Result<(), String> {
         self.commands
             .send(Work::RemoveVideoTools { turn_off })
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn video_tools_details(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::VideoToolsDetails)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn take_video_tools_update_notice(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::TakeVideoToolsUpdateNotice)
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn save_setup_preference(&self, preference: SetupPreference) -> Result<(), String> {
@@ -581,6 +595,12 @@ fn run(
                 Ok(snapshot) => Event::VideoTools(snapshot, machine.built_in_tool_versions()),
                 Err(error) => Event::VideoToolsFailed(error),
             },
+            Work::VideoToolsDetails => {
+                Event::VideoToolsDetails(Ok(machine.video_tools().diagnostics()))
+            }
+            Work::TakeVideoToolsUpdateNotice => {
+                Event::VideoToolsUpdateNotice(machine.video_tools().take_update_notice())
+            }
             Work::SaveSetupPreference(preference) => {
                 Event::SetupPreferenceSaved(preference.write(&setup_path))
             }

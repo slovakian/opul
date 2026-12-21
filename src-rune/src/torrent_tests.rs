@@ -252,6 +252,7 @@ fn aggregate_torrent_intake_asks_for_a_destination() {
         downloads: root.path().join("Downloads"),
         resources: None,
         tools_fixture: None,
+        nightly_available: false,
     };
     let machine = paths.open().unwrap();
     let first = machine.snapshot().workspaces[0].clone();

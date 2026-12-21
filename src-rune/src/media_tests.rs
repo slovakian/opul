@@ -14,14 +14,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-struct MediaServer {
+pub(super) struct MediaServer {
     address: std::net::SocketAddr,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
 impl MediaServer {
-    fn start(files: PathBuf) -> Self {
+    pub(super) fn start(files: PathBuf) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -47,7 +47,7 @@ impl MediaServer {
         }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.address)
     }
 }
@@ -143,7 +143,7 @@ fn path_without_developer_ffmpeg() -> std::ffi::OsString {
     std::env::join_paths(filtered).unwrap_or_default()
 }
 
-fn isolate_developer_ffmpeg() -> bool {
+pub(super) fn isolate_developer_ffmpeg() -> bool {
     if std::env::var_os(PATH_ISOLATED).is_some() {
         assert!(
             !developer_ffmpeg_on_path(),
@@ -154,7 +154,7 @@ fn isolate_developer_ffmpeg() -> bool {
     true
 }
 
-fn reexec_without_developer_ffmpeg() {
+pub(super) fn reexec_without_developer_ffmpeg() {
     let thread = std::thread::current();
     let test = thread.name().expect("media journeys run as named tests");
     let status = Command::new(std::env::current_exe().unwrap())
@@ -169,7 +169,7 @@ fn reexec_without_developer_ffmpeg() {
     );
 }
 
-fn generate_media(dir: &Path) {
+pub(super) fn generate_media(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
     let ffmpeg = "/usr/bin/ffmpeg";
     run(
@@ -238,7 +238,7 @@ fn run(program: &str, args: &[&str]) {
     assert!(status.success(), "{program} {args:?} failed");
 }
 
-fn stage_resources(root: &Path, broken: bool) -> PathBuf {
+pub(super) fn stage_resources(root: &Path, broken: bool) -> PathBuf {
     let resources = root.join("Resources");
     let tools = resources.join("media-tools");
     fs::create_dir_all(&tools).unwrap();
@@ -259,7 +259,7 @@ fn stage_resources(root: &Path, broken: bool) -> PathBuf {
     resources
 }
 
-fn setup_ready(app: &mut Harness) {
+pub(super) fn setup_ready(app: &mut Harness) {
     let ready = |state: &crate::model::State| {
         matches!(
             state.video_tools.as_ref().map(|snapshot| &snapshot.state),
@@ -318,7 +318,7 @@ fn submit_video(app: &mut Harness, url: &str) {
     app.wait(|state| state.consent_open || state.error.is_some() || !state.busy());
 }
 
-fn paste_video(app: &mut Harness, url: &str) {
+pub(super) fn paste_video(app: &mut Harness, url: &str) {
     let count = downloads(app).len();
     submit_video(app, url);
     assert!(
@@ -347,7 +347,7 @@ fn choose_format(app: &mut Harness, key: &str) {
     app.click(key);
 }
 
-fn downloads(app: &Harness) -> Vec<opul_core::MachineDownload> {
+pub(super) fn downloads(app: &Harness) -> Vec<opul_core::MachineDownload> {
     app.rt.state.workspace().unwrap().downloads.clone()
 }
 
@@ -363,7 +363,7 @@ fn wait_finished_named(app: &mut Harness, count: usize) {
     });
 }
 
-fn output_path(download: &opul_core::MachineDownload) -> PathBuf {
+pub(super) fn output_path(download: &opul_core::MachineDownload) -> PathBuf {
     PathBuf::from(download.output_path.as_deref().expect("output path"))
 }
 
@@ -393,7 +393,7 @@ fn probe_codecs(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn owned_processes(root: &Path) -> Vec<String> {
+pub(super) fn owned_processes(root: &Path) -> Vec<String> {
     let needle = root.to_string_lossy().into_owned();
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir("/proc") else {

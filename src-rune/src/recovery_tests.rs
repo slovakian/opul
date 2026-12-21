@@ -81,6 +81,7 @@ fn loading_empty_startup_failure_and_retry_use_the_production_view() {
         downloads: root.path().join("Downloads"),
         resources: None,
         tools_fixture: None,
+        nightly_available: false,
     }
     .open()
     .unwrap();

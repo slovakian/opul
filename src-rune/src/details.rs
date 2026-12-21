@@ -115,6 +115,29 @@ fn body(
                 .padding(20.0),
         );
     }
+    if download.capabilities.can_update_video_tools {
+        content = content.child(
+            row()
+                .padding(20.0)
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text("An update may fix this")
+                        .key("details-tools-update-advice")
+                        .font(CAPTION)
+                        .color(theme.muted),
+                )
+                .child(button(
+                    "details-update-tools",
+                    "Update",
+                    !state.busy(),
+                    theme,
+                    |s: &mut State, _| {
+                        s.execute_tools(opul_core::video_tools::VideoToolsOperation::Update);
+                    },
+                )),
+        );
+    }
     if let Some(error) = &state.error {
         content = content.child(
             text(error)

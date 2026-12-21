@@ -10,6 +10,7 @@ fn two_workspaces(root: &Path) -> (String, String) {
         downloads: root.join("Downloads"),
         resources: None,
         tools_fixture: None,
+        nightly_available: false,
     };
     let machine = paths.open().unwrap();
     let first = machine.snapshot().workspaces[0].clone();
