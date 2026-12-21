@@ -188,7 +188,7 @@ def test_pair(plan, manifest, output):
     command = [str(runtime / 'bin/python3'), '-I', str(script), '--ignore-config', '--no-plugin-dirs',
                '--no-cache-dir', '--no-update', '--impersonate', 'chrome', '--no-js-runtimes',
                '--js-runtimes', f'quickjs:{runtime / "bin/qjs"}', '--ffmpeg-location',
-               str(ROOT / 'src-tauri/resources/media-tools')]
+               str(ROOT / '.build/media-tools')]
     version = run_logged([*command, '--version'], output / 'health.log').strip()
     if version != plan['yt_dlp']:
         raise ValueError(f'Unexpected yt-dlp --version: {version}')

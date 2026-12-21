@@ -10,6 +10,6 @@ Each installer contains one architecture. Both target macOS 13.0. A dedicated wo
 
 The Intel build is cross-compiled using Apple's SDK on Apple silicon. The tools workflow requires Rosetta to execute both Intel programs and run every media job. A missing translation environment fails the build instead of recording a compile-only pass. Local verification also executes this same suite through Rosetta. This establishes Intel execution, while deployment-target inspection establishes the macOS 13 build contract; it is not a runtime test on macOS 13.
 
-The workflow publishes immutable `ffmpeg-<n>` pre-releases with both binary archives, exact source tarballs, recipe, notices, checksums and smoke-test logs. Tools releases never become Latest. Normal CI, local Tauri builds, Nightly and release packaging download only their target architecture and verify committed archive hashes. They never rebuild FFmpeg. The fetch hook uses Tauri's target triple, so cross-packaging cannot accidentally select the host architecture.
+The workflow publishes immutable `ffmpeg-<n>` pre-releases with both binary archives, exact source tarballs, recipe, notices, checksums and smoke-test logs. Tools releases never become Latest. Normal CI, local Rune builds, Nightly and release packaging download only their target architecture and verify committed archive hashes. They never rebuild FFmpeg. The fetch hook uses the requested architecture or target triple, so cross-packaging cannot accidentally select the host architecture.
 
 See [the build and update procedure](../built-in-tools.md).

@@ -23,16 +23,16 @@ Opul is a simple Mac app for people who regularly download **both torrents and v
 - **Optional video tools** wrap the official [yt-dlp](https://github.com/yt-dlp/yt-dlp) script for video pages and music tracks; torrents and direct links work without that setup
 - **Built-in FFmpeg** handles merges and common audio/video post-processing on macOS 13+
 
-The shipping app is still the Tauri and React shell while the Rune redesign is verified on `integration/99-rune-redesign`. Contributors can already build the production Rune app with `Scripts/package-rune.sh`. Stack details matter for contributors; the product story above is what the app is for.
+The shipping app is the Rune shell in `src-rune`, backed by the Rust application state machine. Stack details matter for contributors; the product story above is what the app is for.
 
 ## Install
 
 Download the latest macOS disk images from the [Latest release](https://github.com/slovakian/opul/releases/latest):
 
-- [Opul-arm64.dmg](https://github.com/slovakian/opul/releases/latest/download/Opul-arm64.dmg) — Apple Silicon
-- [Opul-x64.dmg](https://github.com/slovakian/opul/releases/latest/download/Opul-x64.dmg) — Intel
+- [Opul-Rune-arm64.dmg](https://github.com/slovakian/opul/releases/latest/download/Opul-Rune-arm64.dmg) — Apple Silicon
+- [Opul-Rune-x64.dmg](https://github.com/slovakian/opul/releases/latest/download/Opul-Rune-x64.dmg) — Intel
 
-Open the DMG and drag Opul into Applications. Opul can check for updates from Settings ▸ Updates. See [Opul updates](docs/app-updates.md).
+Open the DMG and drag Opul Rune into Applications. Opul can check for updates from Settings ▸ Updates. See [Opul updates](docs/app-updates.md). Local and CI packages are ad-hoc signed until Developer ID signing and notarization are available.
 
 ## Develop
 
@@ -40,42 +40,37 @@ Install Xcode Command Line Tools, a stable Rust toolchain, Node.js 24+, and the 
 
 ```bash
 vp install --frozen-lockfile
-pnpm exec tauri dev
 Scripts/package-rune.sh
 Scripts/launch-rune.sh
 ```
 
-`vp run dev` runs only the web interface; downloads need the native shell. Optional video tools are configured in Settings ▸ Tools after consent—see [video tools](docs/video-tools.md) and [built-in tools](docs/built-in-tools.md). Licenses and sources: [third-party notices](THIRD_PARTY_NOTICES.md).
+Optional video tools are configured in Settings ▸ Tools after consent—see [video tools](docs/video-tools.md) and [built-in tools](docs/built-in-tools.md). Licenses and sources: [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Isolated data for development:
 
 ```bash
-OPUL_DATA_DIR=/tmp/opul-dev-state OPUL_DOWNLOAD_DIR=/tmp/opul-dev-downloads pnpm exec tauri dev
+OPUL_RUNE_DATA_DIR=/tmp/opul-rune-dev-state OPUL_RUNE_DOWNLOAD_DIR=/tmp/opul-rune-dev-downloads Scripts/launch-rune.sh
 ```
+
+Do not point those variables at a real Opul or Opul Nightly library.
 
 ## Verify
 
 ```bash
-pnpm exec playwright install webkit
 Scripts/test.sh
-Scripts/package_app.sh debug
-Scripts/smoke_test.sh
+Scripts/package-rune.sh debug
+Scripts/smoke-rune.sh
+python3 Scripts/check-rune-app.py --skip-build
 ```
 
 Release app and disk image:
 
 ```bash
-Scripts/package_app.sh release
-Scripts/package_dmg.sh
+Scripts/package-rune.sh release stable arm64
+Scripts/package-rune-dmg.sh release stable arm64
 ```
 
-Architecture targets (`--target aarch64-apple-darwin` or `x86_64-apple-darwin`) produce `Opul-arm64.dmg` / `Opul-x64.dmg`. Packaging notes: [releasing](docs/releasing.md). Interface migration decision: [ADR 0004](docs/adr/0004-tauri-interface.md).
-
-Regenerate the README hero screenshot (Chromium + mocked library):
-
-```bash
-pnpm exec playwright test --config playwright.readme.config.ts
-```
+Architecture targets (`arm64` or `x64`) produce `Opul-Rune-arm64.dmg` / `Opul-Rune-x64.dmg`. Packaging notes: [releasing](docs/releasing.md). Interface decision: [ADR 0028](docs/adr/0028-rune-interface.md).
 
 ## License
 

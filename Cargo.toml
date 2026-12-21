@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "src-rune"]
+members = ["src-rune"]
 resolver = "3"
 
 [package]

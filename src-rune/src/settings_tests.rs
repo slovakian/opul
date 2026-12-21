@@ -39,7 +39,7 @@ fn look_list_style_and_reduced_motion_persist_without_overwriting_other_preferen
     app.click("layout-table");
     app.wait(|state| state.views.loaded && !state.views.saving);
     app.click("expansion-startup");
-    app.wait(|state| state.expansion.loaded);
+    app.wait(|state| state.expansion.loaded && !state.expansion.saving);
     let navigation =
         Preferences::read(&root.path().join("data/navigation-preferences.json")).unwrap();
     let library =

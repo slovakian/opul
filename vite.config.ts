@@ -1,12 +1,6 @@
-import { fileURLToPath, URL } from "node:url";
-
-import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
 import ultraciteFmt from "ultracite/oxfmt";
 import core from "ultracite/oxlint/core";
-import playwright from "ultracite/oxlint/playwright";
-import ultraciteReact from "ultracite/oxlint/react";
-import { defineConfig, lazyPlugins } from "vite-plus";
+import { defineConfig } from "vite-plus";
 
 const sharedIgnorePatterns = [
   // Agent skills and AI tooling
@@ -14,7 +8,6 @@ const sharedIgnorePatterns = [
   "**/.agents/**",
   "**/.aide/**",
   "**/.aider/**",
-  "**/.antigravity/**",
   "**/.claude/**",
   "**/.cline/**",
   "**/.codex/**",
@@ -31,43 +24,23 @@ const sharedIgnorePatterns = [
   // Internal tooling and vendored plugins
   "**/.vite-hooks/**",
   "tools/oxlint/anti-slop/**",
-  // Rust / Tauri backend sources, builds, and manifests
-  "src-tauri/**",
+  // Rust sources, builds, and manifests
+  "src-rune/**",
   "src/**",
+  "prototypes/**",
   "target/**",
   "**/*.toml",
   "Cargo.lock",
   // Generated datasets and static media assets
-  "frontend/assets/**",
+  "src-rune/resources/emoji/**",
   "assets/**",
   // Test results, coverage, reports, and build artifacts
   "test-results/**",
-  "playwright-report/**",
-  "blob-report/**",
-  ".vitest/**",
   "**/.build/**",
   "build/**",
 ];
 
 export default defineConfig({
-  build: {
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            {
-              name: "emoji-data",
-              test: /frontend\/assets\/emoji\/data\.json$/u,
-            },
-            {
-              name: "react",
-              test: /node_modules\/(?:react|react-dom|scheduler)\//u,
-            },
-          ],
-        },
-      },
-    },
-  },
   clearScreen: false,
   fmt: {
     ...ultraciteFmt,
@@ -78,8 +51,7 @@ export default defineConfig({
   },
   lint: {
     env: core.env,
-    // oxlint-disable-next-line typescript/no-explicit-any, anti-slop/require-safety-comment-for-type-assertion
-    extends: [core, ultraciteReact, playwright] as any,
+    extends: [core],
     ignorePatterns: [...(core.ignorePatterns ?? []), ...sharedIgnorePatterns],
     jsPlugins: [
       { name: "vite-plus", specifier: "vite-plus/oxlint-plugin" },
@@ -108,18 +80,11 @@ export default defineConfig({
       "vite-plus/prefer-vite-plus-imports": "error",
     },
   },
-  plugins: lazyPlugins(() => [react(), tailwindcss()]),
-  resolve: {
-    alias: { "@": fileURLToPath(new URL("frontend", import.meta.url)) },
-  },
-  server: { port: 1420, strictPort: true },
   staged: {
     // Rust sources are ignored by vp fmt; allow Rust-only commits to reach cargo fmt.
     "*": "vp fmt --no-error-on-unmatched-pattern",
   },
   test: {
-    clearMocks: false,
-    exclude: ["tests/ui/**", "**/node_modules/**"],
     passWithNoTests: true,
   },
 });

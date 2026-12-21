@@ -68,7 +68,7 @@ impl Paths {
         std::fs::create_dir_all(&self.downloads).map_err(|e| e.to_string())?;
         let config = opul_core::video_tools::VideoToolsConfig {
             root: self.data.join("Tools"),
-            // Runtime 1 requires Opul 0.2.2, matching the Tauri development default.
+            // Runtime 1 requires Opul 0.2.2, matching the current development default.
             opul_version: "0.2.2".into(),
             nightly_available: self.nightly_available,
         };

@@ -96,7 +96,7 @@ fn status(s: &Preview, index: usize) -> &'static str {
 fn artwork() -> [rune::Image; 2] {
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
     let images = [
-        cache.load(include_bytes!("../../../frontend/assets/opul-icon.png").as_slice()),
+        cache.load(include_bytes!("../../../assets/opul-icon.png").as_slice()),
         cache.load(include_bytes!("../../../assets/download-folder.png").as_slice()),
     ];
     for image in &images {

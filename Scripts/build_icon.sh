@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Build both Tauri icons from the native macOS master. See assets/README.md.
-# Development displays the ICNS directly; Finder may normalize it again.
+# Build the macOS ICNS from the native master. See assets/README.md.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=${1:-$ROOT/assets/AppIcon-macOS.png}
-OUT=${2:-$ROOT/src-tauri/icons/icon.icns}
+OUT=${2:-$ROOT/.build/rune/AppIcon.icns}
 
 if [[ ! -f "$SRC" ]]; then
   echo "ERROR: missing app icon source: $SRC" >&2
@@ -61,5 +60,5 @@ if ! iconutil --convert icns --output "$OUT" "$iconset" 2>/dev/null; then
   rm -f "$OUT"
   /usr/bin/perl "$ROOT/Scripts/pack_icns.pl" "$iconset" "$OUT"
 fi
-sips -z 512 512 "$SRC" --out "$(dirname "$OUT")/icon.png" >/dev/null
+sips -z 512 512 "$SRC" --out "$(dirname "$OUT")/AppIcon.png" >/dev/null
 echo "Wrote $OUT"

@@ -2,7 +2,7 @@
 
 Issue [#113](https://github.com/slovakian/opul/issues/113) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), [library composition](library.md), [Workspace destinations](workspaces.md), [Download effects](effects.md), [details sheet](details-sheet.md) and [torrent intake](torrents.md). Soft Edge remains the default look. Quiet Line and Inset Panel stay user-selectable. Tools now live in [#114](tools.md).
 
-Settings live in `settings.json` inside `OPUL_RUNE_DATA_DIR`. That file is independent of `navigation-preferences.json`, `library-preferences.json` and `destination-preferences.json`. The command worker is the sole disk writer. A missing file uses Soft Edge, system appearance, Cards, Reduce motion off, and the current Tauri download/torrent defaults.
+Settings live in `settings.json` inside `OPUL_RUNE_DATA_DIR`. That file is independent of `navigation-preferences.json`, `library-preferences.json` and `destination-preferences.json`. The command worker is the sole disk writer. A missing file uses Soft Edge, system appearance, Cards, Reduce motion off, and the recorded download/torrent defaults.
 
 ## Appearance and motion
 

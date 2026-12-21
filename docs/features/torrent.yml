@@ -20,7 +20,7 @@ features:
     status: planned
     priority: p0
     summary: Click a magnet link anywhere and Opul opens it, shows the files, and lets you pick a workspace.
-    notes: Needs tauri-plugin-deep-link with the magnet scheme in the bundle config, single-instance forwarding to the running app, and a first-run or Settings prompt to make Opul the default magnet app. Transmission, qBittorrent, and Folx all support this.
+    notes: Needs a magnet URL scheme on the Rune bundle, single-instance forwarding to the running app, and a first-run or Settings prompt to make Opul the default magnet app. Transmission, qBittorrent, and Folx all support this.
     reason: null
     issue: null
     added: 2026-11-17
@@ -85,7 +85,7 @@ features:
     status: partial
     priority: null
     summary: Choose which files in a multi-file torrent to download.
-    notes: SetTorrentFiles updates librqbit's include mask, and skipped files stay out of the selected size. The inspector lists names and sizes and does not send a selection.
+    notes: SetTorrentFiles updates librqbit's include mask, and skipped files stay out of the selected size. The details sheet lists names and sizes and does not send a selection.
     reason: null
     issue: null
     added: 2026-11-17
@@ -254,7 +254,7 @@ features:
     status: shipped
     priority: null
     summary: Stop seeding a torrent when its share ratio reaches a number you set.
-    notes: The inspector field can be left empty to keep seeding. Starting again after the limit was reached clears it. New torrents have no app-wide default.
+    notes: The details sheet field can be left empty to keep seeding. Starting again after the limit was reached clears it. New torrents have no app-wide default.
     reason: null
     issue: null
     added: 2026-11-17
@@ -397,7 +397,7 @@ features:
     status: partial
     priority: null
     summary: See the trackers a torrent announced, and open one.
-    notes: The inspector lists tracker URLs. Adding, removing, or editing trackers is not offered.
+    notes: The details sheet lists tracker URLs. Adding, removing, or editing trackers is not offered.
     reason: null
     issue: null
     added: 2026-11-17
@@ -449,7 +449,7 @@ features:
     status: shipped
     priority: null
     summary: See a torrent's peers, seeds, upload speed, and how much it has shared.
-    notes: The inspector shows those figures. The seed count is librqbit's count of peers that have nothing further Opul needs.
+    notes: The details sheet shows those figures. The seed count is librqbit's count of peers that have nothing further Opul needs.
     reason: null
     issue: null
     added: 2026-11-17

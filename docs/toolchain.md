@@ -1,6 +1,8 @@
 # JavaScript toolchain
 
-Use Vite+ with the pnpm version pinned in `package.json`. Install the [global Vite+ CLI](https://viteplus.dev/guide/) before running the repository scripts. `vp install` and `pnpm install` use the same dependencies and lockfile. CI uses `vp install --frozen-lockfile`.
+Use Vite+ with the pnpm version pinned in `package.json`. Install the [global Vite+ CLI](https://viteplus.dev/guide/) before running the remaining JavaScript checks. `vp install` and `pnpm install` use the same dependencies and lockfile. CI uses `vp install --frozen-lockfile`.
+
+The JavaScript toolchain now covers the feature tracker, emoji dataset generation, Rune updater manifests, and formatting/lint of remaining scripts and docs. The React/Vite application is retired.
 
 After switching from an npm checkout, remove the old `node_modules` directory and run `vp install --frozen-lockfile` to get a clean pnpm installation.
 
@@ -26,15 +28,9 @@ Dependency build scripts require explicit approval in current pnpm. If a new dep
 
 ```bash
 vp check
-vp test
-vp run build
-pnpm exec playwright install webkit
-vp run test
-pnpm exec tauri dev
+vp run features:check
+Scripts/package-rune.sh
+Scripts/launch-rune.sh
 ```
 
-`vp test` runs the frontend unit tests. `vp run test` runs the Playwright script in `package.json`. `vp run build` includes the project's TypeScript check before bundling.
-
-Tauri's hooks invoke the Vite+ dev and build scripts. Packaging scripts use `pnpm exec tauri` to run the installed CLI. pnpm's default isolated linker works with the current React and shadcn frontend.
-
-CI, nightly, and release workflows use the [official Vite+ setup action](https://github.com/voidzero-dev/setup-vp) to install Vite+, Node.js 24, and the pinned pnpm. Updater signing also uses the installed Tauri CLI.
+CI, nightly, and release workflows use the [official Vite+ setup action](https://github.com/voidzero-dev/setup-vp) to install Vite+, Node.js 24, and the pinned pnpm when they need the remaining JavaScript tools.

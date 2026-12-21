@@ -1,6 +1,6 @@
 # Rune parity and release gate
 
-Issue [#118](https://github.com/slovakian/opul/issues/118) is the packaged acceptance gate for the Rune redesign. Soft Edge remains the default look. The Tauri/React frontend stays until [#119](https://github.com/slovakian/opul/issues/119).
+Issue [#118](https://github.com/slovakian/opul/issues/118) is the packaged acceptance gate for the Rune redesign. Soft Edge remains the default look. [#119](https://github.com/slovakian/opul/issues/119) retired the Tauri/React frontend after this gate passed.
 
 Every packaged journey uses a throwaway `.app` copy and isolated `OPUL_RUNE_DATA_DIR` / `OPUL_RUNE_DOWNLOAD_DIR` with filler data. Do not point those variables at a real Opul or Opul Nightly library, and do not open a real installed Opul app.
 
@@ -109,4 +109,4 @@ CI on `cdae13b` failed in `check`, `test-rune`, and `test-rust`. `vp check` reje
 
 [CI run 50758913356](https://github.com/slovakian/opul/actions/runs/50758913356) on `3b6c874` passed on attempt 2, including `check`, `test-rune`, `test-rust`, both `test-e2e` shards, the Rune and Tauri DMG jobs, and `package-smoke`. Attempt 1 failed only because `test-e2e (1/2)` was cancelled with no runner assigned.
 
-Jason accepted the remaining #118 gate with ad-hoc signing. Notarization is deferred. Local and CI packages stay ad-hoc signed. The Rune update public key stays the development placeholder. VoiceOver, physical Intel, and a macOS 13 run remain unrecorded limitations. #119 still owns retiring the Tauri/React frontend.
+Jason accepted the remaining #118 gate with ad-hoc signing. Notarization is deferred. Local and CI packages stay ad-hoc signed. The Rune update public key stays the development placeholder. VoiceOver, physical Intel, and a macOS 13 run remain unrecorded limitations. #119 retired the Tauri/React frontend; see [retirement](retirement.md).

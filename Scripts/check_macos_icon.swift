@@ -10,7 +10,8 @@ func fail(_ message: String) -> Never {
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
 let app =
   CommandLine.arguments.count > 1
-  ? URL(fileURLWithPath: CommandLine.arguments[1]) : root.appendingPathComponent("Opul.app")
+  ? URL(fileURLWithPath: CommandLine.arguments[1])
+  : root.appendingPathComponent(".build/rune/Opul Rune.app")
 let artifacts = root.appendingPathComponent("test-results/macos-icon")
 try FileManager.default.createDirectory(at: artifacts, withIntermediateDirectories: true)
 let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -78,8 +79,11 @@ func check(_ image: NSImage, name: String, against reference: NSImage = referenc
   }
 }
 
-try check(load(root.appendingPathComponent("src-tauri/icons/icon.png")), name: "development-png")
-try check(load(root.appendingPathComponent("src-tauri/icons/icon.icns")), name: "development-icns")
+try check(load(root.appendingPathComponent("assets/AppIcon-macOS.png")), name: "development-png")
+let developmentIcns = root.appendingPathComponent(".build/rune/AppIcon.icns")
+if FileManager.default.fileExists(atPath: developmentIcns.path) {
+  try check(load(developmentIcns), name: "development-icns")
+}
 
 let plistURL = app.appendingPathComponent("Contents/Info.plist")
 let plist = try PropertyListSerialization.propertyList(
@@ -87,8 +91,16 @@ let plist = try PropertyListSerialization.propertyList(
 guard let info = plist as? [String: Any], let iconName = info["CFBundleIconFile"] as? String else {
   fail("\(plistURL.path) has no CFBundleIconFile")
 }
-let iconFile = (iconName as NSString).pathExtension.isEmpty ? iconName + ".icns" : iconName
-let bundled = load(app.appendingPathComponent("Contents/Resources/" + iconFile))
+let resources = app.appendingPathComponent("Contents/Resources")
+let iconFile: String
+if !(iconName as NSString).pathExtension.isEmpty {
+  iconFile = iconName
+} else if FileManager.default.fileExists(atPath: resources.appendingPathComponent(iconName + ".icns").path) {
+  iconFile = iconName + ".icns"
+} else {
+  iconFile = iconName + ".png"
+}
+let bundled = load(resources.appendingPathComponent(iconFile))
 try check(bundled, name: "bundled-icns")
 
 // Finder caches icons across rebuilds. A fresh copy exercises the shipped bundle

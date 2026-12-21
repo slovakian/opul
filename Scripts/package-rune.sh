@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a macOS Rune app bundle. Debug host packages stay at .build/rune/Opul Rune.app
 # so existing journey scripts keep working. Release, Nightly, and cross-architecture
-# packages write beside that default without replacing the Tauri app.
+# packages write beside that default.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -176,7 +176,7 @@ PY
 
 "$ROOT_DIR/Scripts/fetch_ffmpeg.sh" "$FFMPEG_ARCH" >&2
 mkdir -p "$APP_DIR/Contents/Resources/media-tools"
-cp -R src-tauri/resources/media-tools/. "$APP_DIR/Contents/Resources/media-tools/"
+cp -R .build/media-tools/. "$APP_DIR/Contents/Resources/media-tools/"
 chmod 755 "$APP_DIR/Contents/Resources/media-tools/ffmpeg" "$APP_DIR/Contents/Resources/media-tools/ffprobe"
 mkdir -p "$APP_DIR/Contents/Resources/emoji"
 cp src-rune/resources/emoji/LICENSE-emojibase src-rune/resources/emoji/LICENSE-frimousse \

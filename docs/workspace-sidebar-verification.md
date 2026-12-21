@@ -1,5 +1,7 @@
 # Integrated workspace sidebar verification
 
+The supported interface is the Rune app. Current sidebar behavior is recorded in [Rune navigation](rune/navigation.md). The notes below are the retained Tauri-era verification record.
+
 Issue [#52](https://github.com/slovakian/opul/issues/52), verified on macOS 26.2, Apple Silicon, 2026-11-01. The source of truth is [#43](https://github.com/slovakian/opul/issues/43), with design decisions in [#42](https://github.com/slovakian/opul/issues/42). This pass started from `origin/int/43-workspace-sidebar` at `1c025be0ed6fb8b9865843f48ded493ac3295edd`, after blocking issues #50 and #51 closed. Parent #43 remains open and unchanged.
 
 ## Coverage audit

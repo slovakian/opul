@@ -1,5 +1,7 @@
 # Workspace header
 
+The supported interface is the Rune app. Current navigation and header behavior is recorded in [Rune navigation](rune/navigation.md) and [Rune settings](rune/settings.md). The notes below are the retained Tauri-era header contract.
+
 The header uses one row for navigation, the current view, a shared search and download input, and display controls. A workspace with one saved folder has a single emoji-and-name sidebar row and a workspace-only breadcrumb. Its emoji stays visible on hover and keyboard focus, and its actions menu retains icon changes, editing, and folder addition. Navigation and accepted library snapshots normalize any folder selection in that workspace to whole-workspace scope. The search bar continues to show the saved folder name and full destination path.
 
 Saved-folder views in workspaces with multiple folders show `Workspace › Folder`, retaining the workspace icon. The workspace breadcrumb navigates up; the current folder is a label. Hover reveals the full breadcrumb. Collapsed or overlay navigation reserves `TRAFFIC_LIGHT_CLEARANCE_PX` (84px) at the left for native macOS window controls. With docked navigation open, the Opul logo/dropdown sits in an `h-14` row on the same midY as the Overlay traffic lights and content header, and uses the same clearance token so the logo is not stacked under the lights. Empty header areas and the current view label remain draggable.

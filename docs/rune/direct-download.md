@@ -1,6 +1,6 @@
 # Rune direct-file journey
 
-Issue [#102](https://github.com/slovakian/opul/issues/102) introduces the first production Rune shell in `src-rune`. It uses the existing application state machine, its projection publisher and its direct HTTP downloader. The Tauri interface and disposable prototypes remain available for the later migration tickets.
+Issue [#102](https://github.com/slovakian/opul/issues/102) introduces the first production Rune shell in `src-rune`. It uses the existing application state machine, its projection publisher and its direct HTTP downloader. Disposable prototypes remain in `prototypes/`. The Tauri interface was retired in [#119](https://github.com/slovakian/opul/issues/119).
 
 Build and open the actual macOS bundle:
 

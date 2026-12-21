@@ -26,7 +26,7 @@ is_ignored_file() {
 
   # Ignore media / binaries / fonts / assets
   case "$file" in
-    *.png|*.jpg|*.jpeg|*.gif|*.ico|*.icns|*.webp|*.svg|*.pdf|*.zip|*.tar|*.gz|*.dmg|*.woff|*.woff2|*.ttf|*.eot|*.mp4|*.mov|*.webm|*.mp3|*.wav|frontend/assets/*|*/frontend/assets/*)
+    *.png|*.jpg|*.jpeg|*.gif|*.ico|*.icns|*.webp|*.svg|*.pdf|*.zip|*.tar|*.gz|*.dmg|*.woff|*.woff2|*.ttf|*.eot|*.mp4|*.mov|*.webm|*.mp3|*.wav|assets/*|*/assets/*)
       return 0
       ;;
   esac

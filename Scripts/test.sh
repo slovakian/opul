@@ -11,6 +11,4 @@ esac
 Scripts/fetch_ffmpeg.sh
 cargo fmt --all --check
 cargo test --workspace
-vp test
-vp run build
-vp run test
+cargo test --locked -p opul-rune -- --test-threads=1

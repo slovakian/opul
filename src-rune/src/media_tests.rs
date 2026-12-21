@@ -179,9 +179,7 @@ pub(super) fn reexec_without_developer_ffmpeg() {
 fn packaged_media_tool(name: &str) -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let candidates = [
-        manifest
-            .join("../src-tauri/resources/media-tools")
-            .join(name),
+        manifest.join("../.build/media-tools").join(name),
         manifest
             .join("../.build/rune/Opul Rune.app/Contents/Resources/media-tools")
             .join(name),

@@ -85,7 +85,7 @@ features:
     status: partial
     priority: null
     summary: Download a page that only works while you are signed in.
-    notes: The engine can pass a cookie file to yt-dlp and scoped cookies on a direct request. The Tauri app has no cookies-from-browser setting and no sign-in browser. Guided sign-in exists only in the core.
+    notes: The engine can pass a cookie file to yt-dlp and scoped cookies on a direct request. The Rune app has no cookies-from-browser setting and no sign-in browser. Guided sign-in exists only in the core.
     reason: null
     issue: null
     added: 2026-11-17

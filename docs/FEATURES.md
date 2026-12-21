@@ -78,20 +78,20 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **DHT** (`dht`) — Settings, on by default. The change applies the next time the torrent session starts.
 - **Listen port** (`listen-port`) — Randomize is the default. A fixed port of 0 is rejected. If the chosen port fails, the session retries on an ephemeral port. TCP and uTP are both on, with no separate switch.
 - **Pause and resume** (`pause-and-resume`) — Fast resume is on. Quitting stops transfers; the next launch continues them. A complete torrent uses the seeding switch instead of pause.
-- **Peers and seeds** (`peer-counts`) — The inspector shows those figures. The seed count is librqbit's count of peers that have nothing further Opul needs.
+- **Peers and seeds** (`peer-counts`) — The details sheet shows those figures. The seed count is librqbit's count of peers that have nothing further Opul needs.
 - **Remote torrent URLs** (`remote-torrent-urls`) — Other http(s) links are files or pages unless Torrent is chosen. The engine stores those as remote metainfo.
-- **Seeding ratio limits** (`seeding-ratio-limits`) — The inspector field can be left empty to keep seeding. Starting again after the limit was reached clears it. New torrents have no app-wide default.
+- **Seeding ratio limits** (`seeding-ratio-limits`) — The details sheet field can be left empty to keep seeding. Starting again after the limit was reached clears it. New torrents have no app-wide default.
 - **Seeding switch** (`seeding-switch`) — Finished torrents show Seeding or Not seeding. Checking files appears while Opul reattaches the files. Removing the download is the permanent way out.
 - **Torrent bandwidth limits** (`torrent-bandwidth-limits`) — Settings applies KB/s caps to the live session. There is no per-torrent cap and no schedule.
 - **Torrent files** (`torrent-files`) — The picker accepts one .torrent file up to 16 MB and stages its metainfo in the app.
 - **File priorities** (`file-priorities`) — Skip, Low, Normal, and High are stored. ADR 0020 says only Skip changes the transfer, because librqbit uses an include mask. No priority control is shown.
-- **File selection** (`file-selection`) — SetTorrentFiles updates librqbit's include mask, and skipped files stay out of the selected size. The inspector lists names and sizes and does not send a selection.
+- **File selection** (`file-selection`) — SetTorrentFiles updates librqbit's include mask, and skipped files stay out of the selected size. The details sheet lists names and sizes and does not send a selection.
 - **Magnet links** (`magnet-links`) — Pasting a btih magnet into the download field works. The engine fetches metadata while the row is still resolving. Opul is not registered as a magnet: handler (see magnet-handler).
 - **Move finished files** (`move-finished-files`) — The state machine can record a move the shell already did. The desktop commands do not offer it. ADR 0027 says moving a finished torrent is not offered yet.
-- **Tracker list** (`torrent-trackers`) — The inspector lists tracker URLs. Adding, removing, or editing trackers is not offered.
+- **Tracker list** (`torrent-trackers`) — The details sheet lists tracker URLs. Adding, removing, or editing trackers is not offered.
 - **Trash files on remove** (`trash-on-remove`) — The core can trash output it verified. The desktop command always keeps files, and the confirmation says they stay on disk.
 - **Open .torrent files from Finder** (`torrent-file-association`) — Needs a fileAssociations entry for .torrent (application/x-bittorrent) and handling of opened file paths at launch and while running. Dropping a .torrent onto the window does not add it. Nothing listens for a file drop, and the only intake is the Open .torrent picker.
-- **Open magnet links from the browser** (`magnet-handler`) — Needs tauri-plugin-deep-link with the magnet scheme in the bundle config, single-instance forwarding to the running app, and a first-run or Settings prompt to make Opul the default magnet app. Transmission, qBittorrent, and Folx all support this.
+- **Open magnet links from the browser** (`magnet-handler`) — Needs a magnet URL scheme on the Rune bundle, single-instance forwarding to the running app, and a first-run or Settings prompt to make Opul the default magnet app. Transmission, qBittorrent, and Folx all support this.
 - **Active torrent limit** (`active-torrent-limit`) — The concurrent-download setting applies to video pages and direct files, not to a torrent queue.
 - **Bandwidth scheduler** (`bandwidth-scheduler`) — Update checks have their own timers. Nothing changes transfer rates by time of day.
 - **Force recheck** (`force-recheck`) — Starting seeding again can show Checking files while the engine reattaches. There is no separate Recheck command.
@@ -137,7 +137,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **Media rate limit** (`media-rate-limit`) — The Settings download cap is passed to yt-dlp as a rate limit. The upload cap applies to torrents, not to page downloads.
 - **Pause, resume, cancel, and retry** (`media-controls`) — Opul's queue supervises the yt-dlp process. Pausing before a page has been probed does not need a running process.
 - **Playlists** (`playlists`) — An entry already in the workspace is skipped. Each download then uses no-playlist. Until video tools can probe, the playlist stays one waiting row.
-- **Cookies and browser sign-in** (`cookies-browser-auth`) — The engine can pass a cookie file to yt-dlp and scoped cookies on a direct request. The Tauri app has no cookies-from-browser setting and no sign-in browser. Guided sign-in exists only in the core.
+- **Cookies and browser sign-in** (`cookies-browser-auth`) — The engine can pass a cookie file to yt-dlp and scoped cookies on a direct request. The Rune app has no cookies-from-browser setting and no sign-in browser. Guided sign-in exists only in the core.
 - **Filename templates** (`filename-templates`) — The default template is the title plus the extension. The engine can take another template and refuses one that escapes the destination. The desktop always sends the default, with no field to change it.
 - **Format and quality selection** (`format-quality-selection`) — Presets are Best available, Best MP4, 1080p, 720p, and Original file, plus a workspace default. There is no site format list and no custom yt-dlp format string.
 - **Subtitles** (`subtitles`) — The engine can request subtitles, automatic captions, a language list, SRT conversion, and embedding when FFmpeg is present. The desktop always turns subtitles off, and there is no control.
@@ -184,7 +184,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | ID | Title | Status | Priority | Source | Summary |
 | --- | --- | --- | --- | --- | --- |
 | `appearance` | Appearance | `shipped` | — | `opul-original` | Use a light theme, a dark theme, or follow the system, and pick a card or minimal list. |
-| `download-inspector` | Download inspector | `shipped` | — | `opul-original` | Open a download to see its progress, source, format, and torrent details. |
+| `download-inspector` | Download details | `shipped` | — | `opul-original` | Open a download to see its progress, source, format, and torrent details. |
 | `keyboard-and-menus` | Keyboard and app menu | `shipped` | — | `opul-original` | Start a download, open Settings, and check for updates from the keyboard or the app menu. |
 | `library-recovery` | Library recovery | `shipped` | — | `opul-original` | If the library has to be restored from a backup, Opul waits until you acknowledge it. |
 | `library-layout` | List, table, sort, and group | `shipped` | — | `opul-original` | Show downloads as a list or a table, then sort or group them. |
@@ -195,13 +195,13 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 ### Details
 
 - **Appearance** (`appearance`) — Both choices are in Settings and apply to the whole app.
-- **Download inspector** (`download-inspector`) — Torrent details include the ratio control, files, and trackers. Copying the source link is in the inspector.
+- **Download details** (`download-inspector`) — Details open in a right-hand sheet. Torrent details include the ratio control, files, and trackers. Copying the source link is in the sheet.
 - **Keyboard and app menu** (`keyboard-and-menus`) — Command-N starts a download, Command-comma opens Settings, and Command-F focuses search. The menu also sends those actions.
 - **Library recovery** (`library-recovery`) — Recovery notices stay up until Acknowledge recovery. Transfers stay fenced until then.
 - **List, table, sort, and group** (`library-layout`) — Sort by order, name, state, or source. Group by nothing, state, folder, kind, or source. Cards and a quieter minimal list are a separate appearance setting.
 - **Search and status filters** (`library-search-and-filters`) — Command-F focuses the search field.
 - **Show in Finder** (`show-in-finder`) — The action is offered when the download has output Opul can reveal.
-- **Guided browser** (`guided-browser`) — The Rust core can classify observations and download a chosen candidate with scoped cookies. ADR 0022 describes a WebKit browser. The Tauri app has no guided-browser window and does not call that API.
+- **Guided browser** (`guided-browser`) — The Rust core can classify observations and download a chosen candidate with scoped cookies. ADR 0022 describes a WebKit browser. The Rune app has no guided-browser window and does not call that API.
 
 ## System
 

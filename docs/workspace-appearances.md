@@ -1,5 +1,7 @@
 # Workspace folder appearances
 
+The supported interface is the Rune app. Current appearance behavior is recorded in [Rune appearance](rune/appearance.md). The notes below are the retained Tauri-era verification record.
+
 Implements [issue #11](https://github.com/slovakian/opul/issues/11) on the Tauri interface from PR #8, verified at integration commit `a13055a`.
 
 Rust's bundled `src/application/folder-treatments.json` defines 12 treatments. Each saved assignment includes the preset identity, version, and resolved hue, saturation, and brightness. Rendering uses these saved values, so changing the palette cannot change existing appearances.
@@ -25,7 +27,7 @@ Choose **Change icon…** in either workspace menu. The anchored picker holds a 
 
 The shared controlled picker uses Opul's first-party emoji grid with shadcn Base UI popovers, input groups, buttons, and toggles. Browsing cells always show native colors. `useEffectReducer` owns search, active-cell navigation, selection, data loading, and scroll effects. Rows and columns expose one-based ARIA indices. The grid renders the supported bundled entries directly, with a single roving tab stop and real cell focus. Arrow keys move between cells, Home/End move within a row, Control/Command+Home/End reach the grid boundaries, and PageUp/PageDown move between category starts. Native `scrollIntoView` and CSS scroll margins keep keyboard targets below sticky labels. Pointer movement never scrolls. The picker and icon editor contain no `useState`, `useEffect`, or layout-effect hooks.
 
-The English dataset is bundled from locked `emojibase-data` 18.0.0. Regenerate it with `vpx Scripts/bundle-emoji-data.mjs`; source licenses accompany the data in `frontend/assets/emoji/`. The local resolver owns its data types and makes no network or storage requests. It probes native color glyphs to determine supported versions and country flags before the picker indexes labels, tags, and Unicode sequences. Search matches all whitespace-separated terms, ignoring case and accents.
+The English dataset is bundled from locked `emojibase-data` 18.0.0. Regenerate it with `vpx Scripts/bundle-emoji-data.mjs`; source licenses accompany the data in `src-rune/resources/emoji/`. The local resolver owns its data types and makes no network or storage requests. It probes native color glyphs to determine supported versions and country flags before the picker indexes labels, tags, and Unicode sequences. Search matches all whitespace-separated terms, ignoring case and accents.
 
 Verification adds state-machine checks for atomicity, unrelated settings, validation, retained automatic assignments, frozen proposals, full Unicode, checkpoint failure, restart, and idempotent retry. WebKit flows cover both menus, offline first use, keyboard selection, cancellation and focus, polling, failures, Original and deliberate treatments, presentation variants, eligibility, and accessible controls at the 720×520 minimum, including save errors.
 

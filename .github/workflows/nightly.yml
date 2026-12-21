@@ -28,7 +28,7 @@ env:
 
 jobs:
   prepare:
-    # build-matrix and publish-release need this job, so a skip here skips them.
+    # rune-build-matrix and publish-release need this job, so a skip here skips them.
     if: >-
       github.event_name == 'workflow_dispatch' || (
         github.event_name == 'workflow_run' &&
@@ -54,7 +54,7 @@ jobs:
             IFS=. read -r major minor patch <<<"${latest#v}"
             BASE_VERSION="$major.$minor.$((patch + 1))"
           else
-            BASE_VERSION=$(node -e 'const conf = JSON.parse(require("fs").readFileSync("./src-tauri/tauri.conf.json", "utf-8")); console.log(conf.version);')
+            BASE_VERSION=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["package"]["version"])')
           fi
           COMMIT_DATE=$(git log -1 --format=%cd --date=format:%Y%m%d)
           RUN_NUM="${{ github.run_number }}"
@@ -63,107 +63,6 @@ jobs:
           echo "version=${NIGHTLY_VERSION}" >> "$GITHUB_OUTPUT"
           echo "pub_date=${PUB_DATE}" >> "$GITHUB_OUTPUT"
           echo "sha=${NIGHTLY_SHA}" >> "$GITHUB_OUTPUT"
-
-  build-matrix:
-    needs: [prepare]
-    runs-on: macos-26
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    env:
-      APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
-      APPLE_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
-      APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
-      DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
-      DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
-      GH_TOKEN: ${{ github.token }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.NIGHTLY_SHA }}
-      - uses: dtolnay/rust-toolchain@1.99.0
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - name: Cache built-in FFmpeg archive
-        uses: actions/cache@v4
-        with:
-          path: .build/ffmpeg-cache
-          key: ffmpeg-${{ matrix.arch }}-${{ hashFiles('tools/ffmpeg/*.env') }}
-      - uses: voidzero-dev/setup-vp@v1.22.0
-        with:
-          node-version: 24
-          cache: true
-          run-install: false
-      - run: vp install --frozen-lockfile
-      - name: Import optional Developer ID certificate
-        if: env.DEVELOPER_ID_CERTIFICATE_P12 != ''
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(uuidgen)
-          echo "$DEVELOPER_ID_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$DEVELOPER_ID_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
-          test -n "$identity"
-          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
-      - name: Package single-arch Nightly DMG
-        run: |
-          MARKETING_VERSION="$VERSION" Scripts/package_dmg.sh release nightly "${{ matrix.arch }}"
-      - name: Create and sign updater archive (.app.tar.gz)
-        run: |
-          APP_NAME="Opul Nightly"
-          BUNDLE_PATH="target/${{ matrix.target }}/release/bundle/macos/${APP_NAME}.app"
-          if [[ ! -d "$BUNDLE_PATH" && -d "Opul Nightly.app" ]]; then
-            BUNDLE_PATH="Opul Nightly.app"
-          fi
-          test -d "$BUNDLE_PATH"
-
-          TARBALL="Opul-Nightly-${{ matrix.arch }}.app.tar.gz"
-          tar -czf "$TARBALL" -C "$(dirname "$BUNDLE_PATH")" "$(basename "$BUNDLE_PATH")"
-
-          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set. In-app updates need a real signature; see docs/releasing.md."
-            exit 1
-          fi
-          pnpm exec tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" ${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:+-p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"} "$TARBALL"
-      - name: Optional Apple notarization
-        if: env.APPLE_ID != '' && env.APPLE_PASSWORD != '' && env.APPLE_TEAM_ID != ''
-        run: |
-          xcrun notarytool submit "Opul-Nightly-${{ matrix.arch }}.dmg" \
-            --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_PASSWORD" \
-            --wait
-          xcrun stapler staple "Opul-Nightly-${{ matrix.arch }}.dmg"
-      - name: Save platform signature info
-        run: |
-          SIG=$(cat "Opul-Nightly-${{ matrix.arch }}.app.tar.gz.sig")
-          echo "$SIG" > "signature-${{ matrix.arch }}.txt"
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: nightly-build-${{ matrix.arch }}
-          path: |
-            Opul-Nightly-${{ matrix.arch }}.dmg
-            Opul-Nightly-${{ matrix.arch }}.app.tar.gz
-            Opul-Nightly-${{ matrix.arch }}.app.tar.gz.sig
-            signature-${{ matrix.arch }}.txt
 
   rune-build-matrix:
     needs: [prepare]
@@ -249,14 +148,12 @@ jobs:
           if-no-files-found: ignore
 
   publish-release:
-    needs: [prepare, build-matrix, rune-build-matrix]
+    needs: [prepare, rune-build-matrix]
     runs-on: macos-26
     env:
       GH_TOKEN: ${{ github.token }}
       PUB_DATE: ${{ needs.prepare.outputs.pub_date }}
       SHA: ${{ needs.prepare.outputs.sha }}
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
@@ -276,20 +173,6 @@ jobs:
         run: |
           find artifacts -type f -exec mv {} . \;
           rm -rf artifacts
-      - name: Generate updater manifest (nightly.json)
-        run: |
-          node Scripts/generate-updater-manifest.mjs \
-            --version "$VERSION" \
-            --pub-date "$PUB_DATE" \
-            --channel nightly \
-            --arm64-sig signature-arm64.txt \
-            --x64-sig signature-x64.txt \
-            --output nightly.json
-          node Scripts/generate-updater-manifest.mjs --validate nightly.json
-      - name: Optional sign nightly.json
-        if: env.TAURI_SIGNING_PRIVATE_KEY != ''
-        run: |
-          pnpm exec tauri signer sign -k "$TAURI_SIGNING_PRIVATE_KEY" ${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:+-p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD"} nightly.json || true
       - name: Compose release notes
         run: |
           cat <<EOF > "$RUNNER_TEMP/release-notes.md"
@@ -298,11 +181,11 @@ jobs:
           Automated preview build from commit \`$SHA\`.
 
           ### Installers
-          - **Apple Silicon (arm64):** [Opul-Nightly-arm64.dmg](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/Opul-Nightly-arm64.dmg)
-          - **Intel (x86_64):** [Opul-Nightly-x64.dmg](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/Opul-Nightly-x64.dmg)
+          - **Apple Silicon (arm64):** [Opul-Rune-Nightly-arm64.dmg](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/Opul-Rune-Nightly-arm64.dmg)
+          - **Intel (x86_64):** [Opul-Rune-Nightly-x64.dmg](https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/Opul-Rune-Nightly-x64.dmg)
 
           ### In-App Updates
-          Opul Nightly checks \`nightly.json\` and offers each new build in the app. Turn on *Install updates automatically* in Settings ▸ Updates to skip the prompt.
+          Opul Rune Nightly checks \`rune-nightly.json\` when a Rune signing key is configured. Turn on *Install updates automatically* in Settings ▸ Updates to skip the prompt.
           EOF
       - name: Publish rolling pre-release
         run: |
@@ -311,20 +194,11 @@ jobs:
           fi
 
           FILES=(
-            Opul-Nightly-arm64.dmg
-            Opul-Nightly-x64.dmg
-            Opul-Nightly-arm64.app.tar.gz
-            Opul-Nightly-arm64.app.tar.gz.sig
-            Opul-Nightly-x64.app.tar.gz
-            Opul-Nightly-x64.app.tar.gz.sig
-            nightly.json
+            Opul-Rune-Nightly-arm64.dmg
+            Opul-Rune-Nightly-x64.dmg
+            Opul-Rune-Nightly-arm64.app.tar.gz
+            Opul-Rune-Nightly-x64.app.tar.gz
           )
-          if [[ -f "nightly.json.sig" ]]; then
-            FILES+=(nightly.json.sig)
-          fi
-          if [[ -f Opul-Rune-Nightly-arm64.dmg ]]; then
-            FILES+=(Opul-Rune-Nightly-arm64.dmg Opul-Rune-Nightly-x64.dmg)
-          fi
           if [[ -f rune-signature-arm64.txt && -f rune-signature-x64.txt ]]; then
             node Scripts/generate-rune-updater-manifest.mjs \
               --version "$VERSION" \
@@ -334,11 +208,7 @@ jobs:
               --x64-sig rune-signature-x64.txt \
               --output rune-nightly.json
             node Scripts/generate-rune-updater-manifest.mjs --validate rune-nightly.json
-            FILES+=(
-              Opul-Rune-Nightly-arm64.app.tar.gz
-              Opul-Rune-Nightly-x64.app.tar.gz
-              rune-nightly.json
-            )
+            FILES+=(rune-nightly.json)
           fi
 
           gh release create nightly "${FILES[@]}" \
@@ -348,7 +218,12 @@ jobs:
             --prerelease
       - name: Verify public assets
         run: |
+          if [[ -f rune-nightly.json ]]; then
+            curl -fsSL --retry 10 --retry-delay 2 --retry-max-time 120 --retry-connrefused --retry-all-errors \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/rune-nightly.json" \
+              -o "$RUNNER_TEMP/downloaded-rune-nightly.json"
+            node Scripts/generate-rune-updater-manifest.mjs --validate "$RUNNER_TEMP/downloaded-rune-nightly.json"
+          fi
           curl -fsSL --retry 10 --retry-delay 2 --retry-max-time 120 --retry-connrefused --retry-all-errors \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/nightly.json" \
-            -o "$RUNNER_TEMP/downloaded-nightly.json"
-          node Scripts/generate-updater-manifest.mjs --validate "$RUNNER_TEMP/downloaded-nightly.json"
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/Opul-Rune-Nightly-arm64.dmg" \
+            -o "$RUNNER_TEMP/Opul-Rune-Nightly-arm64.dmg"

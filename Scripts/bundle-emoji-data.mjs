@@ -53,12 +53,12 @@ const data = {
 };
 
 writeFileSync(
-  new URL("../frontend/assets/emoji/data.json", import.meta.url),
+  new URL("../src-rune/resources/emoji/data.json", import.meta.url),
   `${JSON.stringify(data)}\n`
 );
 
 // Include the source license alongside the dataset.
 writeFileSync(
-  new URL("../frontend/assets/emoji/LICENSE-emojibase", import.meta.url),
+  new URL("../src-rune/resources/emoji/LICENSE-emojibase", import.meta.url),
   readFileSync(require.resolve("emojibase-data/LICENSE"))
 );

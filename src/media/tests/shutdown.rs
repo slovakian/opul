@@ -16,6 +16,7 @@ fn resume_during_worker_exit_hands_queued_intent_to_a_new_writer() {
                 thread::sleep(Duration::from_millis(5));
                 continue;
             };
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

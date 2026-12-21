@@ -12,6 +12,8 @@ usage() {
   cat <<'EOF'
 Usage: Scripts/package-rune-dmg.sh [OPTIONS] [debug|release] [stable|nightly] [TARGET]
 
+TARGET may be aarch64-apple-darwin, x86_64-apple-darwin, arm64, or x64.
+
 Builds a Rune .app with Scripts/package-rune.sh, wraps it in a UDZO disk image,
 and verifies architecture, signatures, and built-in media tools.
 

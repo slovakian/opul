@@ -1,5 +1,5 @@
 //! Download row mapping, witnessed completion, and looking-for-peers linger.
-//! Ported from `frontend/lib/row-view.ts` and `download-row-parts.tsx`.
+//! Download row presentation, ported from the recorded baseline row mapping.
 use opul_core::{MachineDownload, MachineDownloadState, MachineSource};
 use std::collections::{HashMap, HashSet};
 

@@ -9,15 +9,10 @@
 /node_modules
 /dist
 /test-results
-/playwright-report
-/src-tauri/gen
 .env
 .env.*
 !.env.example
 .vitest/
 .vite-hooks/_
-
-/src-tauri/resources/media-tools
-/src-tauri/resources/.ffmpeg.*
 
 /tools/**/__pycache__/

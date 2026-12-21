@@ -1,10 +1,10 @@
 # Bundled emoji data
 
-The production Rune picker uses the locked emojibase 18 English dataset copied from `frontend/assets/emoji/`. Search, category labels, and Unicode sequences stay offline.
+The production Rune picker uses the locked emojibase 18 English dataset. Search, category labels, and Unicode sequences stay offline. Regenerate it with `node Scripts/bundle-emoji-data.mjs`.
 
 Licenses:
 
 - [LICENSE-emojibase](LICENSE-emojibase) — MIT, Miles Johnson
-- [LICENSE-frimousse](LICENSE-frimousse) — MIT, Liveblocks (native-support probing notes from the Tauri picker)
+- [LICENSE-frimousse](LICENSE-frimousse) — MIT, Liveblocks (native-support probing notes)
 
-Skin-tone controls and recently saved emoji remain [#107](https://github.com/slovakian/opul/issues/107).
+Skin-tone controls and recently saved emoji are recorded in [appearance](../../../docs/rune/appearance.md).

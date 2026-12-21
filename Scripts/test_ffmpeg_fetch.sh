@@ -11,7 +11,7 @@ cp "$ROOT/Scripts/fetch_ffmpeg.sh" "$ROOT/Scripts/verify_ffmpeg.sh" "$WORK/Scrip
 cp "$ROOT/tools/ffmpeg/"*.env "$WORK/tools/ffmpeg/"
 cp "$ROOT/.build/ffmpeg-cache/$FFMPEG_RELEASE-arm64.tar.gz" "$WORK/.build/ffmpeg-cache/"
 "$WORK/Scripts/fetch_ffmpeg.sh" arm64
-EXPECTED=$(shasum -a 256 "$WORK/src-tauri/resources/media-tools/ffmpeg")
+EXPECTED=$(shasum -a 256 "$WORK/.build/media-tools/ffmpeg")
 cat > "$WORK/bin/codesign" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -24,9 +24,9 @@ exec /usr/bin/codesign "$@"
 SH
 chmod +x "$WORK/bin/codesign"
 PATH="$WORK/bin:$PATH" APPLE_SIGNING_IDENTITY=Test-Identity "$WORK/Scripts/fetch_ffmpeg.sh" arm64
-test -s "$WORK/src-tauri/resources/media-tools/ARCHIVE.txt"
-test "$EXPECTED" != "$(shasum -a 256 "$WORK/src-tauri/resources/media-tools/ffmpeg")"
-"$WORK/Scripts/verify_ffmpeg.sh" "$WORK/src-tauri/resources/media-tools" arm64
+test -s "$WORK/.build/media-tools/ARCHIVE.txt"
+test "$EXPECTED" != "$(shasum -a 256 "$WORK/.build/media-tools/ffmpeg")"
+"$WORK/Scripts/verify_ffmpeg.sh" "$WORK/.build/media-tools" arm64
 "$WORK/Scripts/fetch_ffmpeg.sh" arm64
 echo corrupt-cache > "$WORK/.build/ffmpeg-cache/$FFMPEG_RELEASE-arm64.tar.gz"
 cat > "$WORK/bin/curl" <<'SH'
@@ -42,7 +42,7 @@ if PATH="$WORK/bin:$PATH" "$WORK/Scripts/fetch_ffmpeg.sh" arm64; then
   echo 'FAIL: corrupt archive was accepted' >&2
   exit 1
 fi
-test "$EXPECTED" = "$(shasum -a 256 "$WORK/src-tauri/resources/media-tools/ffmpeg")"
+test "$EXPECTED" = "$(shasum -a 256 "$WORK/.build/media-tools/ffmpeg")"
 if "$WORK/Scripts/fetch_ffmpeg.sh" universal-apple-darwin; then
   echo 'FAIL: universal tools were accepted' >&2
   exit 1
