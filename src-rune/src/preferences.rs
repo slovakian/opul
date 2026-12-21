@@ -48,6 +48,11 @@ pub fn read_json<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> Result<
 
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     use std::io::Write;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     let temporary = path.with_extension("json.tmp");
     let mut file = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;

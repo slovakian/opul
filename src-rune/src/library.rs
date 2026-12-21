@@ -118,21 +118,11 @@ pub struct LibraryPreferences {
 
 impl LibraryPreferences {
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e.to_string()),
-        }
+        crate::preferences::read_json(path)
     }
 
     pub fn write(&self, path: &std::path::Path) -> Result<(), String> {
-        use std::io::Write;
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&temporary).map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&temporary, path).map_err(|e| e.to_string())
+        crate::preferences::write_json(path, self)
     }
 
     pub fn view(&self, location: &Location) -> Display {
