@@ -26,10 +26,10 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `shipped`     |     32 |
 | `partial`     |     14 |
 | `in-progress` |      0 |
-| `planned`     |      3 |
+| `planned`     |      4 |
 | `idea`        |     18 |
 | `wont-do`     |      4 |
-| **Total**     | **71** |
+| **Total**     | **72** |
 
 ## Torrent
 
@@ -169,6 +169,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `workspaces` | Workspaces | `shipped` | — | `opul-original` | Keep downloads in named workspaces. Each one has its own folders and default video format. |
 | `duplicate-downloads` | Duplicate downloads | `partial` | — | `opul-original` | Opul avoids adding the same torrent twice, and skips playlist entries already in the workspace. |
 | `file-organization` | File organization | `partial` | — | `opul-original` | Put a download's files in their own folder, or leave them in the save location. |
+| `rename-downloads` | Rename downloads | `planned` | p2 | `qbittorrent` | Give a download a clearer name before it starts, or later from the library or inspector. |
 
 ### Details
 
@@ -178,6 +179,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **Workspaces** (`workspaces`) — You can create, rename, and delete them. The sidebar always has at least one. Deleting the last one creates an empty Downloads workspace. There is no permanent Torrents workspace.
 - **Duplicate downloads** (`duplicate-downloads`) — A second active torrent with the same info hash is rejected. Playlist expansion skips URLs already in that workspace. Pasting the same page again has no separate warning dialog in the interface.
 - **File organization** (`file-organization`) — Automatic is the default and uses a subfolder when the download is naturally a bundle. Always create a folder and Keep in the save location exist on the workspace and are applied by the engine. The workspace dialog does not offer a control.
+- **Rename downloads** (`rename-downloads`) — The add field takes a link, with no name. The library and inspector show the name and do not edit it. A torrent uses the metainfo name. A page becomes the probed title. A direct file uses Content-Disposition or the URL. Media saves as title plus extension, with no template field. qBittorrent, Transmission, Folx, Free Download Manager, Motrix 2.7.1 (Dec 19, 2026), and Shatl support rename.
 
 ## Interface
 

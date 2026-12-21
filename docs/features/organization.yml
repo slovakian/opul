@@ -77,3 +77,16 @@ features:
     issue: null
     added: 2026-11-17
     updated: 2026-11-17
+
+  - id: rename-downloads
+    title: Rename downloads
+    category: organization
+    source: qbittorrent
+    status: planned
+    priority: p2
+    summary: Give a download a clearer name before it starts, or later from the library or inspector.
+    notes: "The add field takes a link, with no name. The library and inspector show the name and do not edit it. A torrent uses the metainfo name. A page becomes the probed title. A direct file uses Content-Disposition or the URL. Media saves as title plus extension, with no template field. qBittorrent, Transmission, Folx, Free Download Manager, Motrix 2.7.1 (Dec 19, 2026), and Shatl support rename."
+    reason: null
+    issue: null
+    added: 2026-12-21
+    updated: 2026-12-21
