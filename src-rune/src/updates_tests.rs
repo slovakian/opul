@@ -358,14 +358,14 @@ fn restart_confirms_active_transfers_and_waits_for_core_shutdown() {
     app.wait(|state| matches!(state.updates_snapshot.phase, Phase::Available { .. }));
     app.rt.update(|state, _| state.download_update());
     app.wait(|state| matches!(state.updates_snapshot.phase, Phase::Ready { .. }));
-    app.rt.update(|state, _| state.request_update_restart());
+    app.rt.update(|state, tx| state.request_update_restart(tx));
     assert!(app.rt.state.update_restart_confirm);
     app.rt.frame(1.0 / 60.0);
     assert!(app.rt.find("update-restart-dialog").is_some());
     app.click("update-restart-later");
     assert!(!app.rt.state.update_restart_confirm);
     assert!(!app.rt.state.update_restart_requested);
-    app.rt.update(|state, _| state.request_update_restart());
+    app.rt.update(|state, tx| state.request_update_restart(tx));
     app.click("update-restart-confirm");
     assert!(app.rt.state.update_restart_requested);
     assert!(app.rt.state.quitting);

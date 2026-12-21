@@ -29,10 +29,19 @@ Headless Rune journeys and updater state-model tests cover:
 - minisign rejection, throwaway-bundle replacement, and a bad archive that restores the installed bundle
 - Restart confirmation while a transfer is active, Later, and core Stopped after confirm
 
-Linux headless checks are the coverage for this ticket on this host. A signed two-process demonstration between packaged macOS Rune bundles still needs a Mac. #118 retains that packaged run, release signing, notarization, physical Intel and macOS 13.
+The packaged macOS demonstration uses throwaway bundles and isolated `OPUL_RUNE_*` directories. #118 retains release signing, notarization, physical Intel and macOS 13.
 
 ## Validation record
 
 Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #112 at `f2ab7e2`. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 95, including the updater state-model tests, the five update journeys, and the earlier Settings, torrent, torrent-details, details-sheet, effects, appearance, navigation, recovery, library, Workspace and direct-file journeys.
 
-This host has no GPU adapter, so a live two-process relaunch of packaged Rune bundles was not run. Headless Runtime tests cover state, persistence, signature rejection, throwaway-bundle replacement, delayed Restart confirmation and core Stopped. The signed two-bundle macOS demonstration remains open for a Mac host and #118.
+The signed two-bundle demonstration ran on macOS 26.6.2 arm64 from `b9a158a` plus the packaged-update fixes that preserve tar execute bits and relaunch through `Tx::relaunch()`. Two throwaway `Opul Rune.app` copies, versions 0.1.0 and 0.2.0, used an isolated feed and isolated data/download directories. The run covered:
+
+- fresh-process persistence of automatic-check choices
+- a tampered archive that failed minisign verification and left the 0.1.0 bundle executable
+- a signed archive that replaced the installed bundle with executable 0.2.0
+- delayed Restart: the running process still reported 0.1.0 until the user restarted
+- Restart confirmation while a transfer was active, Later, then confirm
+- core Stopped with the transfer paused for shutdown, then relaunch into 0.2.0 on the same isolated profile
+
+macOS validation after those fixes: `vp install`, `vp test` (107 tests), `cargo fmt --all --check`, strict Rune Clippy (`-D warnings`), and 107 of 108 Rune tests. `tests::settings_tests::look_list_style_and_reduced_motion_persist_without_overwriting_other_preferences` also fails on clean `b9a158a`. `vp check` still reports the existing `frontend/lib/color-suggestions.ts` lint. The packaged `rune-update.json` public key remains a development placeholder for #118.

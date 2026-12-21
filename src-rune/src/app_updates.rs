@@ -3,7 +3,7 @@
 
 mod source;
 
-pub use source::{HttpSource, Identity, SystemClock, relaunch};
+pub use source::{HttpSource, Identity, SystemClock};
 
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};

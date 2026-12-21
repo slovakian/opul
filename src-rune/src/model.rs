@@ -746,12 +746,12 @@ impl State {
         self.sync_update_notice();
     }
 
-    pub fn activate_update_notice(&mut self) {
+    pub fn activate_update_notice(&mut self, tx: &mut Tx) {
         match self.update_notice.clone() {
             Some(UpdateNotice::Available(_) | UpdateNotice::Failed { .. }) => {
                 self.download_update()
             }
-            Some(UpdateNotice::Ready(_)) => self.request_update_restart(),
+            Some(UpdateNotice::Ready(_)) => self.request_update_restart(tx),
             None => {}
         }
     }
@@ -771,7 +771,7 @@ impl State {
         })
     }
 
-    pub fn request_update_restart(&mut self) {
+    pub fn request_update_restart(&mut self, tx: &mut Tx) {
         if self.updates.ready_version().is_none() {
             self.update_error = Some("There's no update waiting to finish.".into());
             return;
@@ -780,14 +780,14 @@ impl State {
             self.update_restart_confirm = true;
             return;
         }
-        self.confirm_update_restart();
+        self.confirm_update_restart(tx);
     }
 
     pub fn cancel_update_restart(&mut self) {
         self.update_restart_confirm = false;
     }
 
-    pub fn confirm_update_restart(&mut self) {
+    pub fn confirm_update_restart(&mut self, tx: &mut Tx) {
         self.update_restart_confirm = false;
         if self.updates.ready_version().is_none() {
             self.update_error = Some("There's no update waiting to finish.".into());
@@ -795,9 +795,12 @@ impl State {
         }
         self.shutdown();
         self.update_restart_requested = true;
-        if let Err(error) = crate::app_updates::relaunch(None) {
-            self.update_error = Some(error);
+        // Headless and unit tests stop at the core Stopped barrier. A packaged
+        // process has to quit so Rune can start the replaced bundle again.
+        if cfg!(test) || rune::is_headless() {
+            return;
         }
+        tx.relaunch();
     }
 
     pub fn open_release_notes(&mut self, url: &str) {

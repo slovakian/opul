@@ -140,7 +140,7 @@ fn update_action(snapshot: &AppUpdatesSnapshot, theme: &Theme) -> El {
             "Restart",
             true,
             theme,
-            |s: &mut State, _| s.request_update_restart(),
+            |s: &mut State, tx| s.request_update_restart(tx),
         ),
         Phase::Downloading {
             downloaded, total, ..
@@ -204,7 +204,7 @@ pub fn notice(state: &State, theme: &Theme) -> Option<El> {
                         action_label,
                         true,
                         theme,
-                        |s: &mut State, _| s.activate_update_notice(),
+                        |s: &mut State, tx| s.activate_update_notice(tx),
                     ))
                     .child(button(
                         "update-notice-dismiss",
@@ -254,7 +254,7 @@ pub fn restart_dialog(state: &State, theme: &Theme) -> Option<El> {
                     "Restart",
                     true,
                     theme,
-                    |s: &mut State, _| s.confirm_update_restart(),
+                    |s: &mut State, tx| s.confirm_update_restart(tx),
                 )),
         ],
         |s: &mut State| s.cancel_update_restart(),

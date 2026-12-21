@@ -435,6 +435,17 @@ fn archive_with_marker(marker: &str) -> Vec<u8> {
             marker.as_bytes(),
         )
         .unwrap();
+        let executable = b"v2";
+        let mut executable_header = tar::Header::new_gnu();
+        executable_header.set_size(executable.len() as u64);
+        executable_header.set_mode(0o755);
+        executable_header.set_cksum();
+        tar.append_data(
+            &mut executable_header,
+            "Opul Rune.app/Contents/MacOS/opul-rune",
+            executable.as_slice(),
+        )
+        .unwrap();
         tar.finish().unwrap();
     }
     encoded
@@ -478,6 +489,19 @@ fn a_signed_archive_replaces_a_throwaway_bundle_and_a_bad_archive_restores_it() 
         fs::read_to_string(bundle.join("Contents/Resources/version.txt")).unwrap(),
         "0.2.0"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(bundle.join("Contents/MacOS/opul-rune"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o111,
+            0o111,
+            "updated executable lost its execute bit"
+        );
+    }
 
     let broken = write_throwaway_bundle(root.path(), "keep-me");
     assert!(replace_bundle(&broken, b"not-an-archive").is_err());

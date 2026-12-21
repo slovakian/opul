@@ -256,7 +256,7 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(120))
         .build()
         .map_err(|error| error.to_string())
 }
@@ -382,9 +382,21 @@ fn extract_archive(archive: &[u8], destination: &Path) -> Result<(), String> {
             fs::create_dir_all(&output).map_err(|error| error.to_string())?;
             continue;
         }
+        let mode = entry.header().mode().unwrap_or(0o644);
         let mut file = File::create(&output).map_err(|error| error.to_string())?;
         std::io::copy(&mut entry, &mut file).map_err(|error| error.to_string())?;
         file.flush().map_err(|error| error.to_string())?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&output, fs::Permissions::from_mode(mode))
+                .map_err(|error| error.to_string())?;
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = mode;
+        }
     }
     Ok(())
 }
@@ -469,33 +481,4 @@ impl Clock for SystemClock {
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
     }
-}
-
-pub fn relaunch(bundle: Option<&Path>) -> Result<(), String> {
-    if cfg!(test) || rune::is_headless() {
-        return Ok(());
-    }
-    if let Some(bundle) = bundle {
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open")
-                .args(["-n", &bundle.to_string_lossy()])
-                .spawn()
-                .map_err(|error| error.to_string())?;
-            return Ok(());
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let executable = bundle.join("Contents/MacOS/opul-rune");
-            std::process::Command::new(executable)
-                .spawn()
-                .map_err(|error| error.to_string())?;
-            return Ok(());
-        }
-    }
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    std::process::Command::new(executable)
-        .spawn()
-        .map_err(|error| error.to_string())?;
-    Ok(())
 }
