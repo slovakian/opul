@@ -628,6 +628,23 @@ fn actions(download: &MachineDownload, busy: bool, theme: &Theme) -> El {
             ));
         }
     }
+    if capabilities.can_retry_video_tools {
+        actions = actions.child(button(
+            &format!("retry-tools-{id}"),
+            "Try again",
+            !busy,
+            theme,
+            |s: &mut State, _| s.recover_waiting_tools(true),
+        ));
+    } else if capabilities.can_set_up_video_tools {
+        actions = actions.child(button(
+            &format!("setup-tools-{id}"),
+            "Set up",
+            !busy,
+            theme,
+            |s: &mut State, _| s.recover_waiting_tools(false),
+        ));
+    }
     actions
 }
 

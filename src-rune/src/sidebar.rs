@@ -226,6 +226,19 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
             theme,
             |s: &mut State, _| s.open_settings(),
         ));
+    if let Some(label) = state
+        .video_tools
+        .as_ref()
+        .and_then(crate::tools::setup_progress_label)
+    {
+        panel = panel.child(button(
+            "sidebar-setup-progress",
+            &label,
+            true,
+            theme,
+            |s: &mut State, _| s.open_setup(),
+        ));
+    }
     let remember = state.expansion.desired.workspace_expansion_startup == Startup::Remember;
     panel = panel.child(button(
         "expansion-startup",

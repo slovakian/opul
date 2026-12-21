@@ -3,10 +3,13 @@ use crate::library::{Display, LibraryPreferences};
 use crate::paths::Paths;
 use crate::preferences::{DestinationPreferences, Preferences};
 use crate::settings::AppSettings;
+use crate::tools::SetupPreference;
+use opul_core::video_tools::{VideoToolsOperation, VideoToolsSnapshot};
 use opul_core::{
-    MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspaceAppearanceRequest,
-    MachineWorkspaceDraft, MachineWorkspaceRequest, OpulStateMachine, WorkspaceAppearance,
+    BuiltInToolVersions, MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest,
+    MachineMediaRequest, MachineSessionState, MachineSnapshot, MachineTorrentRequest,
+    MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft, MachineWorkspaceRequest,
+    OpulStateMachine, WorkspaceAppearance,
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -132,6 +135,10 @@ pub enum Event {
     SettingsSaved(u64, Result<(), String>),
     Draft(Result<MachineWorkspaceDraft, String>),
     AppearanceDraft(String, Result<WorkspaceAppearance, String>),
+    VideoTools(VideoToolsSnapshot, BuiltInToolVersions),
+    VideoToolsFailed(String),
+    SetupPreference(Result<SetupPreference, String>),
+    SetupPreferenceSaved(Result<(), String>),
 }
 
 enum Work {
@@ -154,6 +161,11 @@ enum Work {
     },
     Draft,
     AppearanceDraft(String),
+    VideoTools(VideoToolsOperation),
+    RemoveVideoTools {
+        turn_off: bool,
+    },
+    SaveSetupPreference(SetupPreference),
 }
 
 type ShutdownResult = Arc<(Mutex<Option<Result<MachineSnapshot, String>>>, Condvar)>;
@@ -214,6 +226,21 @@ impl Client {
                 upload_bps,
                 concurrent_downloads,
             })
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn execute_video_tools(&self, operation: VideoToolsOperation) -> Result<(), String> {
+        self.commands
+            .send(Work::VideoTools(operation))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn remove_video_tools(&self, turn_off: bool) -> Result<(), String> {
+        self.commands
+            .send(Work::RemoveVideoTools { turn_off })
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn save_setup_preference(&self, preference: SetupPreference) -> Result<(), String> {
+        self.commands
+            .send(Work::SaveSetupPreference(preference))
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn workspace_draft(&self) -> Result<(), String> {
@@ -424,9 +451,50 @@ fn run(
             })
             .map_err(|e| e.to_string())?
     };
+    let tools_publisher = {
+        let machine = machine.clone();
+        let stop = stop.clone();
+        let events = events.clone();
+        let wake = wake.clone();
+        thread::Builder::new()
+            .name("opul-rune-video-tools".into())
+            .spawn(move || {
+                let tools = machine.video_tools().clone();
+                let mut snapshots = tools.subscribe();
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let snapshot = snapshots.borrow_and_update().clone();
+                    if events
+                        .send(Event::VideoTools(
+                            snapshot,
+                            machine.built_in_tool_versions(),
+                        ))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake();
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(250);
+                    while !snapshots.has_changed().unwrap_or(false) {
+                        if stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?
+    };
     let preferences_path = paths.data.join("navigation-preferences.json");
     let library_preferences_path = paths.data.join("library-preferences.json");
     let destination_path = paths.data.join("destination-preferences.json");
+    let setup_path = paths.data.join("video-tools-setup.json");
     let _ = events.send(Event::Preferences(Preferences::read(&preferences_path)));
     let _ = events.send(Event::LibraryPreferences(LibraryPreferences::read(
         &library_preferences_path,
@@ -435,6 +503,7 @@ fn run(
         &destination_path,
     )));
     let _ = events.send(Event::Settings(AppSettings::read(&settings_path)));
+    let _ = events.send(Event::SetupPreference(SetupPreference::read(&setup_path)));
     wake();
     while let Ok(work) = commands.recv() {
         let event = match work {
@@ -494,6 +563,17 @@ fn run(
                     .workspace_appearance_draft(workspace_id)
                     .map_err(|e| e.to_string()),
             ),
+            Work::VideoTools(operation) => match machine.video_tools().execute(operation) {
+                Ok(snapshot) => Event::VideoTools(snapshot, machine.built_in_tool_versions()),
+                Err(error) => Event::VideoToolsFailed(error),
+            },
+            Work::RemoveVideoTools { turn_off } => match machine.remove_video_tools(turn_off) {
+                Ok(snapshot) => Event::VideoTools(snapshot, machine.built_in_tool_versions()),
+                Err(error) => Event::VideoToolsFailed(error),
+            },
+            Work::SaveSetupPreference(preference) => {
+                Event::SetupPreferenceSaved(preference.write(&setup_path))
+            }
             Work::Shutdown => break,
         };
         let _ = events.send(event);
@@ -504,6 +584,9 @@ fn run(
     publisher
         .join()
         .map_err(|_| "The projection publisher panicked.".to_string())?;
+    tools_publisher
+        .join()
+        .map_err(|_| "The video tools publisher panicked.".to_string())?;
     shutdown?;
     let snapshot = machine.snapshot();
     if snapshot.session != MachineSessionState::Stopped {

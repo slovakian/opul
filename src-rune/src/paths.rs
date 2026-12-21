@@ -1,10 +1,20 @@
 use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
+pub struct ToolsFixture {
+    pub pointer: String,
+    pub runtime_release_prefix: String,
+    pub repository: String,
+    pub opul_key: [u8; 32],
+    pub yt_dlp_key: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct Paths {
     pub data: PathBuf,
     pub downloads: PathBuf,
     pub resources: Option<PathBuf>,
+    pub tools_fixture: Option<ToolsFixture>,
 }
 
 impl Paths {
@@ -27,6 +37,7 @@ impl Paths {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join("Downloads")),
             resources,
+            tools_fixture: None,
         })
     }
 
@@ -42,12 +53,26 @@ impl Paths {
         use opul_core::{EngineConfig, MediaEngineConfig, OpulMachineConfig, OpulStateMachine};
         std::fs::create_dir_all(&self.data).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.downloads).map_err(|e| e.to_string())?;
-        let tools =
-            opul_core::video_tools::VideoTools::open(opul_core::video_tools::VideoToolsConfig {
-                root: self.data.join("Tools"),
-                opul_version: env!("CARGO_PKG_VERSION").into(),
-                nightly_available: false,
-            })?;
+        let config = opul_core::video_tools::VideoToolsConfig {
+            root: self.data.join("Tools"),
+            // Runtime 1 requires Opul 0.2.2, matching the Tauri development default.
+            opul_version: "0.2.2".into(),
+            nightly_available: false,
+        };
+        let tools = if let Some(fixture) = &self.tools_fixture {
+            opul_core::video_tools::VideoTools::open_with_sources(
+                config,
+                opul_core::video_tools::Sources::local_http(
+                    fixture.pointer.clone(),
+                    fixture.runtime_release_prefix.clone(),
+                    fixture.repository.clone(),
+                    fixture.opul_key,
+                    fixture.yt_dlp_key.clone(),
+                ),
+            )?
+        } else {
+            opul_core::video_tools::VideoTools::open(config)?
+        };
         OpulStateMachine::open(OpulMachineConfig {
             application_support_folder: self.data.to_string_lossy().into_owned(),
             downloads_folder: self.downloads.to_string_lossy().into_owned(),

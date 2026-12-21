@@ -55,11 +55,7 @@ pub fn settings_dialog(state: &State, theme: &Theme, system_reduced_motion: bool
         SettingsSection::Downloads => downloads_section(body, state, draft, theme),
         SettingsSection::Torrents => torrents_section(body, draft, theme),
         SettingsSection::Workspaces => workspaces_section(body, draft, theme),
-        SettingsSection::Tools => body.child(
-            text("Video-tool setup is completed by its own ticket.")
-                .font(BODY)
-                .color(theme.muted),
-        ),
+        SettingsSection::Tools => body.child(crate::tools_view::tools_section(state, theme)),
         SettingsSection::Updates => crate::updates_view::updates_section(body, state, theme),
         SettingsSection::About => body
             .child(text("Opul").font(NAME).color(theme.text))

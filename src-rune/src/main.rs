@@ -22,6 +22,8 @@ mod settings;
 mod settings_view;
 mod sidebar;
 mod theme;
+mod tools;
+mod tools_view;
 mod updates_view;
 mod view;
 
@@ -108,6 +110,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .id("find")
         .menu("Edit")
         .key_equivalent("mod+f".parse().expect("Find shortcut")),
+    )
+    .menu_item(
+        MenuItem::new("Set Up Video Tools…", |s: &mut State, tx| {
+            s.open_setup();
+            tx.focus_when_shown("setup-download", true);
+        })
+        .id("setup-video-tools")
+        .menu("Help"),
     )
     .on_quit(|s, _| s.shutdown())
     .on_close(|s, _| s.shutdown());

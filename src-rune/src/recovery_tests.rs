@@ -80,6 +80,7 @@ fn loading_empty_startup_failure_and_retry_use_the_production_view() {
         data: root.path().join("data"),
         downloads: root.path().join("Downloads"),
         resources: None,
+        tools_fixture: None,
     }
     .open()
     .unwrap();

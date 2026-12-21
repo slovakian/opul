@@ -32,6 +32,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub use manager::VideoTools;
+pub use sources::Sources;
 pub(crate) use transport::NetworkEnvironment;
 pub use updates::VideoToolsUse;
 

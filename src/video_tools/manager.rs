@@ -183,7 +183,7 @@ impl VideoTools {
         Self::open_with_sources(config, super::sources::Sources::production())
     }
 
-    pub(super) fn open_with_sources(
+    pub fn open_with_sources(
         config: VideoToolsConfig,
         sources: super::sources::Sources,
     ) -> Result<Arc<Self>, String> {

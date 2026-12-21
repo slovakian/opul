@@ -251,6 +251,7 @@ fn aggregate_torrent_intake_asks_for_a_destination() {
         data: root.path().join("data"),
         downloads: root.path().join("Downloads"),
         resources: None,
+        tools_fixture: None,
     };
     let machine = paths.open().unwrap();
     let first = machine.snapshot().workspaces[0].clone();
@@ -719,10 +720,10 @@ fn download_by_id(app: &Harness, id: &str) -> opul_core::MachineDownload {
         .clone()
 }
 
-struct Swarm {
+pub(crate) struct Swarm {
     payload: Vec<u8>,
     torrent: Vec<u8>,
-    magnet: String,
+    pub(crate) magnet: String,
     torrent_url: String,
     ambiguous_url: String,
     info_hash: [u8; 20],
@@ -734,7 +735,7 @@ struct Swarm {
 }
 
 impl Swarm {
-    fn start(name: &str, gated: bool) -> Self {
+    pub(crate) fn start(name: &str, gated: bool) -> Self {
         let payload = format!("Opul CC0 torrent {name}\n").repeat(64).into_bytes();
         let info = BTreeMap::from([
             (

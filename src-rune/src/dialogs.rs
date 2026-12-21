@@ -475,11 +475,20 @@ fn download_options(state: &State, theme: &Theme) -> El {
     let mut items = Vec::new();
     for (kind, label) in DownloadType::CHOICES {
         let selected = state.download_type == kind;
+        let turned_off = kind == DownloadType::Page
+            && state
+                .video_tools
+                .as_ref()
+                .is_some_and(|snapshot| crate::tools::video_turned_off(&snapshot.state));
         items.push(
             button(
                 intake_choice_key(kind),
-                label,
-                !state.busy(),
+                if turned_off {
+                    "Video or playlist — Needs video tools. Turn on in Settings › Tools."
+                } else {
+                    label
+                },
+                !state.busy() && !turned_off,
                 theme,
                 move |s: &mut State, _| s.choose_download_type(kind),
             )
@@ -516,14 +525,23 @@ fn download_type_dialog(state: &State, theme: &Theme) -> El {
         DownloadMode::Torrent,
     ] {
         let selected = state.type_choice == Some(mode);
+        let turned_off = mode == DownloadMode::Page
+            && state
+                .video_tools
+                .as_ref()
+                .is_some_and(|snapshot| crate::tools::video_turned_off(&snapshot.state));
         body.push(
             button(
                 &format!(
                     "uncertain-{}",
                     mode.label().to_ascii_lowercase().replace(' ', "-")
                 ),
-                mode.label(),
-                !state.busy(),
+                if turned_off {
+                    "Video or playlist — Needs video tools. Turn on in Settings › Tools."
+                } else {
+                    mode.label()
+                },
+                !state.busy() && !turned_off,
                 theme,
                 move |s: &mut State, _| s.choose_uncertain_type(mode),
             )

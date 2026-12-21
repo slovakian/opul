@@ -10,12 +10,15 @@ use crate::preferences::{AggregateDestination, DestinationPreferences, Expansion
 use crate::row::RowMemory;
 use crate::settings::{AppSettings, Appearance, SettingsDraft, SettingsSection, SettingsStore};
 use crate::theme::Look;
+use crate::tools::{SetupPreference, needs_consent, video_turned_off};
+use opul_core::video_tools::{VideoToolsOperation, VideoToolsSnapshot, VideoToolsState};
 use opul_core::{
-    MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
-    MachineFolderRequest, MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineSource, MachineTorrentRequest, MachineWorkspace,
-    MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft, MachineWorkspaceIcon,
-    MachineWorkspaceIconKind, MachineWorkspaceRequest, WorkspaceAppearance,
+    BuiltInToolVersions, MachineCommandReceipt, MachineDownload, MachineDownloadCommand,
+    MachineFileOrganization, MachineFolderRequest, MachineFormat, MachineMediaItem,
+    MachineMediaPolicy, MachineMediaRequest, MachineSessionState, MachineSnapshot, MachineSource,
+    MachineTorrentRequest, MachineWorkspace, MachineWorkspaceAppearanceRequest,
+    MachineWorkspaceDraft, MachineWorkspaceIcon, MachineWorkspaceIconKind, MachineWorkspaceRequest,
+    WorkspaceAppearance,
 };
 use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
@@ -212,6 +215,18 @@ pub struct State {
     pub type_choice: Option<DownloadMode>,
     pending_submit: Option<PendingSubmit>,
     failed_submit_mode: Option<DownloadMode>,
+    pub video_tools: Option<VideoToolsSnapshot>,
+    pub built_in_tools: Option<BuiltInToolVersions>,
+    pub setup_preference: SetupPreference,
+    pub setup_loaded: bool,
+    pub setup_open: bool,
+    pub consent_open: bool,
+    pub consent_turn_off: bool,
+    pub tools_error: Option<String>,
+    pub tools_busy: bool,
+    setup_after_add: bool,
+    offered_setup: bool,
+    refreshed_published_size: bool,
 }
 
 #[derive(Clone)]
@@ -312,6 +327,18 @@ impl State {
             clock: 0.0,
             rows: RowMemory::default(),
             fixtures: crate::fixtures::enabled().then(crate::fixtures::downloads),
+            video_tools: None,
+            built_in_tools: None,
+            setup_preference: SetupPreference::default(),
+            setup_loaded: false,
+            setup_open: false,
+            consent_open: false,
+            consent_turn_off: false,
+            tools_error: None,
+            tools_busy: false,
+            setup_after_add: false,
+            offered_setup: false,
+            refreshed_published_size: false,
         }
     }
 
@@ -1018,6 +1045,19 @@ impl State {
                 }
                 Event::Settings(result) => self.accept_settings(result),
                 Event::SettingsSaved(generation, result) => self.settings_saved(generation, result),
+                Event::VideoTools(snapshot, built_in) => {
+                    self.accept_video_tools(snapshot, built_in)
+                }
+                Event::VideoToolsFailed(error) => {
+                    self.tools_busy = false;
+                    self.tools_error = Some(error);
+                }
+                Event::SetupPreference(result) => self.accept_setup_preference(result),
+                Event::SetupPreferenceSaved(result) => {
+                    if let Err(error) = result {
+                        self.tools_error = Some(format!("Couldn't remember Setup: {error}"));
+                    }
+                }
                 Event::DestinationPreferencesSaved(result) => {
                     self.destination_saving = false;
                     match result {
@@ -1198,6 +1238,7 @@ impl State {
         if let Some(wait) = self.rows.next_wake(clock) {
             tx.wake_after(Duration::from_secs_f64(wait.max(1.0 / 120.0)));
         }
+        self.maybe_refresh_published_size();
         if changed {
             tx.animated();
         }
@@ -1364,6 +1405,10 @@ impl State {
                 });
                 self.destination_confirm = None;
                 self.sync_destination();
+                if self.setup_after_add {
+                    self.setup_after_add = false;
+                    self.execute_tools(VideoToolsOperation::SetUp);
+                }
             }
             Purpose::Folder {
                 workspace,
@@ -1756,6 +1801,32 @@ impl State {
             self.submit_to(workspace_id, folder_id);
             return;
         };
+        if matches!(
+            pending,
+            PendingSubmit::Url {
+                mode: DownloadMode::Page,
+                ..
+            }
+        ) && let Some(snapshot) = &self.video_tools
+        {
+            if video_turned_off(&snapshot.state) {
+                self.error = Some("Needs video tools. Turn on in Settings › Tools.".into());
+                self.failed_action = Some(FailedAction::Submit);
+                self.failed_submit_mode = Some(DownloadMode::Page);
+                self.focus_request = Some("direct-url");
+                return;
+            }
+            if needs_consent(&snapshot.state) && !self.setup_after_add {
+                self.pending_submit = Some(pending);
+                self.consent_open = true;
+                self.consent_turn_off = false;
+                self.focus_request = Some("consent-download");
+                if snapshot.published_size.is_none() {
+                    self.execute_tools(VideoToolsOperation::RefreshPublishedSize);
+                }
+                return;
+            }
+        }
         let request_id = Uuid::new_v4().to_string();
         let command = match pending {
             PendingSubmit::TorrentFile { path } => {
@@ -2781,6 +2852,169 @@ impl State {
 
     pub fn can_retry_command(&self) -> bool {
         self.error.is_some() && self.failed_action.is_some() && !self.quitting
+    }
+
+    fn accept_video_tools(&mut self, snapshot: VideoToolsSnapshot, built_in: BuiltInToolVersions) {
+        if self
+            .video_tools
+            .as_ref()
+            .is_some_and(|current| snapshot.sequence < current.sequence)
+        {
+            return;
+        }
+        let previous = self
+            .video_tools
+            .as_ref()
+            .map(|current| current.state.clone());
+        self.video_tools = Some(snapshot);
+        self.built_in_tools = Some(built_in);
+        self.tools_busy = false;
+        if matches!(previous, Some(VideoToolsState::SettingUp { .. }))
+            && matches!(
+                self.video_tools.as_ref().map(|snapshot| &snapshot.state),
+                Some(VideoToolsState::Ready { .. })
+            )
+            && !self.setup_open
+        {
+            self.error = None;
+        }
+        self.maybe_offer_setup();
+        self.maybe_refresh_published_size();
+    }
+
+    fn accept_setup_preference(&mut self, result: Result<SetupPreference, String>) {
+        match result {
+            Ok(preference) => {
+                self.setup_preference = preference;
+                self.setup_loaded = true;
+                self.maybe_offer_setup();
+            }
+            Err(error) => {
+                self.tools_error = Some(format!("Couldn't read Setup preference: {error}"));
+            }
+        }
+    }
+
+    fn maybe_offer_setup(&mut self) {
+        if self.offered_setup || !self.setup_loaded {
+            return;
+        }
+        let Some(snapshot) = &self.video_tools else {
+            return;
+        };
+        if self.setup_preference.shown {
+            self.offered_setup = true;
+            return;
+        }
+        self.offered_setup = true;
+        self.setup_preference.shown = true;
+        if let Err(error) = self
+            .client
+            .save_setup_preference(self.setup_preference.clone())
+        {
+            self.tools_error = Some(error);
+        }
+        if !matches!(
+            snapshot.state,
+            VideoToolsState::Ready { .. } | VideoToolsState::TurnedOff
+        ) {
+            self.open_setup();
+        }
+    }
+
+    fn maybe_refresh_published_size(&mut self) {
+        let Some(snapshot) = &self.video_tools else {
+            return;
+        };
+        if self.refreshed_published_size || snapshot.published_size.is_some() {
+            return;
+        }
+        if matches!(
+            snapshot.state,
+            VideoToolsState::NotSetUp | VideoToolsState::TurnedOff
+        ) && (self.setup_open
+            || self.consent_open
+            || (self.settings_open
+                && self.settings_section == crate::settings::SettingsSection::Tools))
+        {
+            self.refreshed_published_size = true;
+            self.execute_tools(VideoToolsOperation::RefreshPublishedSize);
+        }
+    }
+
+    pub fn open_setup(&mut self) {
+        self.close_details();
+        self.settings_open = false;
+        self.settings_draft = None;
+        self.library_menu = None;
+        self.overlay = None;
+        self.setup_open = true;
+        self.focus_request = Some("setup-download");
+        self.maybe_refresh_published_size();
+    }
+
+    pub fn close_setup(&mut self) {
+        self.setup_open = false;
+        self.focus_request = Some("direct-url");
+    }
+
+    pub fn decline_setup(&mut self, turn_off: bool) {
+        if turn_off {
+            self.execute_tools(VideoToolsOperation::TurnOff);
+        }
+        self.close_setup();
+    }
+
+    pub fn execute_tools(&mut self, operation: VideoToolsOperation) {
+        self.tools_error = None;
+        self.tools_busy = !matches!(
+            operation,
+            VideoToolsOperation::SetKeepUpToDate { .. } | VideoToolsOperation::RefreshPublishedSize
+        );
+        if let Err(error) = self.client.execute_video_tools(operation) {
+            self.tools_busy = false;
+            self.tools_error = Some(error);
+        }
+    }
+
+    pub fn remove_tools(&mut self, turn_off: bool) {
+        self.tools_error = None;
+        self.tools_busy = true;
+        if let Err(error) = self.client.remove_video_tools(turn_off) {
+            self.tools_busy = false;
+            self.tools_error = Some(error);
+        }
+    }
+
+    pub fn accept_consent(&mut self) {
+        self.consent_open = false;
+        self.setup_after_add = true;
+        if let Some((workspace, folder)) = self.destination() {
+            let workspace = workspace.id.clone();
+            let folder = folder.id.clone();
+            self.submit_to(workspace, folder);
+        } else {
+            self.dispatch_pending();
+        }
+    }
+
+    pub fn decline_consent(&mut self) {
+        if self.consent_turn_off {
+            self.execute_tools(VideoToolsOperation::TurnOff);
+        }
+        self.consent_open = false;
+        self.consent_turn_off = false;
+        self.pending_submit = None;
+        self.setup_after_add = false;
+        self.focus_request = Some("direct-url");
+    }
+
+    pub fn recover_waiting_tools(&mut self, retry: bool) {
+        self.execute_tools(if retry {
+            VideoToolsOperation::Retry
+        } else {
+            VideoToolsOperation::SetUp
+        });
     }
 
     pub fn shutdown(&mut self) {

@@ -8,6 +8,7 @@ fn two_workspaces(root: &Path) -> (String, String) {
         data: root.join("data"),
         downloads: root.join("Downloads"),
         resources: None,
+        tools_fixture: None,
     };
     let machine = paths.open().unwrap();
     let first = machine.snapshot().workspaces[0].clone();
@@ -387,6 +388,7 @@ fn deleted_workspaces_are_cleaned_from_real_preferences_on_reopen() {
         data: root.path().join("data"),
         downloads: root.path().join("Downloads"),
         resources: None,
+        tools_fixture: None,
     };
     let machine = paths.open().unwrap();
     machine

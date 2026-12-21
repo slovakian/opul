@@ -25,6 +25,10 @@ mod recovery_tests;
 mod settings_tests;
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
+#[path = "tools_fixture.rs"]
+mod tools_fixture;
+#[path = "tools_tests.rs"]
+mod tools_tests;
 #[path = "torrent_tests.rs"]
 mod torrent_tests;
 #[path = "updates_tests.rs"]
@@ -51,6 +55,11 @@ fn idle_updates(paths: &paths::Paths) -> Arc<crate::app_updates::AppUpdates> {
     )
 }
 
+fn default_tools_fixture() -> &'static tools_fixture::Fixture {
+    static FIXTURE: std::sync::OnceLock<tools_fixture::Fixture> = std::sync::OnceLock::new();
+    FIXTURE.get_or_init(tools_fixture::Fixture::start)
+}
+
 fn hits_key(rt: &Runtime<State>, key: &str, x: f32, y: f32) -> bool {
     let Some(picked) = rt.element_at_with(x, y, rune::Pick::new().transparent(true)) else {
         return false;
@@ -68,11 +77,19 @@ fn hits_key(rt: &Runtime<State>, key: &str, x: f32, y: f32) -> bool {
 
 impl Harness {
     fn boot(root: &Path) -> Self {
-        let paths = paths::Paths {
-            data: root.join("data"),
-            downloads: root.join("Downloads"),
-            resources: None,
-        };
+        Self::boot_with(
+            root,
+            paths::Paths {
+                data: root.join("data"),
+                downloads: root.join("Downloads"),
+                resources: None,
+                tools_fixture: Some(default_tools_fixture().sources.clone()),
+            },
+        )
+    }
+
+    fn boot_with(root: &Path, paths: paths::Paths) -> Self {
+        let _ = root;
         let (events, receiver) = mpsc::channel();
         let updates = idle_updates(&paths);
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
@@ -99,6 +116,7 @@ impl Harness {
             data: root.join("data"),
             downloads: root.join("Downloads"),
             resources: None,
+            tools_fixture: Some(default_tools_fixture().sources.clone()),
         };
         let (events, receiver) = mpsc::channel();
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
@@ -124,7 +142,10 @@ impl Harness {
                 .is_some_and(|s| s.session == MachineSessionState::Running)
                 && s.destination_loaded
                 && s.settings.loaded
+                && s.setup_loaded
+                && s.video_tools.is_some()
         });
+        harness.dismiss_setup();
         harness
     }
 
@@ -136,8 +157,40 @@ impl Harness {
                 .is_some_and(|s| s.session == MachineSessionState::Running)
                 && s.destination_loaded
                 && s.settings.loaded
+                && s.setup_loaded
+                && s.video_tools.is_some()
+        });
+        harness.dismiss_setup();
+        harness
+    }
+
+    fn open_tools(root: &Path, fixture: &tools_fixture::Fixture) -> Self {
+        let mut harness = Self::boot_with(
+            root,
+            paths::Paths {
+                data: root.join("data"),
+                downloads: root.join("Downloads"),
+                resources: None,
+                tools_fixture: Some(fixture.sources.clone()),
+            },
+        );
+        harness.wait(|s| {
+            s.snapshot
+                .as_ref()
+                .is_some_and(|s| s.session == MachineSessionState::Running)
+                && s.destination_loaded
+                && s.settings.loaded
+                && s.setup_loaded
+                && s.video_tools.is_some()
         });
         harness
+    }
+
+    fn dismiss_setup(&mut self) {
+        if self.rt.state.setup_open {
+            self.click("setup-not-now");
+            self.wait(|state| !state.setup_open);
+        }
     }
 
     fn wait(&mut self, ready: impl Fn(&State) -> bool) {

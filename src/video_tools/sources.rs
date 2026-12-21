@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone)]
-pub(super) struct Sources {
+pub struct Sources {
     pub pointer: String,
     /// Each runtime asset must live under `{prefix}{runtime}/`, its immutable numbered release.
     pub runtime_release_prefix: String,
@@ -29,6 +29,27 @@ impl Sources {
             yt_dlp_key: include_str!("keys/yt-dlp.asc").into(),
             https_only: true,
             exclude_from_backup: true,
+            environment: super::transport::system_network(),
+        }
+    }
+
+    /// Local HTTP sources for isolated journeys. Production keeps `Sources::production`.
+    pub fn local_http(
+        pointer: String,
+        runtime_release_prefix: String,
+        repository: String,
+        opul_key: [u8; 32],
+        yt_dlp_key: String,
+    ) -> Self {
+        Self {
+            pointer,
+            runtime_release_prefix,
+            repository: repository.clone(),
+            nightly_repository: repository,
+            opul_key,
+            yt_dlp_key,
+            https_only: false,
+            exclude_from_backup: false,
             environment: super::transport::system_network(),
         }
     }
