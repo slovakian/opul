@@ -1,6 +1,6 @@
 # Rune Settings, preferences, menus, and shortcuts
 
-Issue [#113](https://github.com/slovakian/opul/issues/113) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), [library composition](library.md), [Workspace destinations](workspaces.md), [Download effects](effects.md) and [details sheet](details-sheet.md). Soft Edge remains the default look. Quiet Line and Inset Panel stay user-selectable.
+Issue [#113](https://github.com/slovakian/opul/issues/113) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), [library composition](library.md), [Workspace destinations](workspaces.md), [Download effects](effects.md), [details sheet](details-sheet.md) and [torrent intake](torrents.md). Soft Edge remains the default look. Quiet Line and Inset Panel stay user-selectable.
 
 Settings live in `settings.json` inside `OPUL_RUNE_DATA_DIR`. That file is independent of `navigation-preferences.json`, `library-preferences.json` and `destination-preferences.json`. The command worker is the sole disk writer. A missing file uses Soft Edge, system appearance, Cards, Reduce motion off, and the current Tauri download/torrent defaults.
 
@@ -39,7 +39,7 @@ Linux headless Rune checks are the coverage for this ticket. Native macOS menus,
 
 ## Validation record
 
-Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #110. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy passed. Core tests passed 207. Rune tests passed 56, including the five Settings journeys, four Settings unit tests, the five details-sheet journeys, the seven effect journeys, and the earlier navigation, recovery, library, Workspace and direct-file journeys.
+Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #111 at `a13cd31`. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy passed. Core tests passed 207. Rune tests passed 64, including the five Settings journeys, four Settings unit tests, the eight torrent journeys, the five details-sheet journeys, the seven effect journeys, and the earlier navigation, recovery, library, Workspace and direct-file journeys.
 
 `python3 Scripts/check-rune-effects.py` could not recapture timed GPU `--snap` frames on this host because no graphics adapter was available. Headless effect journeys still passed, including persisted Reduce motion and an OS request that continues to suppress sheen after the app option is turned off. Headless `--script` menu capture also needs a GPU adapter; Runtime tests dispatch Command-N, Command-comma and Command-F through the same `on_key` path and assert Settings dialog labels.
 
