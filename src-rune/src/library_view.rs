@@ -1,17 +1,19 @@
 //! Library toolbar, grouped list/table composition, and empty results.
 use crate::backend::DownloadAction;
-use crate::components::{button, list, menu, progress, search, table, table_row};
+use crate::components::{button, list, menu, search, table, table_row};
+use crate::effects::status_slot;
 use crate::library::{
     ListStyle, StatusFilter, grouped_downloads, grouping_name, is_filtered, layout_name, sort_name,
     source_name, visible_downloads,
 };
 use crate::model::State;
+use crate::row::{CompletionPhase, description, row_view};
 use crate::theme::{BODY, CAPTION, Look, NAME, Theme};
 use opul_core::{
     MachineDownload, MachineDownloadState, MachineGrouping, MachineLayout, MachineSnapshot,
     MachineSort,
 };
-use rune::{El, col, row, text};
+use rune::{Cx, El, col, row, text};
 
 pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
     let display = state.display();
@@ -206,15 +208,30 @@ pub fn downloads(
     theme: &Theme,
     busy: bool,
     narrow: bool,
+    reduced: bool,
+    cx: &mut Cx<State>,
 ) -> El {
     let display = state.display();
-    let rows = visible_downloads(
-        snapshot,
-        &state.location,
-        state.query.text.trim(),
-        state.filter,
-        display.sort,
-    );
+    let rows = if let Some(fixtures) = &state.fixtures {
+        snapshot
+            .workspaces
+            .first()
+            .map(|workspace| {
+                fixtures
+                    .iter()
+                    .map(|download| (workspace, download))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        visible_downloads(
+            snapshot,
+            &state.location,
+            state.query.text.trim(),
+            state.filter,
+            display.sort,
+        )
+    };
     if rows.is_empty() {
         let filtered = is_filtered(&state.location, &state.query.text, state.filter);
         let empty_library = state.library_count() == 0;
@@ -280,7 +297,7 @@ pub fn downloads(
             .fill(theme.control);
             let body = items
                 .iter()
-                .map(|(_, download)| table_download(download, busy, theme, narrow))
+                .map(|(_, download)| table_download(state, download, busy, theme, narrow))
                 .collect();
             children.push(table(
                 &format!("download-table-{index}"),
@@ -299,7 +316,7 @@ pub fn downloads(
                 gap,
                 items
                     .iter()
-                    .map(|(_, download)| download_row(download, busy, theme, state.list_style))
+                    .map(|(_, download)| download_row(state, download, busy, theme, reduced, cx))
                     .collect(),
             ));
         }
@@ -380,8 +397,16 @@ fn table_cells(
     cells
 }
 
-fn table_download(download: &MachineDownload, busy: bool, theme: &Theme, narrow: bool) -> El {
+fn table_download(
+    state: &State,
+    download: &MachineDownload,
+    busy: bool,
+    theme: &Theme,
+    narrow: bool,
+) -> El {
     let id = &download.id;
+    let looking = state.rows.looking_for_peers(download, state.clock);
+    let status = description(download, looking);
     table_row(
         &format!("download-{id}"),
         theme,
@@ -390,7 +415,7 @@ fn table_download(download: &MachineDownload, busy: bool, theme: &Theme, narrow:
             narrow,
             TableRowText {
                 name: &download.name,
-                status: &status(download),
+                status: &status,
                 source: source_name(download.source),
                 size: &size_label(download),
                 speed: &speed_label(download),
@@ -401,14 +426,37 @@ fn table_download(download: &MachineDownload, busy: bool, theme: &Theme, narrow:
     .label(&download.name)
 }
 
+fn mapped_download(
+    download: &MachineDownload,
+    phase: CompletionPhase,
+    from: Option<MachineDownloadState>,
+) -> MachineDownload {
+    if phase == CompletionPhase::Filling {
+        let mut source = download.clone();
+        if let Some(from) = from {
+            source.state = from;
+        }
+        source
+    } else {
+        download.clone()
+    }
+}
+
 fn download_row(
+    state: &State,
     download: &MachineDownload,
     busy: bool,
     theme: &Theme,
-    list_style: ListStyle,
+    reduced: bool,
+    cx: &mut Cx<State>,
 ) -> El {
     let id = &download.id;
-    let status = status(download);
+    let list_style = state.list_style;
+    let looking = state.rows.looking_for_peers(download, state.clock);
+    let completion = state.rows.completion(id);
+    let mapped = mapped_download(download, completion.phase, completion.from);
+    let view = row_view(&mapped, looking);
+    let status = description(download, looking);
     let details = col()
         .grow(1.0)
         .min_w(0.0)
@@ -425,11 +473,16 @@ fn download_row(
                 .truncate(),
         )
         .child(
-            text(status)
+            text(&status)
                 .key(format!("status-{id}"))
                 .role("status")
+                .label(&status)
                 .font(CAPTION)
-                .color(theme.muted)
+                .color(if download.error_message.is_some() {
+                    theme.danger
+                } else {
+                    theme.muted
+                })
                 .truncate(),
         );
     let height = if list_style == ListStyle::Minimal {
@@ -442,6 +495,10 @@ fn download_row(
     } else {
         16.0
     };
+    let row_narrow = cx
+        .layout_with(&format!("download-{id}"), |rect| rect[2] < 520.0)
+        .unwrap_or(false);
+    let circular = matches!(theme.look, Look::QuietLine) || row_narrow;
     let mut element = row()
         .key(format!("download-{id}"))
         .role("listitem")
@@ -457,9 +514,12 @@ fn download_row(
         })
         .center_y()
         .child(details)
-        .child(progress(
-            &format!("progress-{id}"),
-            (download.total_size > 0).then_some(download.progress_millionths as f32 / 1_000_000.0),
+        .child(status_slot(
+            id,
+            &view,
+            completion.phase,
+            circular,
+            reduced,
             theme,
         ))
         .child(actions(download, busy, theme));
@@ -521,50 +581,4 @@ fn size_label(download: &MachineDownload) -> String {
 
 fn speed_label(download: &MachineDownload) -> String {
     format!("{} B/s", download.download_rate)
-}
-
-fn status(download: &MachineDownload) -> String {
-    use MachineDownloadState::*;
-    let label = match download.state {
-        WaitingForVideoTools => "Waiting for video tools",
-        Queued => "Queued",
-        Starting => "Starting",
-        Fetching => "Downloading",
-        Processing => "Processing",
-        Verifying => "Verifying",
-        Seeding => "Seeding",
-        NotSeeding => "Not seeding",
-        CheckingFiles => "Checking files",
-        Pausing => "Pausing",
-        Paused => "Paused",
-        Finished => "Completed",
-        Failed => "Failed",
-        Cancelled => "Cancelled",
-    };
-    if let Some(error) = &download.error_message {
-        return format!("{label} · {error}");
-    }
-    if download.state == Finished {
-        return format!(
-            "{label} · {}",
-            download
-                .output_path
-                .as_deref()
-                .unwrap_or("Output unavailable")
-        );
-    }
-    if download.total_size > 0 {
-        format!(
-            "{label} · {}% · {} / {} bytes · {} B/s",
-            download.progress_millionths / 10_000,
-            download.bytes_downloaded,
-            download.total_size,
-            download.download_rate
-        )
-    } else {
-        format!(
-            "{label} · {} bytes · {} B/s",
-            download.bytes_downloaded, download.download_rate
-        )
-    }
 }

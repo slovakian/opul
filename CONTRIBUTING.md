@@ -10,6 +10,8 @@ The [production Rune direct-file journey](docs/rune/direct-download.md) uses the
 
 The [Rune navigation journey](docs/rune/navigation.md) covers real library filtering, independent Workspace disclosure, persistent expansion and narrow navigation. `python3 Scripts/check-rune-navigation.py` checks the signed bundle through native input, preference write failure/Retry and four fresh processes.
 
+The [Rune Download effects](docs/rune/effects.md) cover progress, shimmer, status crossfades, witnessed completion and reduced motion. `python3 Scripts/check-rune-effects.py` records timed headless captures with isolated data directories.
+
 Install dependencies with `vp install --frozen-lockfile`, then run:
 
 ```bash

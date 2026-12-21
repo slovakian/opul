@@ -4,17 +4,19 @@ use crate::library::{Display, ListStyle, StatusFilter};
 use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
 use crate::preferences::{AggregateDestination, DestinationPreferences, Expansion, Startup};
+use crate::row::RowMemory;
 use crate::theme::Look;
 use opul_core::{
-    MachineCommandReceipt, MachineDownloadCommand, MachineFileOrganization, MachineFolderRequest,
-    MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest, MachineSessionState,
-    MachineSnapshot, MachineWorkspace, MachineWorkspaceDraft, MachineWorkspaceIcon,
-    MachineWorkspaceIconKind, MachineWorkspaceRequest,
+    MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
+    MachineFolderRequest, MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest,
+    MachineSessionState, MachineSnapshot, MachineWorkspace, MachineWorkspaceDraft,
+    MachineWorkspaceIcon, MachineWorkspaceIconKind, MachineWorkspaceRequest,
 };
 use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
+use std::time::Duration;
 use uuid::Uuid;
 
 pub type Wake = Arc<Mutex<Option<rune::Waker>>>;
@@ -152,6 +154,9 @@ pub struct State {
     pub list_style: ListStyle,
     pub library_menu: Option<LibraryMenu>,
     pub views: LibraryViews,
+    pub clock: f64,
+    pub rows: RowMemory,
+    pub fixtures: Option<Vec<MachineDownload>>,
     pending: Option<Pending>,
     failed_action: Option<FailedAction>,
     focus_request: Option<&'static str>,
@@ -206,6 +211,9 @@ impl State {
             list_style: ListStyle::Cards,
             library_menu: None,
             views: LibraryViews::default(),
+            clock: 0.0,
+            rows: RowMemory::default(),
+            fixtures: crate::fixtures::enabled().then(crate::fixtures::downloads),
         }
     }
 
@@ -443,7 +451,8 @@ impl State {
         })
     }
 
-    pub fn poll(&mut self, tx: &mut Tx) -> bool {
+    pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.clock = clock;
         let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             changed = true;
@@ -567,6 +576,27 @@ impl State {
         }
         if let Some(key) = self.focus_request.take() {
             tx.focus_when_shown(key, true);
+        }
+        let downloads: Vec<MachineDownload> = if let Some(fixtures) = &self.fixtures {
+            fixtures.clone()
+        } else {
+            self.snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .flat_map(|workspace| workspace.downloads.iter().cloned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        changed |= self.rows.observe(&downloads, clock);
+        if let Some(wait) = self.rows.next_wake(clock) {
+            tx.wake_after(Duration::from_secs_f64(wait.max(1.0 / 120.0)));
+        }
+        if changed {
+            tx.animated();
         }
         changed
     }

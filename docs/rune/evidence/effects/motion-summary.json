@@ -1,0 +1,67 @@
+{
+  "samples": [
+    {
+      "name": "soft-light-0.6",
+      "theme": "light",
+      "at": 0.6,
+      "fetching_sheen": [982.78, 299.5, 72.0, 4.0],
+      "starting_sheen": [771.92, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 900.09, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    },
+    {
+      "name": "soft-light-1.2",
+      "theme": "light",
+      "at": 1.2,
+      "fetching_sheen": [973.86, 299.5, 72.0, 4.0],
+      "starting_sheen": [849.77, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 894.7, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    },
+    {
+      "name": "soft-light-2.0",
+      "theme": "light",
+      "at": 2.0,
+      "fetching_sheen": [952.25, 299.5, 72.0, 4.0],
+      "starting_sheen": [959.33, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 887.5, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    },
+    {
+      "name": "soft-dark-0.6",
+      "theme": "dark",
+      "at": 0.6,
+      "fetching_sheen": [982.78, 299.5, 72.0, 4.0],
+      "starting_sheen": [771.92, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 900.09, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    },
+    {
+      "name": "soft-dark-1.2",
+      "theme": "dark",
+      "at": 1.2,
+      "fetching_sheen": [973.86, 299.5, 72.0, 4.0],
+      "starting_sheen": [849.77, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 894.7, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    },
+    {
+      "name": "soft-dark-2.0",
+      "theme": "dark",
+      "at": 2.0,
+      "fetching_sheen": [952.25, 299.5, 72.0, 4.0],
+      "starting_sheen": [959.33, 383.5, 120.0, 4.0],
+      "fetching_fill": [865.63, 299.5, 48.0, 4.0],
+      "upload_mask": [871.28, 887.5, 120.0, 12.0],
+      "upload_copy": [871.28, 881.5, 120.0, 12.0]
+    }
+  ],
+  "reduced_has_sheen": false,
+  "quiet_progress_width": 20.0,
+  "looking_for_peers": "20% \u00b7 Looking for peers\u2026"
+}

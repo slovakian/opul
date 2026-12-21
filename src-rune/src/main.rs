@@ -2,6 +2,8 @@ mod backend;
 mod components;
 mod destination;
 mod dialogs;
+mod effects;
+mod fixtures;
 mod library;
 mod library_prefs;
 mod library_view;
@@ -9,6 +11,7 @@ mod model;
 mod navigation;
 mod paths;
 mod preferences;
+mod row;
 mod sidebar;
 mod theme;
 mod view;
@@ -50,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         setup: Some(|s: &mut State, wake| {
             *s.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake)
         }),
-        poll: Some(|s, _, tx| s.poll(tx)),
+        poll: Some(|s, clock, tx| s.poll(clock, tx)),
         ..AppSpec::new(
             "Opul",
             (1180.0, 760.0),

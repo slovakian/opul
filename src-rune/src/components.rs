@@ -1,6 +1,6 @@
 //! Owned, reduced primitives adapted from Rune-kit at cca5df6. See ../NOTICE.md.
 use crate::theme::{BODY, CAPTION, NAME, Theme};
-use rune::{El, Icon, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{El, Icon, TextEdit, Tx, col, icon, row, text, text_input};
 
 pub fn button<S: 'static>(
     key: &str,
@@ -142,30 +142,6 @@ pub fn checkbox<S: 'static>(
         .role("checkbox")
         .checked(checked)
         .w_full()
-}
-
-pub fn progress(key: &str, value: Option<f32>, theme: &Theme) -> El {
-    let mut track = row()
-        .key(key)
-        .role("progressbar")
-        .label("Download progress")
-        .w(120.0)
-        .h(4.0)
-        .radius(2.0)
-        .fill(theme.control)
-        .clip_soft(0.0);
-    if let Some(value) = value {
-        let value = value.clamp(0.0, 1.0);
-        track = track.range_value(f64::from(value), 0.0, 1.0).child(
-            el().key("fill")
-                .w_frac(value)
-                .h_full()
-                .fill(theme.text)
-                .a11y_hidden(),
-        );
-    }
-    // Unknown lengths stay indeterminate with no invented percentage or animated fake progress.
-    track
 }
 
 static FOLDER: Icon = Icon {

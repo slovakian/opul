@@ -31,7 +31,7 @@ The journey exposed two core defects. A quiescent restored media adapter had no 
 
 ## Owned controls and looks
 
-Soft Edge is the default, from #101. The reduced owned button, input, folder icon and progress controls use shared theme tokens, with Quiet line and Inset panel available through the look button. Row dimensions transition when motion is allowed. Reduced motion applies when either the app toggle or the OS requests it. Persisting these preferences belongs to #113, library composition to #108, and full effects to #109.
+Soft Edge is the default, from #101. The reduced owned button, input, folder icon and progress controls use shared theme tokens, with Quiet line and Inset panel available through the look button. Row dimensions transition when motion is allowed. Reduced motion applies when either the app toggle or the OS requests it. Persisting these preferences belongs to #113. Library composition is #108. Progress, shimmer and completion effects are recorded in [effects](effects.md).
 
 There is no production dependency on Rune-kit. [Attribution](../../src-rune/NOTICE.md) records the copied construction patterns, upstream revision and retained MIT license. Rune and all five workspace patches retain #100's audited revision. Rune's image animation calls need `image >= 0.25.10`, recorded explicitly because the older Tauri minimum Rust version otherwise makes Cargo select an incompatible image release.
 

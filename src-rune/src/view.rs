@@ -5,7 +5,8 @@ use opul_core::MachineSessionState;
 use rune::{Cx, El, ScrollSpec, col, row, text};
 
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
-    cx.reduced_motion(state.reduced_motion || cx.system_reduced_motion());
+    let reduced = state.reduced_motion || cx.system_reduced_motion();
+    cx.reduced_motion(reduced);
     let theme = Theme::new(cx.env().system_dark, state.look);
     cx.foreground(theme.text);
     cx.focus_ring(2.0, 2.0, theme.focus);
@@ -223,7 +224,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             ));
     }
     let downloads = if let Some(snapshot) = &state.snapshot {
-        crate::library_view::downloads(state, snapshot, &theme, busy, narrow)
+        crate::library_view::downloads(state, snapshot, &theme, busy, narrow, reduced, cx)
     } else {
         col().key("downloads").w_full()
     };

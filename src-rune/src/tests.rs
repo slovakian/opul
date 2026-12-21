@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "effects_tests.rs"]
+mod effects_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "organization_tests.rs"]
@@ -35,7 +37,7 @@ impl Harness {
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
         let state = State::new(backend.client.clone(), receiver, Arc::new(Mutex::new(None)));
         let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
-        rt.poll = Some(|s, _, tx| s.poll(tx));
+        rt.poll = Some(|s, clock, tx| s.poll(clock, tx));
         rt.set_tab_visits_controls(true);
         Self {
             rt,
