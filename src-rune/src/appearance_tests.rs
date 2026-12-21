@@ -176,6 +176,15 @@ fn bundled_picker_search_keyboard_and_licenses_stay_offline() {
     app.rt.key(Key::Enter.into());
     app.rt.frame(0.016);
     assert_ne!(app.rt.state.workspace_form.as_ref().unwrap().emoji, first);
+    let after_enter = app.rt.state.workspace_form.as_ref().unwrap().emoji.clone();
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    app.rt.key(Key::Text(" ".into()).into());
+    app.rt.frame(0.016);
+    assert_ne!(
+        app.rt.state.workspace_form.as_ref().unwrap().emoji,
+        after_enter
+    );
     app.click("emoji-category-jump-3");
     app.rt.frame(0.016);
     assert!(
@@ -689,6 +698,20 @@ fn tone_controls_are_local_through_search_custom_and_cancel() {
     click_emoji_label(&mut app, "thumbs up");
     assert!(app.rt.find("skin-tone-default").is_some());
     assert!(app.rt.find("skin-tone-dark").is_some());
+    app.click("skin-tone-default");
+    app.rt.frame(0.016);
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    assert!(focused(&app, "skin-tone-light"));
+    app.rt.key(Key::Text(" ".into()).into());
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👍🏻");
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    assert!(focused(&app, "skin-tone-medium-light"));
+    app.rt.key(Key::Enter.into());
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👍🏼");
     app.click("skin-tone-default");
     app.rt.frame(0.016);
     app.rt.key(Key::Right.into());

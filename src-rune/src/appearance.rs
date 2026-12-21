@@ -32,16 +32,12 @@ pub fn palette() -> &'static [FolderTreatment] {
     &PALETTE
 }
 
-pub fn presentation_key(emoji: &str) -> String {
-    emoji.replace(['\u{fe0e}', '\u{fe0f}'], "")
-}
-
 pub fn is_folder_emoji(emoji: &str) -> bool {
-    presentation_key(emoji) == FOLDER_EMOJI
+    crate::emoji::presentation_key(emoji) == FOLDER_EMOJI
 }
 
 pub fn can_treat_emoji(emoji: &str) -> bool {
-    let key = presentation_key(emoji);
+    let key = crate::emoji::presentation_key(emoji);
     !EXCLUDED.iter().any(|item| *item == key)
 }
 

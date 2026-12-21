@@ -5,8 +5,8 @@ use crate::appearance::{
 };
 use crate::components::{button, field};
 use crate::emoji::{
-    EMOJI_COLUMNS, EmojiPosition, NavKey, RECENT_CATEGORY, category_label, cell_chosen, cell_key,
-    find_sequence, navigate, recent_category, session_rows, skin_tone_choices,
+    EmojiPosition, NavKey, RECENT_CATEGORY, category_label, cell_chosen, cell_key, find_sequence,
+    navigate, recent_category, session_rows, skin_tone_choices,
 };
 use crate::model::State;
 use crate::theme::{BODY, CAPTION, NAME, Theme};
@@ -258,7 +258,7 @@ pub fn picker_overlay(state: &State, theme: &Theme) -> Option<El> {
         (custom_panel(state, &emoji, &appearance, theme), None)
     } else {
         (
-            browse_panel(state, picker, &emoji, &appearance, theme),
+            browse_panel(picker, &emoji, theme),
             can_treat_emoji(&emoji).then(|| color_panel(picker, &emoji, &appearance, theme)),
         )
     };
@@ -333,13 +333,7 @@ pub fn picker_overlay(state: &State, theme: &Theme) -> Option<El> {
     )
 }
 
-fn browse_panel(
-    state: &State,
-    picker: &PickerSession,
-    emoji: &str,
-    appearance: &WorkspaceAppearance,
-    theme: &Theme,
-) -> El {
+fn browse_panel(picker: &PickerSession, emoji: &str, theme: &Theme) -> El {
     let mut panel = col().gap(8.0).w_full().grow(1.0).min_h(0.0);
     panel = panel.child(
         row().w_full().child(
@@ -368,6 +362,7 @@ fn browse_panel(
             let selected = crate::emoji::presentation_key(&choice.emoji)
                 == crate::emoji::presentation_key(emoji);
             let value = choice.emoji.clone();
+            let tone = choice.emoji.clone();
             group = group.child(
                 button(
                     &format!("skin-tone-{}", choice.key),
@@ -380,18 +375,19 @@ fn browse_panel(
                 .w(32.0)
                 .px(0.0)
                 .focus_selected(selected)
-                .on_key(|s: &mut State, key, tx| handle_tone_key(s, key, tx)),
+                .on_key(move |s: &mut State, key, tx| handle_tone_key(s, key, tx, &tone)),
             );
         }
         panel = panel.child(group);
     }
-    let mut categories = row()
+    let categories = picker_categories(picker);
+    let mut category_tabs = row()
         .key("emoji-categories")
         .role("tablist")
         .label("Emoji categories")
         .gap(4.0)
         .w_full();
-    for category in picker_categories(picker) {
+    for category in &categories {
         if !picker
             .rows
             .iter()
@@ -400,7 +396,7 @@ fn browse_panel(
             continue;
         }
         let index = category.index;
-        categories = categories.child(
+        category_tabs = category_tabs.child(
             button(
                 &format!("emoji-category-jump-{}", category.index),
                 &category_label(&category.label),
@@ -421,7 +417,7 @@ fn browse_panel(
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(categories),
+            .child(category_tabs),
     );
     let mut grid = col()
         .key("emoji-grid")
@@ -437,8 +433,8 @@ fn browse_panel(
     for (row_index, emoji_row) in picker.rows.iter().enumerate() {
         if last_category != Some(emoji_row.category) {
             last_category = Some(emoji_row.category);
-            if let Some(category) = picker_categories(picker)
-                .into_iter()
+            if let Some(category) = categories
+                .iter()
                 .find(|category| category.index == emoji_row.category)
             {
                 grid = grid.child(
@@ -477,7 +473,6 @@ fn browse_panel(
                 .on_key(|s: &mut State, key, tx| handle_grid_key(s, key, tx)),
             );
         }
-        let _ = EMOJI_COLUMNS;
         grid = grid.child(line);
     }
     panel = panel.child(
@@ -491,7 +486,6 @@ fn browse_panel(
             })
             .child(grid),
     );
-    let _ = (state, appearance);
     panel
 }
 
@@ -812,7 +806,18 @@ fn picker_categories(picker: &PickerSession) -> Vec<crate::emoji::EmojiCategory>
     categories
 }
 
-fn handle_tone_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
+fn handle_tone_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx, choice: &str) -> bool {
+    let activate = matches!(&key.key, rune::Key::Enter)
+        || matches!(&key.key, rune::Key::Text(text) if text == " ");
+    if activate {
+        if key.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            choose_emoji(state, choice.to_string());
+        }
+        return true;
+    }
     let Some((emoji, _, _)) = current_draft(state) else {
         return false;
     };
@@ -868,8 +873,25 @@ fn handle_search_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bo
     }
 }
 
+fn select_active_emoji(state: &mut State, tx: &Tx) {
+    if tx.key_repeat() {
+        return;
+    }
+    let Some(emoji) = state.picker.as_ref().and_then(|picker| {
+        let active = picker.active?;
+        picker
+            .rows
+            .get(active.row)
+            .and_then(|row| row.emojis.get(active.column))
+            .map(|emoji| emoji.emoji.clone())
+    }) else {
+        return;
+    };
+    choose_emoji(state, emoji);
+}
+
 fn handle_grid_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    let nav = match key.key {
+    let nav = match &key.key {
         rune::Key::Down => NavKey::Down,
         rune::Key::Up => NavKey::Up,
         rune::Key::Right => NavKey::Right,
@@ -879,17 +901,11 @@ fn handle_grid_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bool
         rune::Key::PageDown => NavKey::PageDown,
         rune::Key::PageUp => NavKey::PageUp,
         rune::Key::Enter => {
-            if let Some((position, rows)) = state
-                .picker
-                .as_ref()
-                .map(|picker| (picker.active, picker.rows.clone()))
-                && let Some(position) = position
-                && let Some(item) = rows
-                    .get(position.row)
-                    .and_then(|row| row.emojis.get(position.column))
-            {
-                choose_emoji(state, item.emoji.clone());
-            }
+            select_active_emoji(state, tx);
+            return true;
+        }
+        rune::Key::Text(text) if text == " " => {
+            select_active_emoji(state, tx);
             return true;
         }
         _ => return false,

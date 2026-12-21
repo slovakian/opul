@@ -1,7 +1,7 @@
 //! Offline emoji catalog, category rows, and accent-insensitive search.
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use unicode_normalization::UnicodeNormalization;
 
 pub const EMOJI_COLUMNS: usize = 8;
@@ -169,8 +169,8 @@ pub fn details(sequence: &str) -> Option<&'static EmojiDetails> {
         .map(|offset| &CATALOG.emojis[*offset])
 }
 
-pub fn presentation_key(emoji: &str) -> String {
-    emoji.replace(['\u{fe0e}', '\u{fe0f}'], "")
+pub fn presentation_key(value: &str) -> String {
+    value.replace(['\u{fe0e}', '\u{fe0f}'], "")
 }
 
 pub fn normalize(text: &str) -> String {
@@ -335,6 +335,8 @@ fn native_support() -> NativeSupport {
     *SUPPORT
 }
 
+static FONT_CHARSET_CACHE: OnceLock<Mutex<HashMap<u32, bool>>> = OnceLock::new();
+
 fn font_has_sequence(sequence: &str) -> bool {
     // fontconfig is the Linux coverage probe. Missing tools keep the bundled catalog.
     let Some(codepoint) = sequence.chars().find(|character| {
@@ -345,8 +347,15 @@ fn font_has_sequence(sequence: &str) -> bool {
     }) else {
         return true;
     };
-    let query = format!(":charset={:X}", codepoint as u32);
-    match std::process::Command::new("fc-list")
+    let code = codepoint as u32;
+    let cache = FONT_CHARSET_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(&cached) = guard.get(&code)
+    {
+        return cached;
+    }
+    let query = format!(":charset={code:X}");
+    let present = match std::process::Command::new("fc-list")
         .args([&query, "file"])
         .output()
     {
@@ -354,7 +363,11 @@ fn font_has_sequence(sequence: &str) -> bool {
             .to_ascii_lowercase()
             .contains("emoji"),
         _ => true,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(code, present);
     }
+    present
 }
 
 pub fn session_rows(query: &str, recent: &[String]) -> Vec<EmojiRow> {
