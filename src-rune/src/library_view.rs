@@ -14,6 +14,7 @@ use opul_core::{
     MachineSort,
 };
 use rune::{Cx, El, col, row, text};
+use std::borrow::Cow;
 
 pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
     let display = state.display();
@@ -433,15 +434,15 @@ fn mapped_download(
     download: &MachineDownload,
     phase: CompletionPhase,
     from: Option<MachineDownloadState>,
-) -> MachineDownload {
+) -> Cow<'_, MachineDownload> {
     if phase == CompletionPhase::Filling {
         let mut source = download.clone();
         if let Some(from) = from {
             source.state = from;
         }
-        source
+        Cow::Owned(source)
     } else {
-        download.clone()
+        Cow::Borrowed(download)
     }
 }
 
@@ -458,7 +459,7 @@ fn download_row(
     let looking = state.rows.looking_for_peers(download, state.clock);
     let completion = state.rows.completion(id);
     let mapped = mapped_download(download, completion.phase, completion.from);
-    let view = row_view(&mapped, looking);
+    let view = row_view(mapped.as_ref(), looking);
     let status = description(download, looking);
     let mut details = col()
         .grow(1.0)

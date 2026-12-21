@@ -413,6 +413,7 @@ fn confirm_workspace_menu(state: &State, theme: &Theme) -> El {
                                             .folders
                                             .iter()
                                             .find(|folder| folder.is_default)
+                                            .or_else(|| workspace.folders.first())
                                             .map(|folder| folder.id.clone())
                                     })
                             });

@@ -150,7 +150,11 @@ fn body(
     }
     let mut metadata = col().padding(20.0).gap(10.0);
     metadata = metadata.child(detail_row("Workspace", &workspace.name, theme));
-    metadata = metadata.child(detail_row("Source", source_name(download.source), theme));
+    metadata = metadata.child(detail_row(
+        "Source",
+        crate::library::source_name(download.source),
+        theme,
+    ));
     if let Some(format) = download.format {
         metadata = metadata.child(detail_row("Format", format_name(format), theme));
     }
@@ -203,11 +207,11 @@ fn body(
     }
     content = content.child(metadata);
     let mut actions = col().padding(20.0).gap(8.0);
-    for (allowed, action, label, key) in sheet_actions(download) {
+    for (allowed, key_prefix, label, action) in download_actions(download) {
         if allowed {
             let id = download.id.clone();
             actions = actions.child(button(
-                key,
+                &format!("details-{key_prefix}"),
                 label,
                 !state.busy(),
                 theme,
@@ -263,51 +267,51 @@ fn body(
     content
 }
 
-fn sheet_actions(
+fn download_actions(
     download: &MachineDownload,
-) -> [(bool, DownloadAction, &'static str, &'static str); 7] {
+) -> [(bool, &'static str, &'static str, DownloadAction); 7] {
     [
         (
             download.capabilities.can_pause,
-            DownloadAction::Pause,
+            "pause",
             "Pause",
-            "details-pause",
+            DownloadAction::Pause,
         ),
         (
             download.capabilities.can_resume,
-            DownloadAction::Resume,
+            "resume",
             "Resume",
-            "details-resume",
+            DownloadAction::Resume,
         ),
         (
             download.capabilities.can_cancel,
-            DownloadAction::Cancel,
+            "cancel",
             "Cancel",
-            "details-cancel",
+            DownloadAction::Cancel,
         ),
         (
             download.capabilities.can_retry,
-            DownloadAction::Retry,
+            "retry",
             "Retry",
-            "details-retry",
+            DownloadAction::Retry,
         ),
         (
             download.capabilities.can_stop_seeding,
-            DownloadAction::StopSeeding,
+            "stop-seeding",
             "Stop seeding",
-            "details-stop-seeding",
+            DownloadAction::StopSeeding,
         ),
         (
             download.capabilities.can_start_seeding,
-            DownloadAction::StartSeeding,
+            "start-seeding",
             "Start seeding",
-            "details-start-seeding",
+            DownloadAction::StartSeeding,
         ),
         (
             download.capabilities.can_remove,
-            DownloadAction::Remove,
+            "remove",
             "Remove from list",
-            "details-remove",
+            DownloadAction::Remove,
         ),
     ]
 }
@@ -477,57 +481,20 @@ fn tracker_button(download: &MachineDownload, tracker: &str, index: usize, theme
 
 fn actions_popover(state: &State, download: &MachineDownload, theme: &Theme) -> El {
     let mut items = Vec::new();
-    for (allowed, action, label, key) in [
-        (
-            download.capabilities.can_pause,
-            DownloadAction::Pause,
-            "Pause",
-            "details-menu-pause",
-        ),
-        (
-            download.capabilities.can_resume,
-            DownloadAction::Resume,
-            "Resume",
-            "details-menu-resume",
-        ),
-        (
-            download.capabilities.can_cancel,
-            DownloadAction::Cancel,
-            "Cancel",
-            "details-menu-cancel",
-        ),
-        (
-            download.capabilities.can_retry,
-            DownloadAction::Retry,
-            "Retry",
-            "details-menu-retry",
-        ),
-        (
-            download.capabilities.can_stop_seeding,
-            DownloadAction::StopSeeding,
-            "Stop seeding",
-            "details-menu-stop-seeding",
-        ),
-        (
-            download.capabilities.can_start_seeding,
-            DownloadAction::StartSeeding,
-            "Start seeding",
-            "details-menu-start-seeding",
-        ),
-        (
-            download.capabilities.can_remove,
-            DownloadAction::Remove,
-            "Remove from list",
-            "details-menu-remove",
-        ),
-    ] {
+    for (allowed, key_prefix, label, action) in download_actions(download) {
         if allowed {
             let id = download.id.clone();
             items.push(
-                button(key, label, !state.busy(), theme, move |s: &mut State, _| {
-                    s.details_menu = false;
-                    s.control(id.clone(), action);
-                })
+                button(
+                    &format!("details-menu-{key_prefix}"),
+                    label,
+                    !state.busy(),
+                    theme,
+                    move |s: &mut State, _| {
+                        s.details_menu = false;
+                        s.control(id.clone(), action);
+                    },
+                )
                 .w_full(),
             );
         }
@@ -577,15 +544,6 @@ fn progress_caption(download: &MachineDownload, percent: u32) -> String {
         )
     } else {
         format!("{} of unknown size", bytes(download.bytes_downloaded))
-    }
-}
-
-fn source_name(source: MachineSource) -> &'static str {
-    match source {
-        MachineSource::Direct => "Direct link",
-        MachineSource::Guided => "Guided",
-        MachineSource::Torrent => "Torrent",
-        MachineSource::VideoPage => "Video",
     }
 }
 
