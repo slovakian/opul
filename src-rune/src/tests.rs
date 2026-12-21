@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
 
@@ -19,7 +21,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn open(root: &Path) -> Self {
+    fn boot(root: &Path) -> Self {
         let paths = paths::Paths {
             data: root.join("data"),
             downloads: root.join("Downloads"),
@@ -29,12 +31,17 @@ impl Harness {
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
         let state = State::new(backend.client.clone(), receiver, Arc::new(Mutex::new(None)));
         let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
-        rt.poll = Some(|s, _, _| s.poll());
-        let mut harness = Self {
+        rt.poll = Some(|s, _, tx| s.poll(tx));
+        rt.set_tab_visits_controls(true);
+        Self {
             rt,
             backend,
             events,
-        };
+        }
+    }
+
+    fn open(root: &Path) -> Self {
+        let mut harness = Self::boot(root);
         harness.wait(|s| {
             s.snapshot
                 .as_ref()

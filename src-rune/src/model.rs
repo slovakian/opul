@@ -14,15 +14,29 @@ use uuid::Uuid;
 
 pub type Wake = Arc<Mutex<Option<rune::Waker>>>;
 
+#[derive(Clone, PartialEq, Eq)]
 enum Purpose {
     Submit,
     Folder(String, String),
     Control,
+    Recover,
 }
+
+#[derive(Clone)]
 struct Pending {
     id: String,
     purpose: Purpose,
+    command: Command,
     receipt: Option<MachineCommandReceipt>,
+}
+
+#[derive(Clone)]
+enum FailedAction {
+    Submit,
+    Command {
+        purpose: Purpose,
+        command: Box<Command>,
+    },
 }
 
 pub struct State {
@@ -37,10 +51,14 @@ pub struct State {
     pub navigation_open: bool,
     pub workspace_menu: Option<String>,
     pub error: Option<String>,
+    pub startup_error: Option<String>,
     pub look: Look,
     pub reduced_motion: bool,
     pub quitting: bool,
     pending: Option<Pending>,
+    failed_action: Option<FailedAction>,
+    focus_request: Option<&'static str>,
+    saw_recovery: bool,
 }
 
 impl State {
@@ -57,7 +75,11 @@ impl State {
             navigation_open: false,
             workspace_menu: None,
             error: None,
+            startup_error: None,
             pending: None,
+            failed_action: None,
+            focus_request: None,
+            saw_recovery: false,
             look: Look::default(),
             reduced_motion: false,
             quitting: false,
@@ -169,13 +191,32 @@ impl State {
     pub fn busy(&self) -> bool {
         self.quitting
             || self.pending.is_some()
+            || self.startup_error.is_some()
             || self
                 .snapshot
                 .as_ref()
                 .is_none_or(|s| s.session != MachineSessionState::Running)
     }
 
-    pub fn poll(&mut self) -> bool {
+    pub fn loading(&self) -> bool {
+        self.snapshot.is_none() && self.startup_error.is_none()
+    }
+
+    pub fn pending_idle(&self) -> bool {
+        self.pending.is_none()
+    }
+
+    pub fn library_count(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, |snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.downloads.len())
+                .sum()
+        })
+    }
+
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             changed = true;
@@ -189,8 +230,19 @@ impl State {
                     self.expansion.saved(generation, result)
                 }
                 Event::Snapshot(snapshot) => self.accept_snapshot(snapshot),
+                Event::StartupFailed(error) => {
+                    self.startup_error = Some(error);
+                    self.pending = None;
+                    self.focus_request = Some("retry-startup");
+                }
                 Event::Failed(error) => {
-                    self.error = Some(error);
+                    if self.snapshot.is_none() {
+                        self.startup_error = Some(error);
+                        self.focus_request = Some("retry-startup");
+                    } else {
+                        self.error = Some(error);
+                        self.focus_request = Some("retry-command");
+                    }
                     self.pending = None;
                 }
                 Event::Settled(id, result) => {
@@ -200,14 +252,31 @@ impl State {
                         match result {
                             Ok(receipt) => pending.receipt = Some(receipt),
                             Err(error) => {
+                                let purpose = pending.purpose.clone();
+                                self.failed_action = Some(if purpose == Purpose::Submit {
+                                    FailedAction::Submit
+                                } else {
+                                    FailedAction::Command {
+                                        purpose: purpose.clone(),
+                                        command: Box::new(pending.command.clone()),
+                                    }
+                                });
                                 self.error = Some(error);
                                 self.pending = None;
+                                self.focus_request = Some(match purpose {
+                                    Purpose::Submit => "direct-url",
+                                    Purpose::Recover => "acknowledge-recovery",
+                                    Purpose::Folder(_, _) | Purpose::Control => "retry-command",
+                                });
                             }
                         }
                     }
                 }
             }
             self.settle();
+        }
+        if let Some(key) = self.focus_request.take() {
+            tx.focus_when_shown(key, true);
         }
         changed
     }
@@ -218,8 +287,19 @@ impl State {
         {
             return;
         }
+        let previous = self.snapshot.as_ref().map(|current| current.session);
         self.snapshot = Some(snapshot);
+        self.startup_error = None;
         let snapshot = self.snapshot.as_ref().unwrap();
+        if snapshot.session == MachineSessionState::RecoveryRequired && !self.saw_recovery {
+            self.saw_recovery = true;
+            self.focus_request = Some("acknowledge-recovery");
+        } else if snapshot.session == MachineSessionState::Running
+            && previous != Some(MachineSessionState::Running)
+        {
+            self.saw_recovery = false;
+            self.focus_request = Some("direct-url");
+        }
         self.location.normalize(snapshot);
         if self
             .workspace_menu
@@ -265,24 +345,37 @@ impl State {
                     self.save_expansion();
                 }
             }
-            Purpose::Control => {}
+            Purpose::Control | Purpose::Recover => {}
         }
+        self.failed_action = None;
     }
 
     fn send(&mut self, id: String, purpose: Purpose, command: Command) {
         if self.quitting || self.pending.is_some() {
             return;
         }
-        match self.client.execute(id.clone(), command) {
+        match self.client.execute(id.clone(), command.clone()) {
             Ok(()) => {
                 self.error = None;
                 self.pending = Some(Pending {
                     id,
                     purpose,
+                    command,
                     receipt: None,
                 });
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => {
+                self.failed_action = Some(if purpose == Purpose::Submit {
+                    FailedAction::Submit
+                } else {
+                    FailedAction::Command {
+                        purpose,
+                        command: Box::new(command),
+                    }
+                });
+                self.error = Some(error);
+                self.focus_request = Some("retry-command");
+            }
         }
     }
 
@@ -302,11 +395,15 @@ impl State {
             }
             _ => {
                 self.error = Some("Enter a direct HTTP or HTTPS file link.".into());
+                self.failed_action = Some(FailedAction::Submit);
+                self.focus_request = Some("direct-url");
                 return;
             }
         };
         let Some(workspace) = self.workspace() else {
             self.error = Some("Choose a Workspace or Saved Folder before downloading.".into());
+            self.failed_action = Some(FailedAction::Submit);
+            self.focus_request = Some("direct-url");
             return;
         };
         let Some(folder_id) = &self.selected_folder else {
@@ -428,11 +525,64 @@ impl State {
     }
 
     pub fn recover(&mut self) {
+        if self.quitting
+            || self.pending.is_some()
+            || self
+                .snapshot
+                .as_ref()
+                .is_none_or(|snapshot| snapshot.session != MachineSessionState::RecoveryRequired)
+        {
+            return;
+        }
         self.send(
             Uuid::new_v4().to_string(),
-            Purpose::Control,
+            Purpose::Recover,
             Command::Recover,
         );
+    }
+
+    pub fn retry_startup(&mut self) {
+        if self.quitting || self.startup_error.is_none() {
+            return;
+        }
+        self.startup_error = None;
+        if let Err(error) = self.client.retry_open() {
+            self.startup_error = Some(error);
+            self.focus_request = Some("retry-startup");
+        }
+    }
+
+    pub fn retry_command(&mut self) {
+        let Some(failed) = self.failed_action.clone() else {
+            return;
+        };
+        match failed {
+            FailedAction::Submit => self.submit(),
+            FailedAction::Command {
+                purpose: Purpose::Recover,
+                ..
+            } => self.recover(),
+            FailedAction::Command {
+                purpose,
+                mut command,
+            } => {
+                if self.busy() {
+                    return;
+                }
+                let id = Uuid::new_v4().to_string();
+                match command.as_mut() {
+                    Command::Add(request) => request.request_id = id.clone(),
+                    Command::Folder(request) => request.request_id = id.clone(),
+                    Command::Download(request, _) => request.request_id = id.clone(),
+                    Command::Recover => {}
+                }
+                self.send(id, purpose, *command);
+            }
+        }
+    }
+
+    pub fn can_retry_command(&self) -> bool {
+        self.error.is_some() && self.failed_action.is_some() && !self.quitting
     }
 
     pub fn shutdown(&mut self) {

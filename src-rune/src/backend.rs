@@ -21,6 +21,7 @@ pub enum DownloadAction {
     Remove,
 }
 
+#[derive(Clone)]
 pub enum Command {
     Add(MachineMediaRequest),
     Folder(MachineFolderRequest),
@@ -56,6 +57,7 @@ pub enum Event {
     Snapshot(MachineSnapshot),
     Settled(String, Result<MachineCommandReceipt, String>),
     Failed(String),
+    StartupFailed(String),
     Preferences(Result<Preferences, String>),
     PreferencesSaved(u64, Result<(), String>),
 }
@@ -63,6 +65,7 @@ pub enum Event {
 enum Work {
     Execute(String, Box<Command>),
     Shutdown,
+    RetryOpen,
     ReadPreferences,
     SavePreferences(u64, Preferences),
 }
@@ -93,6 +96,11 @@ impl Client {
     pub fn execute(&self, id: String, command: Command) -> Result<(), String> {
         self.commands
             .send(Work::Execute(id, Box::new(command)))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn retry_open(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::RetryOpen)
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn shutdown(&self) {
@@ -166,13 +174,53 @@ impl Backend {
     }
 }
 
+fn unopened_stopped() -> MachineSnapshot {
+    MachineSnapshot {
+        revision: 0,
+        boot_id: None,
+        sequence: 0,
+        session: MachineSessionState::Stopped,
+        workspaces: Vec::new(),
+        recent_emoji: Vec::new(),
+        recovery_notices: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+fn wait_for_test_open_hold(paths: &Paths) {
+    let hold = paths.data.join(".open-hold");
+    while hold.exists() {
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn run(
     paths: Paths,
     events: &Sender<Event>,
     wake: &Arc<dyn Fn() + Send + Sync>,
     commands: Receiver<Work>,
 ) -> Result<MachineSnapshot, String> {
-    let machine = paths.open()?;
+    let machine = loop {
+        #[cfg(test)]
+        wait_for_test_open_hold(&paths);
+        match paths.open() {
+            Ok(machine) => break machine,
+            Err(error) => {
+                let _ = events.send(Event::StartupFailed(error));
+                wake();
+                loop {
+                    match commands.recv() {
+                        Ok(Work::RetryOpen) => break,
+                        Ok(Work::Shutdown) | Err(_) => return Ok(unopened_stopped()),
+                        Ok(_) => {
+                            let _ = events.send(Event::Failed("The library is not open.".into()));
+                            wake();
+                        }
+                    }
+                }
+            }
+        }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let publisher = {
         let machine = machine.clone();
@@ -213,6 +261,7 @@ fn run(
             Work::SavePreferences(generation, preferences) => {
                 Event::PreferencesSaved(generation, preferences.write(&preferences_path))
             }
+            Work::RetryOpen => continue,
             Work::Shutdown => break,
         };
         let _ = events.send(event);

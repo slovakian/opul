@@ -36,7 +36,9 @@ pub fn button<S: 'static>(
             .hover(theme.text.alpha(0.06))
             .on_press_tx(move |s, tx| action(s, tx))
             .on_key(move |s, key, tx| {
-                if key.key != rune::Key::Enter || key.mods != rune::Mods::default() {
+                let activate = matches!(key.key, rune::Key::Enter)
+                    || matches!(&key.key, rune::Key::Text(text) if text == " ");
+                if !activate || key.mods != rune::Mods::default() {
                     return false;
                 }
                 if !tx.key_repeat() {

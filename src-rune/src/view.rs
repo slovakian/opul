@@ -11,6 +11,10 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     cx.foreground(theme.text);
     cx.focus_ring(2.0, 2.0, theme.focus);
     let busy = state.busy();
+    let draft_enabled = !state.quitting
+        && state.pending_idle()
+        && state.snapshot.is_some()
+        && state.startup_error.is_none();
     let workspace = state.workspace();
     let narrow = cx
         .layout_with("app", |rect| rect[2] < 820.0)
@@ -69,7 +73,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .w_full()
                 .gap(8.0)
                 .center_y()
-                .child(input(&state.url, !busy, &theme))
+                .child(input(&state.url, draft_enabled, &theme))
                 .child(button(
                     "submit-download",
                     "Download",
@@ -90,6 +94,39 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             },
         ));
     }
+    if state.loading() {
+        content = content.child(
+            text("Opening library…")
+                .key("library-loading")
+                .label("Loading downloads")
+                .role("status")
+                .font(BODY)
+                .color(theme.muted),
+        );
+    }
+    if let Some(error) = &state.startup_error {
+        content = content
+            .child(
+                text("Couldn't open your library")
+                    .key("startup-failure")
+                    .role("alert")
+                    .font(BODY)
+                    .color(theme.danger),
+            )
+            .child(
+                text(error)
+                    .key("startup-error")
+                    .font(CAPTION)
+                    .color(theme.danger),
+            )
+            .child(button(
+                "retry-startup",
+                "Try again",
+                !state.quitting,
+                &theme,
+                |s: &mut State, _| s.retry_startup(),
+            ));
+    }
     if let Some(error) = &state.error {
         content = content.child(
             text(error)
@@ -98,6 +135,15 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .font(BODY)
                 .color(theme.danger),
         );
+        if state.can_retry_command() {
+            content = content.child(button(
+                "retry-command",
+                "Retry command",
+                !state.quitting && state.pending_idle(),
+                &theme,
+                |s: &mut State, _| s.retry_command(),
+            ));
+        }
     }
     if let Some(snapshot) = &state.snapshot {
         content = content.child(
@@ -107,7 +153,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 MachineSessionState::Running => "Ready",
                 MachineSessionState::Quiescing => "Stopping downloads…",
                 MachineSessionState::Stopped => "Downloads stopped",
-                MachineSessionState::RecoveryRequired => "Library recovery required",
+                MachineSessionState::RecoveryRequired => "Your library needs attention",
                 MachineSessionState::ReadOnly => "Library is read-only",
             })
             .key("session-status")
@@ -115,14 +161,42 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .font(CAPTION)
             .color(theme.muted),
         );
-        for notice in &snapshot.recovery_notices {
-            content = content.child(text(notice).font(CAPTION).color(theme.muted));
+        if snapshot.session == MachineSessionState::RecoveryRequired
+            || snapshot.session == MachineSessionState::ReadOnly
+        {
+            let notices = if snapshot.recovery_notices.is_empty() {
+                format!("Engine status: {:?}", snapshot.session)
+            } else {
+                snapshot.recovery_notices.join(" ")
+            };
+            content = content.child(
+                col()
+                    .key("recovery-alert")
+                    .gap(8.0)
+                    .child(
+                        text("Your library needs attention")
+                            .key("recovery-title")
+                            .role("alert")
+                            .font(BODY)
+                            .color(theme.danger),
+                    )
+                    .child(
+                        text(notices)
+                            .key("recovery-notice")
+                            .font(CAPTION)
+                            .color(theme.muted),
+                    ),
+            );
+        } else {
+            for notice in &snapshot.recovery_notices {
+                content = content.child(text(notice).font(CAPTION).color(theme.muted));
+            }
         }
         if snapshot.session == MachineSessionState::RecoveryRequired {
             content = content.child(button(
-                "recover",
-                "Recover library",
-                !state.quitting,
+                "acknowledge-recovery",
+                "Acknowledge recovery",
+                !state.quitting && state.pending_idle(),
                 &theme,
                 |s: &mut State, _| s.recover(),
             ));
@@ -138,11 +212,21 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             }
         }
         if state.count(&state.location) == 0 {
+            let empty = state.library_count() == 0;
             downloads = downloads.child(
-                text("No Downloads in this view.")
-                    .key("empty-library")
-                    .font(BODY)
-                    .color(theme.muted),
+                text(if empty {
+                    "No downloads yet"
+                } else {
+                    "No Downloads in this view."
+                })
+                .key("empty-library")
+                .label(if empty {
+                    "No downloads yet"
+                } else {
+                    "No Downloads in this view."
+                })
+                .font(BODY)
+                .color(theme.muted),
             );
         }
     }

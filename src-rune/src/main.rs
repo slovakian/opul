@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         setup: Some(|s: &mut State, wake| {
             *s.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake)
         }),
-        poll: Some(|s, _, _| s.poll()),
+        poll: Some(|s, _, tx| s.poll(tx)),
         ..AppSpec::new(
             "Opul",
             (1180.0, 760.0),
@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
     })
     .init(move || state)
+    .tab_visits_controls(true)
     .standard_menus()
     .on_quit(|s, _| s.shutdown())
     .on_close(|s, _| s.shutdown());
