@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Cache built-in FFmpeg archive
         uses: actions/cache@v4
@@ -73,6 +75,8 @@ jobs:
           key: ffmpeg-arm64-${{ hashFiles('tools/ffmpeg/*.env') }}
       - name: Fetch pinned built-in tools
         run: Scripts/fetch_ffmpeg.sh
+      - name: Install full FFmpeg for media fixtures
+        run: brew install ffmpeg
       - name: Run Rust unit and workspace tests
         run: cargo test --workspace
 
@@ -81,6 +85,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Cache built-in FFmpeg archive
         uses: actions/cache@v4
@@ -89,6 +95,8 @@ jobs:
           key: ffmpeg-arm64-${{ hashFiles('tools/ffmpeg/*.env') }}
       - name: Fetch pinned built-in tools
         run: Scripts/fetch_ffmpeg.sh
+      - name: Install full FFmpeg for media fixtures
+        run: brew install ffmpeg
       - name: Check Rune formatting
         run: cargo fmt --all --check
       - name: Strict Rune Clippy

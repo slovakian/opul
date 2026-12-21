@@ -157,10 +157,17 @@ pub(super) fn isolate_developer_ffmpeg() -> bool {
 pub(super) fn reexec_without_developer_ffmpeg() {
     let thread = std::thread::current();
     let test = thread.name().expect("media journeys run as named tests");
+    // Resolve a full fixture encoder before developer FFmpeg leaves PATH.
+    // The packaged pair has no lavfi or libx264, and GitHub macOS runners do
+    // not ship Homebrew FFmpeg at the paths the child would search later.
+    let ffmpeg = fixture_media_tool("ffmpeg");
+    let ffprobe = fixture_media_tool("ffprobe");
     let status = Command::new(std::env::current_exe().unwrap())
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env("PATH", path_without_developer_ffmpeg())
         .env(PATH_ISOLATED, "1")
+        .env("OPUL_RUNE_TEST_FFMPEG", ffmpeg)
+        .env("OPUL_RUNE_TEST_FFPROBE", ffprobe)
         .status()
         .unwrap();
     assert!(

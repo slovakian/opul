@@ -4,10 +4,7 @@
   "removal_canceled": true,
   "ffmpeg": "9.0.2",
   "output": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-media-jdezh2fw/Downloads/Parity clip (1).mp4",
-  "codecs": [
-    "h264",
-    "aac"
-  ],
+  "codecs": ["h264", "aac"],
   "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-media-jdezh2fw",
   "log_mentions_resources": true
 }

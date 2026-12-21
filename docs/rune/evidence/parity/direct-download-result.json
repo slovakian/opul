@@ -7,8 +7,5 @@
   ],
   "payload_sha256": "e94b77a683d3744798505429b0e845f3a5f085988cf4aaa4e429a501aa6881e9",
   "bytes_per_file": 8224768,
-  "quit_routes": [
-    "Command-Q",
-    "last window close"
-  ]
+  "quit_routes": ["Command-Q", "last window close"]
 }
