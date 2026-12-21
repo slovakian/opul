@@ -7,9 +7,9 @@ use crate::tools::SetupPreference;
 use opul_core::video_tools::{VideoToolsOperation, VideoToolsSnapshot};
 use opul_core::{
     BuiltInToolVersions, MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest,
-    MachineMediaRequest, MachineSessionState, MachineSnapshot, MachineTorrentRequest,
-    MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft, MachineWorkspaceRequest,
-    OpulStateMachine, WorkspaceAppearance,
+    MachineFormat, MachineMediaRequest, MachineSessionState, MachineSnapshot,
+    MachineTorrentRequest, MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft,
+    MachineWorkspaceRequest, OpulStateMachine, WorkspaceAppearance,
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -55,6 +55,11 @@ pub enum Command {
     SetSeedRatio {
         request: MachineDownloadCommand,
         limit: Option<f64>,
+    },
+    SetDefaultFormat {
+        request_id: String,
+        workspace_id: String,
+        format: MachineFormat,
     },
     Recover,
 }
@@ -114,6 +119,11 @@ impl Command {
                 ),
             },
             Self::SetSeedRatio { request, limit } => machine.set_seed_ratio(request, limit),
+            Self::SetDefaultFormat {
+                request_id,
+                workspace_id,
+                format,
+            } => machine.set_default_format(request_id, None, workspace_id, format),
         };
         result.map_err(|e| e.to_string())
     }

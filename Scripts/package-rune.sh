@@ -12,6 +12,19 @@ cargo build --locked -p opul-rune --target-dir "$BUILD_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BUILD_DIR/debug/opul-rune" "$APP_DIR/Contents/MacOS/opul-rune"
 cp src-rune/resources/rune-resources.json src-rune/resources/rune-update.json src-rune/LICENSE-Rune src-rune/NOTICE.md "$APP_DIR/Contents/Resources/"
+# Architecture-matched FFmpeg/ffprobe live in Contents/Resources/media-tools.
+# fetch_ffmpeg.sh accepts only a single macOS architecture and verifies committed hashes.
+case "$(uname -m)" in
+  arm64|aarch64) FFMPEG_ARCH=arm64 ;;
+  x86_64) FFMPEG_ARCH=x64 ;;
+  *) echo "Rune packaging needs a macOS architecture for built-in media tools." >&2; exit 1 ;;
+esac
+"$ROOT_DIR/Scripts/fetch_ffmpeg.sh" "$FFMPEG_ARCH"
+mkdir -p "$APP_DIR/Contents/Resources/media-tools"
+cp src-tauri/resources/media-tools/ffmpeg src-tauri/resources/media-tools/ffprobe \
+  src-tauri/resources/media-tools/FFmpeg-LICENSE.txt src-tauri/resources/media-tools/LAME-LICENSE.txt \
+  src-tauri/resources/media-tools/SOURCE.txt "$APP_DIR/Contents/Resources/media-tools/"
+chmod 755 "$APP_DIR/Contents/Resources/media-tools/ffmpeg" "$APP_DIR/Contents/Resources/media-tools/ffprobe"
 mkdir -p "$APP_DIR/Contents/Resources/emoji"
 cp src-rune/resources/emoji/LICENSE-emojibase src-rune/resources/emoji/LICENSE-frimousse src-rune/resources/emoji/README.md "$APP_DIR/Contents/Resources/emoji/"
 cp assets/AppIcon-macOS.png "$APP_DIR/Contents/Resources/AppIcon.png"

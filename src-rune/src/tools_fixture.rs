@@ -58,9 +58,7 @@ impl Fixture {
         .to_bytes()
         .unwrap();
         let health = "[debug] yt-dlp version stable@2026.10.26 from fixture\n[debug] Python 3.13.18 (CPython)\n[debug] Request Handlers: urllib, curl_cffi\n[debug] JS runtimes: quickjs-2026-06-04";
-        let interpreter = format!(
-            "#!/bin/sh\ncase \"$*\" in\n *--version*|*--list-impersonate-targets*) printf '%s\\n' \"$(cat \"$2\")\"; cat >&2 <<HEALTH\n{health}\nHEALTH\n;;\n *) printf '%s\\n' '{{\"title\":\"Fixture video\",\"webpage_url\":\"https://example.test/video\"}}' ;;\nesac\n"
-        );
+        let interpreter = media_interpreter(health);
         let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
         for (path, bytes) in [
             ("bin/python3", interpreter.as_bytes()),
@@ -197,4 +195,146 @@ impl Drop for Fixture {
             let _ = server.join();
         }
     }
+}
+
+fn media_interpreter(health: &str) -> String {
+    format!(
+        r#"#!/usr/bin/python3
+import json, os, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+HEALTH = {health:?}
+args = sys.argv[1:]
+joined = " ".join(args)
+if "--version" in args or "--list-impersonate-targets" in args:
+    script = next((Path(arg) for arg in args if arg.endswith("yt-dlp") or Path(arg).name == "yt-dlp"), None)
+    version = script.read_text().strip() if script and script.is_file() else "2026.10.26"
+    print(version)
+    print(HEALTH, file=sys.stderr)
+    raise SystemExit(0)
+
+def flag_value(name):
+    if name in args:
+        index = args.index(name)
+        if index + 1 < len(args):
+            return args[index + 1]
+    return None
+
+url = args[-1] if args else ""
+ffmpeg_dir = flag_value("--ffmpeg-location")
+output = flag_value("--output") or flag_value("-o")
+
+def page_kind(value):
+    lowered = value.lower()
+    if "playlist" in lowered:
+        return "playlist"
+    if "merge" in lowered:
+        return "merge"
+    if "audio" in lowered:
+        return "audio"
+    if "slow" in lowered:
+        return "slow"
+    return "video"
+
+if "--dump-single-json" in args:
+    kind = page_kind(url)
+    if kind == "playlist":
+        base = url.rsplit("/", 1)[0]
+        print(json.dumps({{
+            "title": "Fixture playlist",
+            "webpage_url": url,
+            "extractor_key": "Generic",
+            "entries": [
+                {{"title": "First clip", "webpage_url": url, "extractor_key": "HTML5MediaEmbed", "url": base + "/first.mp4", "playlist_index": 1}},
+                {{"title": "Second clip", "webpage_url": url, "extractor_key": "HTML5MediaEmbed", "url": base + "/second.mp4", "playlist_index": 2}},
+            ],
+        }}))
+    else:
+        title = {{
+            "merge": "Merged clip",
+            "audio": "Audio clip",
+            "slow": "Slow clip",
+        }}.get(kind, "Fixture video")
+        print(json.dumps({{
+            "title": title,
+            "webpage_url": url,
+            "extractor_key": "Generic",
+            "duration": 1,
+        }}))
+    raise SystemExit(0)
+
+def ffmpeg_bin(name):
+    if not ffmpeg_dir:
+        raise SystemExit("built-in media tools are unavailable")
+    path = Path(ffmpeg_dir) / name
+    if not path.is_file():
+        raise SystemExit("built-in media tools are unavailable")
+    return str(path)
+
+def fetch(source, dest):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(source, timeout=30) as response, open(dest, "wb") as handle:
+        total = int(response.headers.get("Content-Length") or 0)
+        downloaded = 0
+        while True:
+            chunk = response.read(16 * 1024)
+            if not chunk:
+                break
+            handle.write(chunk)
+            downloaded += len(chunk)
+            print(f"opul-progress\tdownloading\t{{downloaded}}\t{{total or downloaded}}\t1024\t1\t{{dest}}", flush=True)
+            if "slow" in url:
+                time.sleep(0.05)
+    print(f"opul-progress\tfinished\t{{downloaded}}\t{{total or downloaded}}\t0\t0\t{{dest}}", flush=True)
+
+def media_url(kind):
+    if kind == "merge":
+        return url.rsplit("/", 1)[0] + "/video.mp4", url.rsplit("/", 1)[0] + "/audio.m4a"
+    if kind == "audio":
+        return url.rsplit("/", 1)[0] + "/tone.wav", None
+    if url.endswith(".mp4") or url.endswith(".wav") or url.endswith(".m4a"):
+        return url, None
+    return url.rsplit("/", 1)[0] + "/clip.mp4", None
+
+if not (url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
+    raise SystemExit("fixture yt-dlp only downloads local media")
+
+kind = page_kind(url)
+fmt = flag_value("--format") or ""
+extract = "--extract-audio" in args
+audio_format = flag_value("--audio-format") or "mp3"
+merge = kind == "merge"
+workdir = Path(output).parent if output else Path(".")
+workdir.mkdir(parents=True, exist_ok=True)
+stem = "download"
+if output:
+    name = Path(output).name
+    stem = name.split(".%(ext)s")[0].replace("%(title)s", "download").replace("%(title).180B [%(id)s]", "download")
+    if "%(" in stem:
+        stem = "download"
+
+video_src, audio_src = media_url(kind)
+if merge:
+    video_path = workdir / f"{{stem}}.video.mp4"
+    audio_path = workdir / f"{{stem}}.audio.m4a"
+    fetch(video_src, video_path)
+    fetch(audio_src, audio_path)
+    final = workdir / f"{{stem}}.mp4"
+    print(f"opul-postprocess\tstarted\t{{final}}", flush=True)
+    subprocess.check_call([ffmpeg_bin("ffmpeg"), "-y", "-i", str(video_path), "-i", str(audio_path), "-map", "0:v", "-map", "1:a", "-c", "copy", str(final)])
+elif extract:
+    source = workdir / f"{{stem}}.source"
+    fetch(video_src, source)
+    final = workdir / f"{{stem}}.{{audio_format}}"
+    print(f"opul-postprocess\tstarted\t{{final}}", flush=True)
+    codec = "libmp3lame" if audio_format == "mp3" else "aac"
+    subprocess.check_call([ffmpeg_bin("ffmpeg"), "-y", "-i", str(source), "-vn", "-c:a", codec, str(final)])
+else:
+    suffix = ".mp4"
+    final = workdir / f"{{stem}}{{suffix}}"
+    fetch(video_src, final)
+
+print(f"opul-file\t{{final}}", flush=True)
+"#
+    )
 }

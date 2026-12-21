@@ -6,7 +6,7 @@ Direct files and torrents need no video tools. Opening or dismissing Setup never
 
 ## States and entry points
 
-Settings ▸ Tools renders exactly one of **Not set up**, **Turned off**, **Setting up**, **Ready** and **Not working**. Tools controls commit immediately and use **Done**, not the Settings draft. Built-in FFmpeg and ffprobe versions are shown when the core can read them; locating packaged media tools remains [#115](https://github.com/slovakian/opul/issues/115).
+Settings ▸ Tools renders exactly one of **Not set up**, **Turned off**, **Setting up**, **Ready** and **Not working**. Tools controls commit immediately and use **Done**, not the Settings draft. Built-in FFmpeg and ffprobe versions are shown when the core can read them from `Contents/Resources/media-tools`. Locating those packaged tools is recorded in [media](media.md).
 
 The first launch offers Setup unless tools are already Ready or Turned off. **Not now** dismisses the offer. **Don't show this again** turns tools off. **Help ▸ Set Up Video Tools…**, Settings ▸ Tools ▸ **Set Up Video Tools…**, and the sidebar Setting up line reopen the same view without installing. Consent on a Not set up video submission saves the waiting Download, then starts setup. **Not now** drops that pending submission. Turned off disables Video in the type controls with the Settings explanation.
 

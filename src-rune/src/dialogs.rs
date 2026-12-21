@@ -182,8 +182,8 @@ fn workspace_dialog(state: &State, form: &crate::model::WorkspaceForm, theme: &T
             .unwrap_or("");
         body.push(
             text(format!(
-                "Default folder: {default} · Format: {:?}",
-                workspace.default_format
+                "Default folder: {default} · Format: {}",
+                crate::intake::format_name(workspace.default_format)
             ))
             .font(CAPTION)
             .color(theme.muted),
@@ -497,6 +497,52 @@ fn download_options(state: &State, theme: &Theme) -> El {
             .focus_selected(selected),
         );
     }
+    let selected_format = state.selected_format();
+    let workspace_default = state.workspace_default_format();
+    items.push(text("Video format").font(CAPTION).color(theme.muted));
+    items.push(
+        button(
+            "intake-format-default",
+            "Workspace default",
+            !state.busy(),
+            theme,
+            |s: &mut State, _| s.choose_format(None),
+        )
+        .role("menuitem")
+        .w_full()
+        .focus_selected(state.format_override.is_none()),
+    );
+    for (format, label) in crate::intake::FORMAT_CHOICES {
+        let selected = if state.format_override.is_some() {
+            selected_format == format
+        } else {
+            format == workspace_default
+        };
+        items.push(
+            button(
+                crate::intake::format_key(format),
+                label,
+                !state.busy(),
+                theme,
+                move |s: &mut State, _| s.choose_format(Some(format)),
+            )
+            .role("menuitem")
+            .w_full()
+            .focus_selected(selected),
+        );
+    }
+    let can_save_default =
+        state.destination().is_some() && selected_format != workspace_default && !state.busy();
+    items.push(
+        button(
+            "intake-format-save-default",
+            "Set as workspace default",
+            can_save_default,
+            theme,
+            |s: &mut State, _| s.set_workspace_default_format(),
+        )
+        .w_full(),
+    );
     items.push(
         button(
             "open-torrent",
@@ -507,7 +553,7 @@ fn download_options(state: &State, theme: &Theme) -> El {
         )
         .w_full(),
     );
-    popover(
+    crate::components::popover_wide(
         "intake-options-menu",
         "Download options",
         "intake-options",

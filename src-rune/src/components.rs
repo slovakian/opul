@@ -325,6 +325,29 @@ pub fn popover<S: 'static>(
     items: Vec<El>,
     dismiss: impl Fn(&mut S) + 'static,
 ) -> El {
+    popover_sized(key, label, trigger, theme, items, dismiss, 280.0)
+}
+
+pub fn popover_wide<S: 'static>(
+    key: &str,
+    label: &str,
+    trigger: &str,
+    theme: &Theme,
+    items: Vec<El>,
+    dismiss: impl Fn(&mut S) + 'static,
+) -> El {
+    popover_sized(key, label, trigger, theme, items, dismiss, 320.0)
+}
+
+fn popover_sized<S: 'static>(
+    key: &str,
+    label: &str,
+    trigger: &str,
+    theme: &Theme,
+    items: Vec<El>,
+    dismiss: impl Fn(&mut S) + 'static,
+    width: f32,
+) -> El {
     col()
         .key(key)
         .role("dialog")
@@ -333,7 +356,7 @@ pub fn popover<S: 'static>(
         .focus_return(trigger)
         .modal(true, dismiss)
         .anchored_fit(trigger, rune::Side::Bottom, rune::Align::Start, 6.0)
-        .w(280.0)
+        .w(width)
         .padding(8.0)
         .gap(6.0)
         .radius(theme.look.radius())

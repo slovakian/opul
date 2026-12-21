@@ -567,15 +567,7 @@ fn source_name(source: MachineSource) -> &'static str {
 }
 
 fn format_name(format: MachineFormat) -> &'static str {
-    match format {
-        MachineFormat::Best => "Best available",
-        MachineFormat::BestMp4 => "Best MP4",
-        MachineFormat::P1080 => "1080p",
-        MachineFormat::P720 => "720p",
-        MachineFormat::Original => "Original file",
-        MachineFormat::AudioMp3 => "MP3 audio",
-        MachineFormat::AudioM4a => "M4A audio",
-    }
+    crate::intake::format_name(format)
 }
 
 fn bytes(value: u64) -> String {

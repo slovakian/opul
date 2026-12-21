@@ -17,6 +17,8 @@ mod details_tests;
 mod effects_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
+#[path = "media_tests.rs"]
+mod media_tests;
 #[path = "organization_tests.rs"]
 mod organization_tests;
 #[path = "recovery_tests.rs"]
@@ -165,12 +167,20 @@ impl Harness {
     }
 
     fn open_tools(root: &Path, fixture: &tools_fixture::Fixture) -> Self {
+        Self::open_tools_with_resources(root, fixture, None)
+    }
+
+    fn open_tools_with_resources(
+        root: &Path,
+        fixture: &tools_fixture::Fixture,
+        resources: Option<std::path::PathBuf>,
+    ) -> Self {
         let mut harness = Self::boot_with(
             root,
             paths::Paths {
                 data: root.join("data"),
                 downloads: root.join("Downloads"),
-                resources: None,
+                resources,
                 tools_fixture: Some(fixture.sources.clone()),
             },
         );

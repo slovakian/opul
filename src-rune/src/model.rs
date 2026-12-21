@@ -123,6 +123,9 @@ enum Purpose {
         workspace: String,
         folder: String,
     },
+    DefaultFormat {
+        workspace: String,
+    },
     Control,
     Recover,
 }
@@ -211,6 +214,7 @@ pub struct State {
     submitted_url: Option<String>,
     pending_confirm: Option<(String, String)>,
     pub download_type: DownloadType,
+    pub format_override: Option<MachineFormat>,
     pub uncertain: Option<String>,
     pub type_choice: Option<DownloadMode>,
     pending_submit: Option<PendingSubmit>,
@@ -302,6 +306,7 @@ impl State {
             submitted_url: None,
             pending_confirm: None,
             download_type: DownloadType::Automatic,
+            format_override: None,
             uncertain: None,
             type_choice: None,
             pending_submit: None,
@@ -864,12 +869,67 @@ impl State {
             self.location.normalize(snapshot);
         }
         self.temporary = None;
+        self.format_override = None;
         self.sync_destination();
         self.navigation_open = false;
         self.overlay = None;
         self.library_menu = None;
         self.filter = StatusFilter::All;
         self.close_details();
+    }
+
+    pub fn workspace_default_format(&self) -> MachineFormat {
+        self.destination()
+            .map(|(workspace, _)| workspace.default_format)
+            .or_else(|| {
+                self.snapshot.as_ref().and_then(|snapshot| {
+                    destination::recommended_workspace(
+                        snapshot,
+                        &self.destination_preferences.aggregate_destination,
+                        self.last_used.as_deref(),
+                    )
+                    .map(|workspace| workspace.default_format)
+                })
+            })
+            .unwrap_or(MachineFormat::Best)
+    }
+
+    pub fn selected_format(&self) -> MachineFormat {
+        self.format_override
+            .unwrap_or_else(|| self.workspace_default_format())
+    }
+
+    pub fn choose_format(&mut self, format: Option<MachineFormat>) {
+        self.format_override = format.filter(|choice| *choice != self.workspace_default_format());
+        self.overlay = None;
+    }
+
+    pub fn set_workspace_default_format(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some((workspace, _)) = self.destination() else {
+            return;
+        };
+        let format = self.selected_format();
+        if format == workspace.default_format {
+            self.format_override = None;
+            self.overlay = None;
+            return;
+        }
+        let workspace_id = workspace.id.clone();
+        let request_id = Uuid::new_v4().to_string();
+        self.send(
+            request_id.clone(),
+            Purpose::DefaultFormat {
+                workspace: workspace_id.clone(),
+            },
+            Command::SetDefaultFormat {
+                request_id,
+                workspace_id,
+                format,
+            },
+        );
     }
 
     fn sync_destination(&mut self) {
@@ -1203,6 +1263,7 @@ impl State {
                                     Purpose::Folder { .. }
                                     | Purpose::DefaultFolder { .. }
                                     | Purpose::RemoveFolder { .. }
+                                    | Purpose::DefaultFormat { .. }
                                     | Purpose::Control => "retry-command",
                                 });
                             }
@@ -1565,6 +1626,10 @@ impl State {
                     return;
                 }
             }
+            Purpose::DefaultFormat { .. } => {
+                self.format_override = None;
+                self.overlay = None;
+            }
             Purpose::Control | Purpose::Recover => {}
         }
         self.failed_action = None;
@@ -1867,8 +1932,10 @@ impl State {
                                     .iter()
                                     .find(|workspace| workspace.id == workspace_id)
                             })
-                            .map(|workspace| workspace.default_format)
-                            .unwrap_or(MachineFormat::Original);
+                            .map(|workspace| {
+                                self.format_override.unwrap_or(workspace.default_format)
+                            })
+                            .unwrap_or(MachineFormat::Best);
                         let request = MachineMediaRequest {
                             request_id: request_id.clone(),
                             expected_revision: None,
@@ -2849,6 +2916,7 @@ impl State {
                     Command::DeleteWorkspace { request_id, .. } => *request_id = id.clone(),
                     Command::Download(request, _) => request.request_id = id.clone(),
                     Command::SetSeedRatio { request, .. } => request.request_id = id.clone(),
+                    Command::SetDefaultFormat { request_id, .. } => *request_id = id.clone(),
                     Command::Recover => {}
                 }
                 self.send(id, purpose, *command);
