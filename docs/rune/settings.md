@@ -1,6 +1,6 @@
 # Rune Settings, preferences, menus, and shortcuts
 
-Issue [#113](https://github.com/slovakian/opul/issues/113) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), [library composition](library.md), [Workspace destinations](workspaces.md), [Download effects](effects.md), [details sheet](details-sheet.md) and [torrent intake](torrents.md). Soft Edge remains the default look. Quiet Line and Inset Panel stay user-selectable.
+Issue [#113](https://github.com/slovakian/opul/issues/113) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), [library composition](library.md), [Workspace destinations](workspaces.md), [Download effects](effects.md), [details sheet](details-sheet.md) and [torrent intake](torrents.md). Soft Edge remains the default look. Quiet Line and Inset Panel stay user-selectable. Tools now live in [#114](tools.md).
 
 Settings live in `settings.json` inside `OPUL_RUNE_DATA_DIR`. That file is independent of `navigation-preferences.json`, `library-preferences.json` and `destination-preferences.json`. The command worker is the sole disk writer. A missing file uses Soft Edge, system appearance, Cards, Reduce motion off, and the current Tauri download/torrent defaults.
 
@@ -10,7 +10,7 @@ The toolbar look, Cards/Minimal and Reduce motion controls apply immediately and
 
 ## Settings organization
 
-The Settings dialog keeps the current Appearance, Downloads, Torrents, Workspaces, Tools, Updates and About sections. Downloads exposes aggregate destination policy, concurrent media downloads, and bandwidth limits. Those limits apply as soon as they are saved. Torrents exposes DHT, connection limits, and listen-port or random-port behavior; those connection changes take effect on the next launch. Workspaces keeps Remember / Start collapsed for the next launch. Tools stays a placeholder for [#114](https://github.com/slovakian/opul/issues/114). Updates is implemented by [#117](https://github.com/slovakian/opul/issues/117) and documented in [updates](updates.md).
+The Settings dialog keeps the current Appearance, Downloads, Torrents, Workspaces, Tools, Updates and About sections. Downloads exposes aggregate destination policy, concurrent media downloads, and bandwidth limits. Those limits apply as soon as they are saved. Torrents exposes DHT, connection limits, and listen-port or random-port behavior; those connection changes take effect on the next launch. Workspaces keeps Remember / Start collapsed for the next launch. Tools shows the five exclusive video-tools states from [#114](tools.md). Updates is implemented by [#117](https://github.com/slovakian/opul/issues/117) and documented in [updates](updates.md).
 
 Save validates concurrent downloads 1–32, maximum connections 1–10000, and a listen port other than 0 when the port is not randomized. A failed write keeps the draft and offers Retry. A stale Settings draft does not replace a live automatic-Workspace choice, live expansion startup, or per-view display preferences.
 
