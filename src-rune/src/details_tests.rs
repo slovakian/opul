@@ -12,13 +12,6 @@ fn element(app: &Harness, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
-}
-
 fn add_folder(app: &mut Harness, root: &Path) {
     let folder = root.join("Saved");
     std::fs::create_dir_all(&folder).unwrap();

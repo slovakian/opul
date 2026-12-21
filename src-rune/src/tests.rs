@@ -1,6 +1,9 @@
 //! Scripted Rune input, real core, loopback HTTP and filesystem assertions. No engine mocks.
 use super::*;
-use opul_core::{MachineDownloadState, MachineHoldCause, MachineSessionState, MachineSnapshot};
+use opul_core::{
+    MachineDownloadState, MachineHoldCause, MachineSessionState, MachineSnapshot,
+    MachineWorkspaceRequest,
+};
 use rune::{Env, Key, Runtime};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -79,6 +82,66 @@ fn hits_key(rt: &Runtime<State>, key: &str, x: f32, y: f32) -> bool {
     })
 }
 
+fn focused(app: &Harness, key: &str) -> bool {
+    app.rt
+        .elements()
+        .iter()
+        .any(|element| element.key.as_deref() == Some(key) && element.focused)
+}
+
+fn fill(app: &mut Harness, key: &str, value: &str) {
+    app.click(key);
+    app.rt.paste(value);
+    app.rt.frame(0.016);
+}
+
+fn fill_replacing(app: &mut Harness, key: &str, value: &str) {
+    app.click(key);
+    app.command('a');
+    app.rt.paste(value);
+    app.rt.frame(0.016);
+}
+
+fn labeled(app: &Harness, key: &str) -> Option<String> {
+    app.rt.elements().into_iter().find_map(|element| {
+        (element.key.as_deref() == Some(key))
+            .then(|| element.label.or(element.text).unwrap_or_default())
+    })
+}
+
+fn two_workspaces(root: &Path) -> (String, String) {
+    let paths = paths::Paths {
+        data: root.join("data"),
+        downloads: root.join("Downloads"),
+        resources: None,
+        tools_fixture: None,
+        nightly_available: false,
+    };
+    let machine = paths.open().unwrap();
+    let first = machine.snapshot().workspaces[0].clone();
+    let draft = machine.workspace_draft().unwrap();
+    let second = draft.workspace_id.clone();
+    let folder = root.join("Research");
+    std::fs::create_dir(&folder).unwrap();
+    machine
+        .create_workspace(MachineWorkspaceRequest {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            expected_revision: None,
+            workspace_id: second.clone(),
+            name: "Research".into(),
+            icon: first.icon.clone(),
+            appearance: draft.appearance,
+            folder_id: draft.folder_id,
+            folder_name: "Research files".into(),
+            folder_path: folder.to_string_lossy().into(),
+            default_format: first.default_format,
+            file_organization: first.file_organization,
+        })
+        .unwrap();
+    machine.begin_shutdown().unwrap();
+    (first.id, second)
+}
+
 impl Harness {
     fn boot(root: &Path) -> Self {
         Self::boot_with(
@@ -95,8 +158,15 @@ impl Harness {
 
     fn boot_with(root: &Path, paths: paths::Paths) -> Self {
         let _ = root;
-        let (events, receiver) = mpsc::channel();
         let updates = idle_updates(&paths);
+        Self::boot_with_updates(paths, updates)
+    }
+
+    fn boot_with_updates(
+        paths: paths::Paths,
+        updates: Arc<crate::app_updates::AppUpdates>,
+    ) -> Self {
+        let (events, receiver) = mpsc::channel();
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
         let state = State::new(
             backend.client.clone(),
@@ -116,6 +186,18 @@ impl Harness {
         }
     }
 
+    fn wait_ready(&mut self) {
+        self.wait(|s| {
+            s.snapshot
+                .as_ref()
+                .is_some_and(|s| s.session == MachineSessionState::Running)
+                && s.destination_loaded
+                && s.settings.loaded
+                && s.setup_loaded
+                && s.video_tools.is_some()
+        });
+    }
+
     fn open_with_updates(root: &Path, updates: Arc<crate::app_updates::AppUpdates>) -> Self {
         let paths = paths::Paths {
             data: root.join("data"),
@@ -124,48 +206,15 @@ impl Harness {
             tools_fixture: Some(default_tools_fixture().sources.clone()),
             nightly_available: false,
         };
-        let (events, receiver) = mpsc::channel();
-        let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
-        let state = State::new(
-            backend.client.clone(),
-            receiver,
-            Arc::new(Mutex::new(None)),
-            updates.clone(),
-        );
-        let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
-        rt.poll = Some(|s, clock, tx| s.poll(clock, tx));
-        rt.on_key = Some(|s, event, tx| s.handle_shortcut(event, tx));
-        rt.set_tab_visits_controls(true);
-        let mut harness = Self {
-            rt,
-            backend,
-            events,
-            updates,
-        };
-        harness.wait(|s| {
-            s.snapshot
-                .as_ref()
-                .is_some_and(|s| s.session == MachineSessionState::Running)
-                && s.destination_loaded
-                && s.settings.loaded
-                && s.setup_loaded
-                && s.video_tools.is_some()
-        });
+        let mut harness = Self::boot_with_updates(paths, updates);
+        harness.wait_ready();
         harness.dismiss_setup();
         harness
     }
 
     fn open(root: &Path) -> Self {
         let mut harness = Self::boot(root);
-        harness.wait(|s| {
-            s.snapshot
-                .as_ref()
-                .is_some_and(|s| s.session == MachineSessionState::Running)
-                && s.destination_loaded
-                && s.settings.loaded
-                && s.setup_loaded
-                && s.video_tools.is_some()
-        });
+        harness.wait_ready();
         harness.dismiss_setup();
         harness
     }
@@ -189,15 +238,7 @@ impl Harness {
                 nightly_available: fixture.nightly_available,
             },
         );
-        harness.wait(|s| {
-            s.snapshot
-                .as_ref()
-                .is_some_and(|s| s.session == MachineSessionState::Running)
-                && s.destination_loaded
-                && s.settings.loaded
-                && s.setup_loaded
-                && s.video_tools.is_some()
-        });
+        harness.wait_ready();
         harness
     }
 

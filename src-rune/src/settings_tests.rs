@@ -5,24 +5,10 @@ use crate::preferences::{AggregateDestination, DestinationPreferences, Preferenc
 use crate::settings::{AppSettings, Appearance};
 use crate::theme::Look;
 
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
-}
-
 fn wait_settings(app: &mut Harness) {
     app.wait(|state| {
         state.settings.loaded && !state.settings.saving && state.settings.error.is_none()
     });
-}
-
-fn fill(app: &mut Harness, key: &str, value: &str) {
-    app.click(key);
-    app.command('a');
-    app.rt.paste(value);
-    app.rt.frame(0.016);
 }
 
 fn settings_path(root: &Path) -> std::path::PathBuf {
@@ -97,14 +83,14 @@ fn settings_save_theme_destination_limits_and_restore_in_a_fresh_process() {
     app.click("settings-reduce-motion");
     app.click("settings-downloads");
     app.click("settings-concurrent-5");
-    fill(&mut app, "setting-max-download", "2048");
-    fill(&mut app, "setting-max-upload", "512");
+    fill_replacing(&mut app, "setting-max-download", "2048");
+    fill_replacing(&mut app, "setting-max-upload", "512");
     app.click("settings-torrents");
     app.click("settings-dht");
     app.click("settings-random-port");
     app.rt.frame(1.0 / 60.0);
-    fill(&mut app, "setting-listen-port", "7001");
-    fill(&mut app, "setting-max-connections", "80");
+    fill_replacing(&mut app, "setting-listen-port", "7001");
+    fill_replacing(&mut app, "setting-max-connections", "80");
     app.click("settings-workspaces");
     app.click("settings-startup-collapsed");
     app.click("settings-save");
@@ -151,7 +137,7 @@ fn invalid_limits_failed_writes_and_stale_drafts_keep_live_choices() {
     app.click("settings-torrents");
     app.click("settings-random-port");
     app.rt.frame(1.0 / 60.0);
-    fill(&mut app, "setting-listen-port", "0");
+    fill_replacing(&mut app, "setting-listen-port", "0");
     app.click("settings-save");
     assert!(app.rt.state.settings_open);
     assert!(

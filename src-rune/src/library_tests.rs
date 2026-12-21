@@ -4,13 +4,6 @@ use crate::navigation::Location;
 use crate::theme::Look;
 use opul_core::{MachineDownloadState, MachineGrouping, MachineLayout, MachineSort};
 
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|e| e.key.as_deref() == Some(key) && e.focused)
-}
-
 fn visible_ids(app: &Harness) -> Vec<String> {
     app.rt
         .elements()

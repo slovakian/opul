@@ -6,13 +6,6 @@ use crate::tools::SetupPreference;
 use opul_core::video_tools::VideoToolsState;
 use opul_core::{MachineDownloadState, MachineSessionState, MachineSource};
 
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
-}
-
 fn tools_state(app: &Harness) -> VideoToolsState {
     app.rt
         .state

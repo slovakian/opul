@@ -270,21 +270,9 @@ fn signed_isolated_feed_installs_into_a_throwaway_bundle_and_rejects_a_bad_signa
     assert_eq!(identity.install_blocker, None);
     let updates = open_updates(&root.path().join("data"), identity, None);
     updates.check(Origin::Manual);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(updates.snapshot().phase, Phase::Available { .. }) {
-        assert!(Instant::now() < deadline, "check timed out");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_updates_phase(&updates, |phase| matches!(phase, Phase::Available { .. }));
     updates.download(false).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(updates.snapshot().phase, Phase::Ready { .. }) {
-        assert!(
-            Instant::now() < deadline,
-            "install timed out: {:?}",
-            updates.snapshot().phase
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_updates_phase(&updates, |phase| matches!(phase, Phase::Ready { .. }));
     assert_eq!(
         std::fs::read_to_string(bundle.join("Contents/Resources/version.txt")).unwrap(),
         "0.2.0"
@@ -302,21 +290,11 @@ fn signed_isolated_feed_installs_into_a_throwaway_bundle_and_rejects_a_bad_signa
     );
     let updates = open_updates(&bad_root.path().join("data"), identity, None);
     updates.check(Origin::Manual);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(updates.snapshot().phase, Phase::Available { .. }) {
-        assert!(Instant::now() < deadline, "check timed out");
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_updates_phase(&updates, |phase| matches!(phase, Phase::Available { .. }));
     updates.download(false).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !matches!(updates.snapshot().phase, Phase::DownloadFailed { .. }) {
-        assert!(
-            Instant::now() < deadline,
-            "failure timed out: {:?}",
-            updates.snapshot().phase
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait_updates_phase(&updates, |phase| {
+        matches!(phase, Phase::DownloadFailed { .. })
+    });
     assert_eq!(
         std::fs::read_to_string(bad_bundle.join("Contents/Resources/version.txt")).unwrap(),
         "keep-me"
@@ -373,17 +351,78 @@ fn restart_confirms_active_transfers_and_waits_for_core_shutdown() {
     assert_eq!(stopped.session, MachineSessionState::Stopped);
 }
 
+fn wait_updates_phase(updates: &AppUpdates, ready: impl Fn(&Phase) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let phase = updates.snapshot().phase;
+        if ready(&phase) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "update phase timed out: {phase:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn write_packaged_identity(
+    resources: &Path,
+    application: &str,
+    identifier: &str,
+    feed: &str,
+    nightly_feed: &str,
+) {
+    std::fs::create_dir_all(resources).unwrap();
+    std::fs::write(
+        resources.join("rune-update.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "application": application,
+            "identifier": identifier,
+            "version": "1.2.3",
+            "feed": feed,
+            "nightly_feed": nightly_feed,
+            "pubkey": "packaged-test-key",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn nightly_identity_selects_the_nightly_feed() {
-    let identity = Identity {
-        version: "0.1.0".into(),
-        channel: ReleaseChannel::detect("com.opul.rune.nightly", "Opul Rune Nightly", None),
-        feed: "https://github.com/slovakian/opul/releases/download/nightly/rune-nightly.json"
-            .into(),
-        pubkey: String::new(),
-        bundle: None,
-        install_blocker: Some(InstallBlocker::Development),
-    };
-    assert_eq!(identity.channel, ReleaseChannel::Nightly);
-    assert!(identity.feed.contains("nightly"));
+    assert!(
+        std::env::var_os("OPUL_RUNE_CHANNEL").is_none(),
+        "OPUL_RUNE_CHANNEL would override packaged channel detection"
+    );
+    assert!(
+        std::env::var_os("OPUL_RUNE_UPDATE_FEED").is_none(),
+        "OPUL_RUNE_UPDATE_FEED would override packaged feed selection"
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let stable_resources = root.path().join("stable");
+    write_packaged_identity(
+        &stable_resources,
+        "Opul Rune",
+        "com.opul.rune",
+        "https://example.test/stable.json",
+        "https://example.test/nightly.json",
+    );
+    let stable = Identity::discover(Some(&stable_resources));
+    assert_eq!(stable.channel, ReleaseChannel::Stable);
+    assert_eq!(stable.feed, "https://example.test/stable.json");
+
+    let nightly_resources = root.path().join("nightly");
+    write_packaged_identity(
+        &nightly_resources,
+        "Opul Rune Nightly",
+        "com.opul.rune.nightly",
+        "https://example.test/stable.json",
+        "https://example.test/nightly.json",
+    );
+    let nightly = Identity::discover(Some(&nightly_resources));
+    assert_eq!(nightly.channel, ReleaseChannel::Nightly);
+    assert_eq!(nightly.feed, "https://example.test/nightly.json");
+    assert!(nightly.feed.contains("nightly"));
 }

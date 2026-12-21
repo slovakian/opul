@@ -3,26 +3,12 @@ use super::*;
 use crate::backend::{self, Command, DownloadAction};
 use opul_core::{MachineDownloadCommand, MachineDownloadState, MachineSessionState};
 
-fn labeled(app: &Harness, key: &str) -> Option<String> {
-    app.rt.elements().into_iter().find_map(|element| {
-        (element.key.as_deref() == Some(key))
-            .then(|| element.label.or(element.text).unwrap_or_default())
-    })
-}
-
 fn role<'a>(app: &'a Harness, key: &str) -> Option<&'a str> {
     app.rt
         .elements()
         .into_iter()
         .find(|element| element.key.as_deref() == Some(key))
         .map(|element| element.role)
-}
-
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
 }
 
 fn checkpoint(root: &Path) -> std::path::PathBuf {
@@ -227,7 +213,42 @@ fn unacknowledged_recovery_fences_transfers_until_the_core_allows_them() {
             ),
         )
         .unwrap();
-    thread::sleep(Duration::from_millis(200));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut held = Vec::new();
+    let settled = loop {
+        match app.rt.state.events.try_recv() {
+            Ok(event) => {
+                if let backend::Event::Settled(id, result) = event {
+                    if id == "stale-resume" {
+                        break result;
+                    }
+                    held.push(backend::Event::Settled(id, result));
+                } else {
+                    held.push(event);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "stale-resume never settled while RecoveryRequired"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                panic!("backend event channel closed before stale-resume settled");
+            }
+        }
+    };
+    assert!(
+        settled.is_err(),
+        "resume during RecoveryRequired must be rejected: {settled:?}"
+    );
+    for event in held {
+        app.events.send(event).unwrap();
+    }
+    app.events
+        .send(backend::Event::Settled("stale-resume".into(), settled))
+        .unwrap();
     app.rt.frame(0.016);
     let still = app
         .rt

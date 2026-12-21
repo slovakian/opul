@@ -2,26 +2,6 @@
 use super::*;
 use opul_core::{AppearancePreference, MachineWorkspaceIconKind};
 
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
-}
-
-fn fill(app: &mut Harness, key: &str, value: &str) {
-    app.click(key);
-    app.rt.paste(value);
-    app.rt.frame(0.016);
-}
-
-fn labeled(app: &Harness, key: &str) -> Option<String> {
-    app.rt.elements().into_iter().find_map(|element| {
-        (element.key.as_deref() == Some(key))
-            .then(|| element.label.or(element.text).unwrap_or_default())
-    })
-}
-
 fn description(app: &Harness, key: &str) -> Option<String> {
     labeled(app, key)
 }

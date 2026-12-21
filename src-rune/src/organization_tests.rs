@@ -2,53 +2,7 @@
 use super::*;
 use crate::navigation::Location;
 use crate::preferences::{AggregateDestination, DestinationPreferences};
-use opul_core::{MachineFormat, MachineWorkspaceRequest};
-
-fn two_workspaces(root: &Path) -> (String, String) {
-    let paths = paths::Paths {
-        data: root.join("data"),
-        downloads: root.join("Downloads"),
-        resources: None,
-        tools_fixture: None,
-        nightly_available: false,
-    };
-    let machine = paths.open().unwrap();
-    let first = machine.snapshot().workspaces[0].clone();
-    let draft = machine.workspace_draft().unwrap();
-    let second = draft.workspace_id.clone();
-    let folder = root.join("Research");
-    std::fs::create_dir(&folder).unwrap();
-    machine
-        .create_workspace(MachineWorkspaceRequest {
-            request_id: uuid::Uuid::new_v4().to_string(),
-            expected_revision: None,
-            workspace_id: second.clone(),
-            name: "Research".into(),
-            icon: first.icon.clone(),
-            appearance: draft.appearance,
-            folder_id: draft.folder_id,
-            folder_name: "Research files".into(),
-            folder_path: folder.to_string_lossy().into(),
-            default_format: first.default_format,
-            file_organization: first.file_organization,
-        })
-        .unwrap();
-    machine.begin_shutdown().unwrap();
-    (first.id, second)
-}
-
-fn focused(app: &Harness, key: &str) -> bool {
-    app.rt
-        .elements()
-        .iter()
-        .any(|element| element.key.as_deref() == Some(key) && element.focused)
-}
-
-fn fill(app: &mut Harness, key: &str, value: &str) {
-    app.click(key);
-    app.rt.paste(value);
-    app.rt.frame(0.016);
-}
+use opul_core::MachineFormat;
 
 fn create_workspace(app: &mut Harness, name: &str, folder: &Path) {
     app.click("new-workspace");
