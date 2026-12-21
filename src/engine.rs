@@ -96,7 +96,48 @@ pub struct TorrentEngine {
     extras_path: PathBuf,
     extras: Arc<Mutex<HashMap<String, StoredTorrent>>>,
     ignored: Arc<Mutex<HashSet<String>>>,
+    adding: Arc<Mutex<HashSet<String>>>,
     recovery_notice: Option<String>,
+}
+
+/// Tracks an in-flight `session.add_torrent` so pause/resume cannot race
+/// librqbit's `p.store(...).await` -> `managed_torrent.start(...)` gap.
+struct AddingGuard {
+    adding: Arc<Mutex<HashSet<String>>>,
+    hash: String,
+    active: bool,
+}
+
+impl AddingGuard {
+    fn new(adding: Arc<Mutex<HashSet<String>>>, hash: &str) -> Self {
+        let hash = hash.to_ascii_lowercase();
+        adding
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(hash.clone());
+        Self {
+            adding,
+            hash,
+            active: true,
+        }
+    }
+
+    fn release(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.adding
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.hash);
+        self.active = false;
+    }
+}
+
+impl Drop for AddingGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl TorrentEngine {
@@ -134,6 +175,7 @@ impl TorrentEngine {
             extras_path,
             extras: Arc::new(Mutex::new(loaded.items)),
             ignored: Arc::new(Mutex::new(HashSet::new())),
+            adding: Arc::new(Mutex::new(HashSet::new())),
             recovery_notice: (!recovery_notices.is_empty()).then(|| recovery_notices.join(" ")),
         }))
     }
@@ -169,20 +211,28 @@ impl TorrentEngine {
         let extras_path = self.extras_path.clone();
         let ignored = Arc::clone(&self.ignored);
         let source = uri.clone();
+        let mut guard = AddingGuard::new(Arc::clone(&self.adding), &meta.info_hash);
         self.runtime.spawn(async move {
-            match add_url_torrent(&session, uri, &save_folder, content_layout, trackers).await {
-                Ok(prepared) => {
-                    update_prepared_stored(&extras, &extras_path, &hash, &hash, &prepared);
-                    let was_removed = ignored
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .iter()
-                        .any(|value| value == &source || value == &hash);
-                    if was_removed && let Ok(id) = TorrentIdOrHash::parse(&hash) {
-                        let _ = session.delete(id, false).await;
-                    }
+            match add_url_torrent(&session, uri, &save_folder, content_layout, trackers, None).await
+            {
+                Ok((prepared, _)) => {
+                    finish_added_torrent(
+                        AddFinish {
+                            session: &session,
+                            extras: &extras,
+                            extras_path: &extras_path,
+                            ignored: &ignored,
+                        },
+                        &hash,
+                        Some((&hash, &prepared)),
+                        &[&source, &hash],
+                        Some(&mut guard),
+                    )
+                    .await;
                 }
-                Err(err) => fail_stored(&extras, &extras_path, &hash, err.to_string()),
+                Err((err, _)) => {
+                    fail_stored_and_release(&extras, &extras_path, &hash, err, &mut guard)
+                }
             }
         });
         Ok(meta.info_hash)
@@ -229,6 +279,7 @@ impl TorrentEngine {
         let extras = Arc::clone(&self.extras);
         let extras_path = self.extras_path.clone();
         let ignored = Arc::clone(&self.ignored);
+        let mut guard = AddingGuard::new(Arc::clone(&self.adding), &meta.info_hash);
         self.runtime.spawn(async move {
             let opts = add_options(output_folder, Vec::new());
             match session
@@ -236,16 +287,27 @@ impl TorrentEngine {
                 .await
             {
                 Ok(_) => {
-                    let was_removed = ignored
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .iter()
-                        .any(|value| value == &source_for_removal || value == &hash);
-                    if was_removed && let Ok(id) = TorrentIdOrHash::parse(&hash) {
-                        let _ = session.delete(id, false).await;
-                    }
+                    finish_added_torrent(
+                        AddFinish {
+                            session: &session,
+                            extras: &extras,
+                            extras_path: &extras_path,
+                            ignored: &ignored,
+                        },
+                        &hash,
+                        None,
+                        &[&source_for_removal, &hash],
+                        Some(&mut guard),
+                    )
+                    .await;
                 }
-                Err(err) => fail_stored(&extras, &extras_path, &hash, err.to_string()),
+                Err(err) => fail_stored_and_release(
+                    &extras,
+                    &extras_path,
+                    &hash,
+                    err.to_string(),
+                    &mut guard,
+                ),
             }
         });
         Ok(meta)
@@ -276,54 +338,81 @@ impl TorrentEngine {
         let extras_path = self.extras_path.clone();
         let ignored = Arc::clone(&self.ignored);
         let source = url.clone();
+        let adding = Arc::clone(&self.adding);
         self.runtime.spawn(async move {
-            match add_url_torrent(&session, url, &save_folder, content_layout, Vec::new()).await {
-                Ok(prepared) => {
+            match add_url_torrent(
+                &session,
+                url,
+                &save_folder,
+                content_layout,
+                Vec::new(),
+                Some(&adding),
+            )
+            .await
+            {
+                Ok((prepared, mut guard)) => {
                     let hash = prepared.info_hash.clone();
-                    update_prepared_stored(&extras, &extras_path, &key, &hash, &prepared);
-                    let was_removed = ignored
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .contains(&source);
-                    if was_removed && let Ok(id) = TorrentIdOrHash::parse(&hash) {
-                        let _ = session.delete(id, false).await;
+                    finish_added_torrent(
+                        AddFinish {
+                            session: &session,
+                            extras: &extras,
+                            extras_path: &extras_path,
+                            ignored: &ignored,
+                        },
+                        &hash,
+                        Some((&key, &prepared)),
+                        &[&source],
+                        guard.as_mut(),
+                    )
+                    .await;
+                }
+                Err((err, mut guard)) => {
+                    if let Some(guard) = guard.as_mut() {
+                        fail_stored_and_release(&extras, &extras_path, &key, err, guard);
+                    } else {
+                        fail_stored(&extras, &extras_path, &key, err);
                     }
                 }
-                Err(err) => fail_stored(&extras, &extras_path, &key, err.to_string()),
             }
         });
         Ok(())
     }
 
     pub fn pause(&self, info_hash: String) {
-        self.update_stored(&info_hash, |stored| {
+        let is_adding = self.update_stored_if_ready(&info_hash, |stored| {
             stored.user_paused = true;
             stored.stopped_seeding = false;
         });
-        self.spawn_with_handle(info_hash, |session, handle| async move {
-            let _ = session.pause(&handle).await;
-        });
+        if !is_adding {
+            self.spawn_with_handle(info_hash, |session, handle| async move {
+                let _ = session.pause(&handle).await;
+            });
+        }
     }
 
     pub fn resume(&self, info_hash: String) {
-        self.update_stored(&info_hash, |stored| {
+        let is_adding = self.update_stored_if_ready(&info_hash, |stored| {
             stored.user_paused = false;
             stored.stopped_seeding = false;
             stored.error = None;
         });
-        self.spawn_with_handle(info_hash, |session, handle| async move {
-            let _ = session.unpause(&handle).await;
-        });
+        if !is_adding {
+            self.spawn_with_handle(info_hash, |session, handle| async move {
+                let _ = session.unpause(&handle).await;
+            });
+        }
     }
 
     pub fn stop_seeding(&self, info_hash: String) {
-        self.update_stored(&info_hash, |stored| {
+        let is_adding = self.update_stored_if_ready(&info_hash, |stored| {
             stored.stopped_seeding = true;
             stored.user_paused = false;
         });
-        self.spawn_with_handle(info_hash, |session, handle| async move {
-            let _ = session.pause(&handle).await;
-        });
+        if !is_adding {
+            self.spawn_with_handle(info_hash, |session, handle| async move {
+                let _ = session.pause(&handle).await;
+            });
+        }
     }
 
     pub fn remove(&self, info_hash: String) {
@@ -392,16 +481,18 @@ impl TorrentEngine {
             .filter(|(_, priority)| priority.included())
             .map(|(index, _)| index)
             .collect();
-        self.update_stored(&info_hash, |stored| {
+        let is_adding = self.update_stored_if_ready(&info_hash, |stored| {
             stored.priorities = priorities
                 .iter()
                 .enumerate()
                 .map(|(index, priority)| (index as u32, priority.as_label().to_string()))
                 .collect();
         });
-        self.spawn_with_handle(info_hash, |session, handle| async move {
-            let _ = session.update_only_files(&handle, &included).await;
-        });
+        if !is_adding {
+            self.spawn_with_handle(info_hash, |session, handle| async move {
+                let _ = session.update_only_files(&handle, &included).await;
+            });
+        }
     }
 
     pub fn set_speed_limits(&self, download_bps: u64, upload_bps: u64) {
@@ -643,6 +734,25 @@ impl TorrentEngine {
         self.save_extras(&extras);
     }
 
+    /// Update extras and report whether `session.add_torrent` is still in flight.
+    /// Holds `extras` first, then `adding`, and never across `.await`.
+    fn update_stored_if_ready(
+        &self,
+        info_hash: &str,
+        body: impl FnOnce(&mut StoredTorrent),
+    ) -> bool {
+        let key = info_hash.to_ascii_lowercase();
+        let mut extras = self.extras.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(stored) = extras.get_mut(&key) {
+            body(stored);
+            self.save_extras(&extras);
+        }
+        self.adding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&key)
+    }
+
     fn save_extras(&self, extras: &HashMap<String, StoredTorrent>) {
         write_extras(&self.extras_path, extras);
     }
@@ -762,6 +872,14 @@ impl TorrentEngine {
         let Ok(id) = TorrentIdOrHash::parse(&info_hash) else {
             return;
         };
+        if self
+            .adding
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&info_hash.to_ascii_lowercase())
+        {
+            return;
+        }
         let Some(handle) = self.session.get(id) else {
             return;
         };
@@ -787,6 +905,171 @@ fn fail_stored(
     write_extras(path, &map);
 }
 
+fn fail_stored_and_release(
+    extras: &Mutex<HashMap<String, StoredTorrent>>,
+    path: &Path,
+    key: &str,
+    err: String,
+    guard: &mut AddingGuard,
+) {
+    let mut map = extras
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(stored) = map.get_mut(key) {
+        stored.error = Some(err);
+    }
+    write_extras(path, &map);
+    guard.release();
+}
+
+fn desired_control_state(stored: Option<&StoredTorrent>) -> (bool, Option<HashSet<usize>>) {
+    let Some(stored) = stored else {
+        return (false, None);
+    };
+    let should_pause = stored.user_paused || stored.stopped_seeding;
+    let skip_label = FilePriority::Skip.as_label();
+    let only_files = if !stored.priorities.is_empty()
+        && stored.priorities.values().any(|label| label == skip_label)
+    {
+        Some(
+            stored
+                .priorities
+                .iter()
+                .filter(|(_, label)| label.as_str() != skip_label)
+                .map(|(index, _)| *index as usize)
+                .collect(),
+        )
+    } else {
+        None
+    };
+    (should_pause, only_files)
+}
+
+fn torrent_was_removed(ignored: &Mutex<HashSet<String>>, keys: &[&str]) -> bool {
+    let ignored = ignored
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    keys.iter().any(|key| ignored.contains(*key))
+}
+
+fn release_adding_guard(
+    extras: &Mutex<HashMap<String, StoredTorrent>>,
+    guard: Option<&mut AddingGuard>,
+) {
+    let _extras = extras
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(guard) = guard {
+        guard.release();
+    }
+}
+
+async fn apply_added_control(
+    session: &Arc<Session>,
+    hash: &str,
+    should_pause: bool,
+    only_files: &Option<HashSet<usize>>,
+    previously_paused: bool,
+    previously_restricted: bool,
+) {
+    let Ok(id) = TorrentIdOrHash::parse(hash) else {
+        return;
+    };
+    let Some(handle) = session.get(id) else {
+        return;
+    };
+    match only_files {
+        Some(included) => {
+            let _ = session.update_only_files(&handle, included).await;
+        }
+        None if previously_restricted => {
+            if let Ok(all) = handle.with_metadata(|metadata| {
+                (0..metadata.info.iter_file_details().count()).collect::<HashSet<_>>()
+            }) {
+                let _ = session.update_only_files(&handle, &all).await;
+            }
+        }
+        None => {}
+    }
+    if should_pause {
+        let _ = session.pause(&handle).await;
+    } else if previously_paused {
+        let _ = session.unpause(&handle).await;
+    }
+}
+
+struct AddFinish<'a> {
+    session: &'a Arc<Session>,
+    extras: &'a Mutex<HashMap<String, StoredTorrent>>,
+    extras_path: &'a Path,
+    ignored: &'a Mutex<HashSet<String>>,
+}
+
+/// Reconcile extras with the live torrent after `session.add_torrent` returns.
+/// The adding guard stays active until desired pause/priority state converges,
+/// so pause/resume cannot race a stale `session.pause` after release.
+async fn finish_added_torrent(
+    ctx: AddFinish<'_>,
+    hash: &str,
+    prepared: Option<(&str, &PreparedTorrent)>,
+    removal_keys: &[&str],
+    mut guard: Option<&mut AddingGuard>,
+) {
+    if let Some((from, prepared)) = prepared {
+        let mut extras_map = ctx
+            .extras
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        apply_prepared_stored(&mut extras_map, from, hash, prepared);
+        write_extras(ctx.extras_path, &extras_map);
+    }
+
+    let key = hash.to_ascii_lowercase();
+    let mut applied_pause = false;
+    let mut applied_files: Option<HashSet<usize>> = None;
+    loop {
+        if torrent_was_removed(ctx.ignored, removal_keys) {
+            release_adding_guard(ctx.extras, guard.as_deref_mut());
+            if let Ok(id) = TorrentIdOrHash::parse(hash) {
+                let _ = ctx.session.delete(id, false).await;
+            }
+            return;
+        }
+
+        let (should_pause, only_files) = {
+            let extras_map = ctx
+                .extras
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            desired_control_state(extras_map.get(&key))
+        };
+
+        apply_added_control(
+            ctx.session,
+            hash,
+            should_pause,
+            &only_files,
+            applied_pause,
+            applied_files.is_some(),
+        )
+        .await;
+        applied_pause = should_pause;
+        applied_files = only_files.clone();
+
+        let extras_map = ctx
+            .extras
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let latest = desired_control_state(extras_map.get(&key));
+        if latest.0 == should_pause && latest.1 == only_files {
+            if let Some(guard) = guard.as_deref_mut() {
+                guard.release();
+            }
+            return;
+        }
+    }
+}
+
 fn write_extras(path: &Path, extras: &HashMap<String, StoredTorrent>) {
     if let Err(error) = save_state(path, extras, |_| Ok(())) {
         eprintln!("Warning: could not save torrent extras: {error}");
@@ -807,26 +1090,31 @@ async fn add_url_torrent(
     save_folder: &str,
     content_layout: DownloadContentLayout,
     trackers: Vec<String>,
-) -> Result<PreparedTorrent, String> {
+    adding: Option<&Arc<Mutex<HashSet<String>>>>,
+) -> Result<(PreparedTorrent, Option<AddingGuard>), (String, Option<AddingGuard>)> {
     let mut inspect_options = add_options(save_folder.to_string(), trackers.clone());
     inspect_options.list_only = true;
     let response = session
         .add_torrent(AddTorrent::from_url(url), Some(inspect_options))
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| (error.to_string(), None))?;
     let listed = match response {
         AddTorrentResponse::ListOnly(listed) => listed,
         AddTorrentResponse::AlreadyManaged(_, handle) | AddTorrentResponse::Added(_, handle) => {
-            return Ok(PreparedTorrent {
-                info_hash: handle.info_hash().as_string(),
-                name: handle.name().unwrap_or_else(|| "Torrent".to_string()),
-                save_folder: handle.output_folder().to_string_lossy().into_owned(),
-                content_folder: None,
-                comment: None,
-            });
+            return Ok((
+                PreparedTorrent {
+                    info_hash: handle.info_hash().as_string(),
+                    name: handle.name().unwrap_or_else(|| "Torrent".to_string()),
+                    save_folder: handle.output_folder().to_string_lossy().into_owned(),
+                    content_folder: None,
+                    comment: None,
+                },
+                None,
+            ));
         }
     };
-    let meta = parse_torrent_bytes(&listed.torrent_bytes).map_err(|error| error.to_string())?;
+    let meta =
+        parse_torrent_bytes(&listed.torrent_bytes).map_err(|error| (error.to_string(), None))?;
     let destination = resolve_download_destination(
         Path::new(save_folder),
         &meta.name,
@@ -841,29 +1129,31 @@ async fn add_url_torrent(
     if !listed.seen_peers.is_empty() {
         options.initial_peers = Some(listed.seen_peers);
     }
-    session
+    let guard = adding.map(|adding| AddingGuard::new(Arc::clone(adding), &meta.info_hash));
+    match session
         .add_torrent(AddTorrent::from_bytes(listed.torrent_bytes), Some(options))
         .await
-        .map_err(|error| error.to_string())?;
-    Ok(PreparedTorrent {
-        info_hash: meta.info_hash,
-        name: meta.name,
-        save_folder: output_folder,
-        content_folder,
-        comment: meta.comment,
-    })
+    {
+        Ok(_) => Ok((
+            PreparedTorrent {
+                info_hash: meta.info_hash,
+                name: meta.name,
+                save_folder: output_folder,
+                content_folder,
+                comment: meta.comment,
+            },
+            guard,
+        )),
+        Err(error) => Err((error.to_string(), guard)),
+    }
 }
 
-fn update_prepared_stored(
-    extras: &Mutex<HashMap<String, StoredTorrent>>,
-    path: &Path,
+fn apply_prepared_stored(
+    map: &mut HashMap<String, StoredTorrent>,
     from: &str,
     info_hash: &str,
     prepared: &PreparedTorrent,
 ) {
-    let mut map = extras
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(mut stored) = map.remove(&from.to_ascii_lowercase()) {
         stored.name = prepared.name.clone();
         stored.save_folder = prepared.save_folder.clone();
@@ -871,7 +1161,6 @@ fn update_prepared_stored(
         stored.comment = prepared.comment.clone();
         stored.error = None;
         map.insert(info_hash.to_ascii_lowercase(), stored);
-        write_extras(path, &map);
     }
 }
 
@@ -1192,12 +1481,29 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn sample_bytes() -> Vec<u8> {
+        sample_bytes_named("hello.txt")
+    }
+
+    fn sample_bytes_named(name: &str) -> Vec<u8> {
         let mut info = BTreeMap::new();
-        info.insert(b"name".to_vec(), BValue::Bytes(b"hello.txt".to_vec()));
+        info.insert(b"name".to_vec(), BValue::Bytes(name.as_bytes().to_vec()));
         info.insert(b"length".to_vec(), BValue::Int(11));
         info.insert(b"piece length".to_vec(), BValue::Int(16384));
         info.insert(b"pieces".to_vec(), BValue::Bytes(vec![0u8; 20]));
         encode_meta_for_test(info, None)
+    }
+
+    fn test_engine(dir: &Path) -> Arc<TorrentEngine> {
+        TorrentEngine::new(EngineConfig {
+            session_folder: dir.to_string_lossy().into_owned(),
+            listen_port: 0,
+            randomize_port: true,
+            enable_dht: false,
+            max_connections: 8,
+            max_download_bps: 0,
+            max_upload_bps: 0,
+        })
+        .expect("session")
     }
 
     #[test]
@@ -1285,6 +1591,83 @@ mod tests {
         assert!(
             !extras_flag(&dir, &meta.info_hash, "user_paused"),
             "resume must clear user_paused"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resume_during_initial_add_never_fails_with_error_starting_torrent() {
+        let dir = std::env::temp_dir().join(format!(
+            "opul-torrent-resume-during-add-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let engine = test_engine(&dir);
+        let mut hashes = Vec::new();
+        for index in 0..4 {
+            let name = format!("resume-{index}.txt");
+            let meta = engine
+                .add_torrent_file(
+                    sample_bytes_named(&name),
+                    format!("memory://{name}.torrent"),
+                    dir.join("out").to_string_lossy().into_owned(),
+                    DownloadContentLayout::Original,
+                    None,
+                )
+                .expect("meta");
+            for _ in 0..25 {
+                engine.resume(meta.info_hash.clone());
+            }
+            hashes.push(meta.info_hash);
+        }
+        for hash in &hashes {
+            let snapshot = wait_for_snapshot(&engine, hash, |snap| {
+                snap.piece_count > 0
+                    && matches!(
+                        snap.state,
+                        TorrentState::Fetching | TorrentState::Seeding | TorrentState::Finished
+                    )
+            });
+            assert_ne!(snapshot.state, TorrentState::Failed);
+            assert!(
+                snapshot.error_message.is_none(),
+                "resume during add must not fail {hash}: {:?}",
+                snapshot.error_message
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_during_initial_add_applies_after_add_completes() {
+        let dir = std::env::temp_dir().join(format!(
+            "opul-torrent-pause-during-add-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let engine = test_engine(&dir);
+        let meta = engine
+            .add_torrent_file(
+                sample_bytes_named("pause-during-add.txt"),
+                "memory://pause-during-add.torrent".to_string(),
+                dir.join("out").to_string_lossy().into_owned(),
+                DownloadContentLayout::Original,
+                None,
+            )
+            .expect("meta");
+        engine.pause(meta.info_hash.clone());
+        let snapshot = wait_for_snapshot(&engine, &meta.info_hash, |snap| {
+            snap.state == TorrentState::Paused
+        });
+        assert_eq!(snapshot.state, TorrentState::Paused);
+        assert!(
+            extras_flag(&dir, &meta.info_hash, "user_paused"),
+            "pause during add must persist user_paused"
+        );
+        assert!(
+            snapshot.error_message.is_none(),
+            "pause during add must not fail: {:?}",
+            snapshot.error_message
         );
         let _ = fs::remove_dir_all(&dir);
     }
