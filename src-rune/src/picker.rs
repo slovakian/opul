@@ -5,7 +5,8 @@ use crate::appearance::{
 };
 use crate::components::{button, field};
 use crate::emoji::{
-    EMOJI_COLUMNS, EmojiPosition, NavKey, category_label, cell_key, navigate, rows_for,
+    EMOJI_COLUMNS, EmojiPosition, NavKey, RECENT_CATEGORY, category_label, cell_chosen, cell_key,
+    find_sequence, navigate, recent_category, session_rows, skin_tone_choices,
 };
 use crate::model::State;
 use crate::theme::{BODY, CAPTION, NAME, Theme};
@@ -30,6 +31,7 @@ pub struct PickerSession {
     pub folder: Vec<FolderTreatment>,
     pub other: Vec<FolderTreatment>,
     pub saved_preference: AppearancePreference,
+    pub recent: Vec<String>,
 }
 
 impl PickerSession {
@@ -38,11 +40,12 @@ impl PickerSession {
         workspace_id: String,
         appearance: &WorkspaceAppearance,
         emoji: &str,
+        recent: Vec<String>,
     ) -> Self {
         let other_seed = uuid::Uuid::new_v4().as_u128() as u32;
         let (folder, other) = color_suggestions(&workspace_id, appearance, other_seed);
-        let rows = rows_for("");
-        let active = crate::emoji::find_sequence(&rows, emoji).map(|(position, _)| position);
+        let rows = session_rows("", &recent);
+        let active = find_sequence(&rows, emoji).map(|(position, _)| position);
         Self {
             origin,
             workspace_id,
@@ -55,12 +58,13 @@ impl PickerSession {
             folder,
             other,
             saved_preference: appearance.preference.clone(),
+            recent,
         }
     }
 
     pub fn refresh_rows(&mut self) {
         self.query = self.search.text.clone();
-        self.rows = rows_for(&self.query);
+        self.rows = session_rows(&self.query, &self.recent);
         self.active = None;
     }
 }
@@ -116,7 +120,16 @@ pub fn open_form_picker(state: &mut State) {
         workspace_id,
         &appearance,
         &emoji,
+        frozen_recents(state),
     ));
+}
+
+fn frozen_recents(state: &State) -> Vec<String> {
+    state
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.recent_emoji.clone())
+        .unwrap_or_default()
 }
 
 pub fn close_picker(state: &mut State, discard_editor: bool) {
@@ -146,8 +159,7 @@ pub fn choose_emoji(state: &mut State, emoji: String) {
     }
     set_draft(state, emoji.clone(), appearance);
     if let Some(picker) = &mut state.picker {
-        picker.active =
-            crate::emoji::find_sequence(&picker.rows, &emoji).map(|(position, _)| position);
+        picker.active = find_sequence(&picker.rows, &emoji).map(|(position, _)| position);
     }
 }
 
@@ -344,13 +356,42 @@ fn browse_panel(
             .on_key(|s: &mut State, key, tx| handle_search_key(s, key, tx)),
         ),
     );
+    let tones = skin_tone_choices(emoji);
+    if !tones.is_empty() {
+        let mut group = row()
+            .key("skin-tone")
+            .role("group")
+            .label("Skin tone")
+            .gap(4.0)
+            .w_full();
+        for choice in &tones {
+            let selected = crate::emoji::presentation_key(&choice.emoji)
+                == crate::emoji::presentation_key(emoji);
+            let value = choice.emoji.clone();
+            group = group.child(
+                button(
+                    &format!("skin-tone-{}", choice.key),
+                    &choice.emoji,
+                    true,
+                    theme,
+                    move |s: &mut State, _| choose_emoji(s, value.clone()),
+                )
+                .label(&choice.label)
+                .w(32.0)
+                .px(0.0)
+                .focus_selected(selected)
+                .on_key(|s: &mut State, key, tx| handle_tone_key(s, key, tx)),
+            );
+        }
+        panel = panel.child(group);
+    }
     let mut categories = row()
         .key("emoji-categories")
         .role("tablist")
         .label("Emoji categories")
         .gap(4.0)
         .w_full();
-    for category in crate::emoji::categories() {
+    for category in picker_categories(picker) {
         if !picker
             .rows
             .iter()
@@ -396,8 +437,8 @@ fn browse_panel(
     for (row_index, emoji_row) in picker.rows.iter().enumerate() {
         if last_category != Some(emoji_row.category) {
             last_category = Some(emoji_row.category);
-            if let Some(category) = crate::emoji::categories()
-                .iter()
+            if let Some(category) = picker_categories(picker)
+                .into_iter()
                 .find(|category| category.index == emoji_row.category)
             {
                 grid = grid.child(
@@ -413,8 +454,7 @@ fn browse_panel(
             .role("row")
             .gap(2.0);
         for (column, item) in emoji_row.emojis.iter().enumerate() {
-            let selected = crate::emoji::presentation_key(&item.emoji)
-                == crate::emoji::presentation_key(emoji);
+            let selected = cell_chosen(&item.emoji, emoji);
             let active = picker.active
                 == Some(EmojiPosition {
                     row: row_index,
@@ -757,6 +797,46 @@ fn nudge_custom(state: &mut State, channel: CustomChannel, delta: i32) {
     };
     let next = (i32::from(value) + delta).clamp(min, max) as u16;
     set_custom_value(state, channel, next);
+}
+
+fn picker_categories(picker: &PickerSession) -> Vec<crate::emoji::EmojiCategory> {
+    let mut categories = Vec::new();
+    if picker
+        .rows
+        .iter()
+        .any(|emoji_row| emoji_row.category == RECENT_CATEGORY)
+    {
+        categories.push(recent_category());
+    }
+    categories.extend(crate::emoji::categories().iter().cloned());
+    categories
+}
+
+fn handle_tone_key(state: &mut State, key: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let Some((emoji, _, _)) = current_draft(state) else {
+        return false;
+    };
+    let choices = skin_tone_choices(&emoji);
+    if choices.is_empty() {
+        return false;
+    }
+    let current = choices.iter().position(|choice| {
+        crate::emoji::presentation_key(&choice.emoji) == crate::emoji::presentation_key(&emoji)
+    });
+    let next = match key.key {
+        rune::Key::Right => current
+            .map(|index| (index + 1).min(choices.len() - 1))
+            .or(Some(0)),
+        rune::Key::Left => current.map(|index| index.saturating_sub(1)).or(Some(0)),
+        rune::Key::Home => Some(0),
+        rune::Key::End => Some(choices.len() - 1),
+        _ => return false,
+    };
+    let Some(index) = next else {
+        return false;
+    };
+    tx.focus_when_shown(format!("skin-tone-{}", choices[index].key), true);
+    true
 }
 
 fn jump_category(state: &mut State, category: i32, tx: &mut Tx) {

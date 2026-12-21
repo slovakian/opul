@@ -518,6 +518,516 @@ fn change_icon_drafts_cancel_save_custom_exclusions_and_restart() {
     restarted.close();
 }
 
+fn recents(app: &Harness) -> Vec<String> {
+    app.rt
+        .state
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.recent_emoji.clone())
+        .unwrap_or_default()
+}
+
+fn first_grid_emoji(app: &Harness) -> Option<String> {
+    app.rt
+        .state
+        .picker
+        .as_ref()
+        .and_then(|picker| picker.rows.first())
+        .and_then(|row| row.emojis.first())
+        .map(|emoji| emoji.emoji.clone())
+}
+
+fn category_header(app: &Harness) -> Option<String> {
+    let picker = app.rt.state.picker.as_ref()?;
+    let category = picker.rows.first()?.category;
+    if category == crate::emoji::RECENT_CATEGORY {
+        return Some(crate::emoji::category_label(
+            &crate::emoji::recent_category().label,
+        ));
+    }
+    crate::emoji::categories()
+        .iter()
+        .find(|item| item.index == category)
+        .map(|item| crate::emoji::category_label(&item.label))
+}
+
+fn preview_emoji(app: &Harness) -> Option<String> {
+    labeled(app, "icon-preview").and_then(|label| {
+        label
+            .strip_prefix("Icon preview: ")
+            .map(str::to_string)
+            .or(Some(label))
+    })
+}
+
+fn open_change_icon(app: &mut Harness, workspace_id: &str) {
+    app.click(&format!("workspace-actions-{workspace_id}"));
+    app.click("menu-change-icon");
+    app.wait(picker_open);
+}
+
+fn save_appearance(
+    app: &mut Harness,
+    workspace_id: &str,
+    emoji: &str,
+    appearance: opul_core::WorkspaceAppearance,
+) {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    app.backend
+        .client
+        .execute(
+            request_id.clone(),
+            crate::backend::Command::SetAppearance(opul_core::MachineWorkspaceAppearanceRequest {
+                request_id,
+                workspace_id: workspace_id.to_string(),
+                emoji: emoji.to_string(),
+                appearance,
+            }),
+        )
+        .unwrap();
+    app.wait(|state| {
+        !state.busy()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .workspaces
+                    .iter()
+                    .any(|item| item.id == workspace_id && item.icon.value == emoji)
+            })
+    });
+}
+
+fn capture_save_request(app: &mut Harness) -> String {
+    app.click("icon-save");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Some(id) = app
+            .rt
+            .state
+            .icon_editor
+            .as_ref()
+            .and_then(|editor| editor.request_id.clone())
+        {
+            return id;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "appearance save never recorded a request id"
+        );
+        app.rt.frame(0.016);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn skin_tones_and_successful_saves_populate_frozen_recents() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    open_change_icon(&mut app, &workspace_id);
+    assert!(app.rt.find("skin-tone").is_none());
+    search_emoji(&mut app, "woman technologist");
+    click_emoji_label(&mut app, "woman technologist");
+    assert!(app.rt.find("skin-tone").is_some());
+    app.click("skin-tone-medium");
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👩🏽‍💻");
+    assert_eq!(preview_emoji(&app).as_deref(), Some("👩🏽‍💻"));
+    app.click("icon-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.icon_editor.is_none()
+            && state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.recent_emoji == ["👩🏽‍💻"])
+    });
+    open_change_icon(&mut app, &workspace_id);
+    assert_eq!(category_header(&app).as_deref(), Some("Recently Used"));
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("👩🏽‍💻"));
+    assert!(
+        app.rt
+            .elements()
+            .into_iter()
+            .any(|element| element.key.as_deref() == Some("skin-tone-medium") && element.focused)
+            || labeled(&app, "skin-tone-medium").as_deref() == Some("Medium skin tone")
+    );
+    let frozen = recents(&app);
+    let appearance = workspace(&app, &workspace_id).appearance.clone();
+    save_appearance(&mut app, &workspace_id, "🐼", appearance);
+    assert_eq!(recents(&app).first().map(String::as_str), Some("🐼"));
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("👩🏽‍💻"));
+    assert_eq!(
+        app.rt.state.picker.as_ref().unwrap().recent,
+        frozen,
+        "open picker must keep the frozen recent list"
+    );
+    app.close();
+}
+
+#[test]
+fn tone_controls_are_local_through_search_custom_and_cancel() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    open_change_icon(&mut app, &workspace_id);
+    for (search, label) in [
+        ("panda", "panda"),
+        ("family man woman girl boy", "family: man, woman, girl, boy"),
+    ] {
+        search_emoji(&mut app, search);
+        click_emoji_label(&mut app, label);
+        assert!(
+            app.rt.find("skin-tone").is_none(),
+            "{label} should not offer skin tones"
+        );
+    }
+    search_emoji(&mut app, "thumbs up");
+    click_emoji_label(&mut app, "thumbs up");
+    assert!(app.rt.find("skin-tone-default").is_some());
+    assert!(app.rt.find("skin-tone-dark").is_some());
+    app.click("skin-tone-default");
+    app.rt.frame(0.016);
+    app.rt.key(Key::Right.into());
+    app.rt.frame(0.016);
+    assert!(focused(&app, "skin-tone-light"));
+    app.rt.key(Key::Text(" ".into()).into());
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👍🏻");
+    app.click("appearance-custom");
+    app.rt.frame(0.016);
+    app.click("custom-back");
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.picker.as_ref().unwrap().query, "thumbs up");
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👍🏻");
+    assert!(recents(&app).is_empty());
+    app.click("icon-cancel");
+    app.rt.frame(0.016);
+    assert!(recents(&app).is_empty());
+    assert_ne!(workspace(&app, &workspace_id).icon.value, "👍🏻");
+    app.close();
+}
+
+#[test]
+fn failed_save_retry_lost_response_and_restart_keep_exact_tones() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    let backup = root.path().join("data/application-state.json.bak");
+    if backup.exists() {
+        std::fs::remove_file(&backup).unwrap();
+    }
+    std::fs::create_dir(&backup).unwrap();
+    open_change_icon(&mut app, &workspace_id);
+    search_emoji(&mut app, "woman technologist");
+    click_emoji_label(&mut app, "woman technologist");
+    app.click("skin-tone-dark");
+    app.click("icon-save");
+    app.wait(|state| {
+        state
+            .icon_editor
+            .as_ref()
+            .is_some_and(|editor| editor.error.is_some())
+    });
+    assert!(recents(&app).is_empty());
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👩🏿‍💻");
+    app.click("icon-cancel");
+    app.rt.frame(0.016);
+    std::fs::remove_dir(&backup).unwrap();
+    let _ = app.backend.finish();
+
+    let mut app = Harness::open(root.path());
+    open_change_icon(&mut app, &workspace_id);
+    search_emoji(&mut app, "woman technologist");
+    click_emoji_label(&mut app, "woman technologist");
+    app.click("skin-tone-dark");
+    let request_id = capture_save_request(&mut app);
+    app.wait(|state| {
+        !state.busy()
+            && state.icon_editor.is_none()
+            && state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.recent_emoji == ["👩🏿‍💻"])
+    });
+    let appearance = workspace(&app, &workspace_id).appearance.clone();
+    app.backend
+        .client
+        .execute(
+            request_id.clone(),
+            crate::backend::Command::SetAppearance(opul_core::MachineWorkspaceAppearanceRequest {
+                request_id,
+                workspace_id: workspace_id.clone(),
+                emoji: "👩🏿‍💻".into(),
+                appearance,
+            }),
+        )
+        .unwrap();
+    app.wait(|state| !state.busy());
+    assert_eq!(recents(&app), vec!["👩🏿‍💻".to_string()]);
+    app.close();
+
+    let mut restarted = Harness::open(root.path());
+    assert_eq!(recents(&restarted), vec!["👩🏿‍💻".to_string()]);
+    assert_eq!(workspace(&restarted, &workspace_id).icon.value, "👩🏿‍💻");
+    open_change_icon(&mut restarted, &workspace_id);
+    assert_eq!(first_grid_emoji(&restarted).as_deref(), Some("👩🏿‍💻"));
+    restarted.click("icon-save");
+    restarted.wait(|state| !state.busy() && state.icon_editor.is_none());
+    assert_eq!(recents(&restarted), vec!["👩🏿‍💻".to_string()]);
+    restarted.close();
+}
+
+#[test]
+fn creation_keeps_nested_tone_choices_and_records_only_successful_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    fill(&mut app, "workspace-name", "Hands");
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    search_emoji(&mut app, "thumbs up");
+    click_emoji_label(&mut app, "thumbs up");
+    app.click("skin-tone-medium-dark");
+    app.rt.frame(0.016);
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+    assert!(!picker_open(&app.rt.state));
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "👍🏾");
+    assert!(focused(&app, "workspace-emoji"));
+    assert!(recents(&app).is_empty());
+    app.click("workspace-cancel");
+    app.wait(|state| state.workspace_form.is_none());
+    assert!(recents(&app).is_empty());
+
+    app.click("new-workspace");
+    wait_draft(&mut app);
+    fill(&mut app, "workspace-name", "Hands");
+    let folder = root.path().join("Hands");
+    std::fs::create_dir(&folder).unwrap();
+    app.click("workspace-choose-folder");
+    app.rt.resolve_file_dialog(Some(folder.clone())).unwrap();
+    app.rt.frame(0.016);
+    app.click("workspace-emoji");
+    app.wait(picker_open);
+    search_emoji(&mut app, "thumbs up");
+    click_emoji_label(&mut app, "thumbs up");
+    app.click("skin-tone-medium-dark");
+    app.click("icon-done");
+    let draft_id = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap()
+        .workspace_id
+        .clone();
+    let original_folder = app
+        .rt
+        .state
+        .workspace_form
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap()
+        .folder_id
+        .clone();
+    let existing_folder = app.rt.state.snapshot.as_ref().unwrap().workspaces[0].folders[0]
+        .id
+        .clone();
+    app.rt
+        .state
+        .workspace_form
+        .as_mut()
+        .unwrap()
+        .draft
+        .as_mut()
+        .unwrap()
+        .folder_id = existing_folder;
+    app.click("workspace-save");
+    app.wait(|state| {
+        state
+            .workspace_form
+            .as_ref()
+            .is_some_and(|form| form.error.is_some())
+    });
+    assert!(recents(&app).is_empty());
+    assert_eq!(app.rt.state.workspace_form.as_ref().unwrap().emoji, "👍🏾");
+    app.rt
+        .state
+        .workspace_form
+        .as_mut()
+        .unwrap()
+        .draft
+        .as_mut()
+        .unwrap()
+        .folder_id = original_folder;
+    app.click("workspace-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.workspace_form.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.recent_emoji == ["👍🏾"]
+                    && snapshot
+                        .workspaces
+                        .iter()
+                        .any(|item| item.id == draft_id && item.icon.value == "👍🏾")
+            })
+    });
+    app.close();
+
+    let mut restarted = Harness::open(root.path());
+    assert_eq!(recents(&restarted), vec!["👍🏾".to_string()]);
+    open_change_icon(&mut restarted, &draft_id);
+    assert_eq!(first_grid_emoji(&restarted).as_deref(), Some("👍🏾"));
+    restarted.close();
+}
+
+#[test]
+fn recent_variants_are_searchable_keyboard_selectable_and_keep_unicode() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    let appearance = workspace(&app, &workspace_id).appearance.clone();
+    for emoji in ["👍🏿", "🏳️‍🌈", "🫱🏿‍🫲🏻", "🫱🏻‍🫲🏿", "👩🏽‍💻"]
+    {
+        save_appearance(&mut app, &workspace_id, emoji, appearance.clone());
+    }
+    assert_eq!(
+        recents(&app),
+        vec![
+            "👩🏽‍💻".to_string(),
+            "🫱🏻‍🫲🏿".to_string(),
+            "🫱🏿‍🫲🏻".to_string(),
+            "🏳️‍🌈".to_string(),
+            "👍🏿".to_string()
+        ]
+    );
+    open_change_icon(&mut app, &workspace_id);
+    search_emoji(&mut app, "handshake");
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("🫱🏻‍🫲🏿"));
+    app.click("emoji-cell-0-0");
+    app.rt.key(Key::Enter.into());
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "🫱🏻‍🫲🏿");
+    let handshake_label = app
+        .rt
+        .state
+        .picker
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .flat_map(|row| row.emojis.iter())
+        .find(|emoji| emoji.emoji == "🫱🏿‍🫲🏻")
+        .map(|emoji| emoji.label.clone())
+        .expect("mixed-tone handshake recent");
+    click_emoji_label(&mut app, &handshake_label);
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "🫱🏿‍🫲🏻");
+    search_emoji(&mut app, "");
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("👩🏽‍💻"));
+    app.click("emoji-cell-0-0");
+    assert_eq!(app.rt.state.icon_editor.as_ref().unwrap().emoji, "👩🏽‍💻");
+    app.click("icon-save");
+    app.wait(|state| !state.busy() && state.icon_editor.is_none());
+    assert_eq!(
+        recents(&app),
+        vec![
+            "👩🏽‍💻".to_string(),
+            "🫱🏻‍🫲🏿".to_string(),
+            "🫱🏿‍🫲🏻".to_string(),
+            "🏳️‍🌈".to_string(),
+            "👍🏿".to_string()
+        ]
+    );
+    app.close();
+}
+
+#[test]
+fn recent_history_is_bounded_and_usable_at_the_minimum_window() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let workspace_id = app.rt.state.snapshot.as_ref().unwrap().workspaces[0]
+        .id
+        .clone();
+    let appearance = workspace(&app, &workspace_id).appearance.clone();
+    let seeded = [
+        "🐱",
+        "🐶",
+        "🍎",
+        "🌈",
+        "✨",
+        "🌱",
+        "💻",
+        "📷",
+        "🎨",
+        "🎮",
+        "📚",
+        "🎵",
+        "🎬",
+        "💼",
+        "🏠",
+        "📁",
+        "🐼",
+        "👨‍👩‍👧‍👦",
+        "🏳️‍🌈",
+        "🫱🏻‍🫲🏿",
+        "👍🏿",
+        "👩🏽‍💻",
+        "🚀",
+        "⭐",
+        "🔥",
+    ];
+    for emoji in seeded {
+        save_appearance(&mut app, &workspace_id, emoji, appearance.clone());
+    }
+    assert_eq!(recents(&app).len(), 24);
+    assert_eq!(recents(&app).first().map(String::as_str), Some("🔥"));
+    assert!(!recents(&app).iter().any(|emoji| emoji == "🐱"));
+    open_change_icon(&mut app, &workspace_id);
+    search_emoji(&mut app, "rocket");
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("🚀"));
+    app.click("emoji-cell-0-0");
+    app.click("icon-save");
+    app.wait(|state| {
+        !state.busy()
+            && state.icon_editor.is_none()
+            && state.snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot.recent_emoji.first().map(String::as_str) == Some("🚀")
+            })
+    });
+    assert_eq!(recents(&app).len(), 24);
+    assert_eq!(recents(&app)[1], "🔥");
+    app.rt.set_viewport((560.0, 540.0), 1.0);
+    app.rt.set_system_reduced_motion(true);
+    app.rt.frame(0.016);
+    app.click("open-navigation");
+    open_change_icon(&mut app, &workspace_id);
+    assert!(app.rt.find("emoji-search").is_some());
+    assert!(app.rt.find("icon-save").is_some());
+    search_emoji(&mut app, "woman technologist");
+    assert_eq!(first_grid_emoji(&app).as_deref(), Some("👩🏽‍💻"));
+    app.click("icon-cancel");
+    app.close();
+
+    let restarted = Harness::open(root.path());
+    assert_eq!(recents(&restarted).first().map(String::as_str), Some("🚀"));
+    assert_eq!(recents(&restarted).len(), 24);
+    restarted.close();
+}
+
 #[test]
 fn nested_escape_drafts_failures_and_unrelated_updates_keep_appearance() {
     let root = tempfile::tempdir().unwrap();

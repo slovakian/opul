@@ -2264,11 +2264,17 @@ impl State {
         let editor = crate::picker::editor_from_workspace(&workspace);
         let loading = editor.loading;
         self.icon_editor = Some(editor);
+        let recent = self
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.recent_emoji.clone())
+            .unwrap_or_default();
         self.picker = Some(crate::picker::PickerSession::open(
             crate::picker::PickerOrigin::Editor,
             workspace.id.clone(),
             &workspace.appearance,
             &crate::appearance::workspace_emoji(&workspace),
+            recent,
         ));
         if loading {
             let _ = self.client.appearance_draft(workspace.id);
