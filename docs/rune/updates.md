@@ -33,6 +33,6 @@ Linux headless checks are the coverage for this ticket on this host. A signed tw
 
 ## Validation record
 
-Verified on Linux x86_64 with rustc 1.99.0. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 82, including the updater state-model tests, the five update journeys, and the earlier Settings, torrent, details-sheet, effects, navigation, recovery, library, Workspace and direct-file journeys.
+Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #112 at `f2ab7e2`. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 95, including the updater state-model tests, the five update journeys, and the earlier Settings, torrent, torrent-details, details-sheet, effects, appearance, navigation, recovery, library, Workspace and direct-file journeys.
 
 This host has no GPU adapter, so a live two-process relaunch of packaged Rune bundles was not run. Headless Runtime tests cover state, persistence, signature rejection, throwaway-bundle replacement, delayed Restart confirmation and core Stopped. The signed two-bundle macOS demonstration remains open for a Mac host and #118.

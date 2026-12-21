@@ -1,5 +1,5 @@
-mod appearance;
 mod app_updates;
+mod appearance;
 mod backend;
 mod components;
 mod destination;
