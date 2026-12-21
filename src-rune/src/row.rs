@@ -95,7 +95,12 @@ impl RowMemory {
                 .is_some_and(|since| clock - *since >= PEER_LINGER)
     }
 
-    pub fn observe(&mut self, downloads: &[MachineDownload], clock: f64) -> bool {
+    pub fn observe<'a>(
+        &mut self,
+        downloads: impl IntoIterator<Item = &'a MachineDownload>,
+        clock: f64,
+    ) -> bool {
+        let downloads: Vec<&MachineDownload> = downloads.into_iter().collect();
         let mut changed = false;
         let live: HashSet<&str> = downloads.iter().map(|d| d.id.as_str()).collect();
         self.seen.retain(|id, _| live.contains(id.as_str()));

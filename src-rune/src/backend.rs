@@ -65,6 +65,37 @@ pub enum Command {
 }
 
 impl Command {
+    pub fn set_request_id(&mut self, request_id: String) {
+        match self {
+            Self::Add(request) | Self::AddVideo(request) => {
+                request.request_id = request_id;
+            }
+            Self::AddTorrent(request) => request.request_id = request_id,
+            Self::AddTorrentFile {
+                request_id: current,
+                ..
+            } => *current = request_id,
+            Self::Folder(request) | Self::DefaultFolder(request) | Self::RemoveFolder(request) => {
+                request.request_id = request_id;
+            }
+            Self::CreateWorkspace(request) | Self::UpdateWorkspace(request) => {
+                request.request_id = request_id;
+            }
+            Self::SetAppearance(request) => request.request_id = request_id,
+            Self::DeleteWorkspace {
+                request_id: current,
+                ..
+            } => *current = request_id,
+            Self::Download(request, _) => request.request_id = request_id,
+            Self::SetSeedRatio { request, .. } => request.request_id = request_id,
+            Self::SetDefaultFormat {
+                request_id: current,
+                ..
+            } => *current = request_id,
+            Self::Recover => {}
+        }
+    }
+
     fn execute(self, machine: &OpulStateMachine) -> Result<MachineCommandReceipt, String> {
         if let Self::AddTorrentFile {
             request_id,
