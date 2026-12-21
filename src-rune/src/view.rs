@@ -308,5 +308,13 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     for layer in crate::dialogs::overlays(state, &theme) {
         app = app.child(layer);
     }
-    app
+    let mut application = rune::el().key("application").w_full().h_full().child(app);
+    if state.selected_download.is_some() && !reduced {
+        application = application.blur(3.0);
+    }
+    let mut root = rune::el().key("root").w_full().h_full().child(application);
+    if let Some((scrim, sheet)) = crate::details::overlay(state, &theme, reduced) {
+        root = root.child(scrim).child(sheet);
+    }
+    root
 }

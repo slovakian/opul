@@ -191,6 +191,65 @@ pub fn disclosure(key: &str, label: &str, open: bool, theme: &Theme, id: String)
     })
 }
 
+/// Named overlay chrome shared by the owned sheet primitive.
+pub struct OverlaySpec<'a> {
+    pub key: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub close_key: &'a str,
+    pub close_label: &'a str,
+    pub focus_return: String,
+    pub motion: bool,
+}
+
+/// Right-hand modal sheet. Adapted from Rune-kit dialog/sheet composition and
+/// shadcn/Base UI: named title, close control, focus trap, Escape/outside dismiss.
+pub fn sheet<S: 'static>(
+    spec: OverlaySpec<'_>,
+    theme: &Theme,
+    dismiss: impl Fn(&mut S) + Clone + 'static,
+    body: El,
+) -> El {
+    let close = dismiss.clone();
+    let mut panel = rune::col()
+        .key(spec.key)
+        .role("dialog")
+        .label(spec.title)
+        .description(spec.description)
+        .focus_return(spec.focus_return)
+        .modal(true, dismiss)
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+        .w(320.0)
+        .h_full()
+        .fill(theme.surface)
+        .border(1.0, theme.border)
+        .shadow(0.0, 24.0, rune::Color::BLACK.alpha(0.10));
+    if spec.motion {
+        panel = panel.transition(rune::Transition::move_edge(rune::Edge::Trailing));
+    }
+    panel
+        .child(
+            row()
+                .w_full()
+                .h(56.0)
+                .px(16.0)
+                .justify_between()
+                .center_y()
+                .child(text(spec.title).font(BODY).color(theme.text))
+                .child(
+                    button(
+                        spec.close_key,
+                        spec.close_label,
+                        true,
+                        theme,
+                        move |s, _| close(s),
+                    )
+                    .autofocus(),
+                ),
+        )
+        .child(body)
+}
+
 /// Shared owned list surface for card and minimal presentations.
 pub fn list(key: &str, gap: f32, children: Vec<El>) -> El {
     rune::col()
@@ -258,13 +317,13 @@ pub fn menu(
 }
 
 /// Owned popover, adapted from Rune-kit's overlay.rs. Nested menus stay above it.
-pub fn popover(
+pub fn popover<S: 'static>(
     key: &str,
     label: &str,
     trigger: &str,
     theme: &Theme,
     items: Vec<El>,
-    dismiss: impl Fn(&mut crate::model::State) + 'static,
+    dismiss: impl Fn(&mut S) + 'static,
 ) -> El {
     col()
         .key(key)
@@ -287,13 +346,13 @@ pub fn popover(
 
 /// Owned modal dialog, adapted from Rune-kit's dialog.rs. Escape and outside
 /// dismissal restore the trigger; nested popovers dismiss first.
-pub fn dialog(
+pub fn dialog<S: 'static>(
     key: &str,
     title: &str,
     description: &str,
     theme: &Theme,
     body: Vec<El>,
-    dismiss: impl Fn(&mut crate::model::State) + Clone + 'static,
+    dismiss: impl Fn(&mut S) + Clone + 'static,
 ) -> El {
     let close = dismiss.clone();
     col()

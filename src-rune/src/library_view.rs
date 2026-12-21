@@ -407,23 +407,26 @@ fn table_download(
     let id = &download.id;
     let looking = state.rows.looking_for_peers(download, state.clock);
     let status = description(download, looking);
-    table_row(
-        &format!("download-{id}"),
-        theme,
-        table_cells(
+    open_details(
+        table_row(
+            &format!("download-{id}"),
             theme,
-            narrow,
-            TableRowText {
-                name: &download.name,
-                status: &status,
-                source: source_name(download.source),
-                size: &size_label(download),
-                speed: &speed_label(download),
-            },
-            Some(actions(download, busy, theme)),
+            table_cells(
+                theme,
+                narrow,
+                TableRowText {
+                    name: &download.name,
+                    status: &status,
+                    source: source_name(download.source),
+                    size: &size_label(download),
+                    speed: &speed_label(download),
+                },
+                Some(actions(download, busy, theme)),
+            ),
         ),
+        download,
+        theme,
     )
-    .label(&download.name)
 }
 
 fn mapped_download(
@@ -499,30 +502,33 @@ fn download_row(
         .layout_with(&format!("download-{id}"), |rect| rect[2] < 520.0)
         .unwrap_or(false);
     let circular = matches!(theme.look, Look::QuietLine) || row_narrow;
-    let mut element = row()
-        .key(format!("download-{id}"))
-        .role("listitem")
-        .label(&download.name)
-        .w_full()
-        .min_h(height)
-        .motion(rune::Spring::new(0.25, 0.0))
-        .px(inset)
-        .gap(if list_style == ListStyle::Minimal {
-            12.0
-        } else {
-            16.0
-        })
-        .center_y()
-        .child(details)
-        .child(status_slot(
-            id,
-            &view,
-            completion.phase,
-            circular,
-            reduced,
-            theme,
-        ))
-        .child(actions(download, busy, theme));
+    let mut element = open_details(
+        row()
+            .key(format!("download-{id}"))
+            .role("listitem")
+            .w_full()
+            .min_h(height)
+            .motion(rune::Spring::new(0.25, 0.0))
+            .px(inset)
+            .gap(if list_style == ListStyle::Minimal {
+                12.0
+            } else {
+                16.0
+            })
+            .center_y()
+            .child(details)
+            .child(status_slot(
+                id,
+                &view,
+                completion.phase,
+                circular,
+                reduced,
+                theme,
+            ))
+            .child(actions(download, busy, theme)),
+        download,
+        theme,
+    );
     if list_style == ListStyle::Cards {
         element = element
             .radius(theme.look.radius())
@@ -537,6 +543,30 @@ fn download_row(
         }
     }
     element
+}
+
+fn open_details(element: El, download: &MachineDownload, theme: &Theme) -> El {
+    let open_id = download.id.clone();
+    let keyboard_id = download.id.clone();
+    element
+        .label(format!("Open details for {}", download.name))
+        .focusable(true)
+        .focus_ring(2.0, 2.0, theme.focus)
+        .on_press(move |s: &mut State| s.open_details(open_id.clone()))
+        .on_key(move |s: &mut State, key, tx| {
+            if key.mods != rune::Mods::default() {
+                return false;
+            }
+            let activate = matches!(key.key, rune::Key::Enter)
+                || matches!(&key.key, rune::Key::Text(text) if text == " ");
+            if !activate {
+                return false;
+            }
+            if !tx.key_repeat() {
+                s.open_details(keyboard_id.clone());
+            }
+            true
+        })
 }
 
 fn actions(download: &MachineDownload, busy: bool, theme: &Theme) -> El {

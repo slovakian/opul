@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "details_tests.rs"]
+mod details_tests;
 #[path = "effects_tests.rs"]
 mod effects_tests;
 #[path = "library_tests.rs"]
@@ -24,6 +26,21 @@ struct Harness {
     rt: Runtime<State>,
     backend: Backend,
     events: mpsc::Sender<backend::Event>,
+}
+
+fn hits_key(rt: &Runtime<State>, key: &str, x: f32, y: f32) -> bool {
+    let Some(picked) = rt.element_at_with(x, y, rune::Pick::new().transparent(true)) else {
+        return false;
+    };
+    if picked.key() == Some(key) {
+        return true;
+    }
+    rt.elements().into_iter().any(|element| {
+        !element.exiting
+            && element.key.as_deref() == Some(key)
+            && (picked.path() == element.path
+                || picked.path().starts_with(&format!("{}/", element.path)))
+    })
 }
 
 impl Harness {
@@ -75,8 +92,26 @@ impl Harness {
     }
 
     fn click(&mut self, key: &str) {
-        self.rt.frame(1.0 / 60.0);
-        let (x, y) = self.rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (x, y) = loop {
+            self.rt.frame(1.0 / 60.0);
+            if let Some((x, y)) = self.rt.find(key)
+                && (0.0..1180.0).contains(&x)
+                && (0.0..760.0).contains(&y)
+            {
+                let inert = self.rt.elements().into_iter().any(|element| {
+                    !element.exiting && element.key.as_deref() == Some(key) && element.inert
+                });
+                if inert || hits_key(&self.rt, key, x, y) {
+                    break (x, y);
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing or off-screen {key}: {:?}",
+                self.rt.find(key)
+            );
+        };
         self.rt.pointer_down(x, y);
         self.rt.pointer_up(x, y);
         self.rt.frame(1.0 / 60.0);

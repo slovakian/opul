@@ -144,6 +144,11 @@ pub struct State {
     pub destination_error: Option<String>,
     pub destination_saving: bool,
     pub pending_automatic: Option<DestinationPreferences>,
+    pub selected_download: Option<String>,
+    pub details_menu: bool,
+    pub copied_source: bool,
+    pub last_reveal: Option<String>,
+    restore_focus: Option<String>,
     pub error: Option<String>,
     pub startup_error: Option<String>,
     pub look: Look,
@@ -195,6 +200,11 @@ impl State {
             destination_error: None,
             destination_saving: false,
             pending_automatic: None,
+            selected_download: None,
+            details_menu: false,
+            copied_source: false,
+            last_reveal: None,
+            restore_focus: None,
             error: None,
             startup_error: None,
             pending: None,
@@ -317,6 +327,7 @@ impl State {
         self.overlay = None;
         self.library_menu = None;
         self.filter = StatusFilter::All;
+        self.close_details();
     }
 
     fn sync_destination(&mut self) {
@@ -574,8 +585,13 @@ impl State {
             }
             self.settle();
         }
+        if let Some(key) = self.restore_focus.take() {
+            tx.focus_when_shown(key, true);
+            changed = true;
+        }
         if let Some(key) = self.focus_request.take() {
             tx.focus_when_shown(key, true);
+            changed = true;
         }
         let downloads: Vec<MachineDownload> = if let Some(fixtures) = &self.fixtures {
             fixtures.clone()
@@ -691,6 +707,15 @@ impl State {
                 .any(|(item, saved)| item == workspace && saved == folder)
         {
             self.overlay = None;
+        }
+        if self
+            .selected_download
+            .as_ref()
+            .is_some_and(|id| self.download(id).is_none())
+        {
+            let restore = self.details_focus_return();
+            self.close_details();
+            self.restore_focus = Some(restore);
         }
         self.sync_destination();
         let before = self.expansion.desired.clone();
@@ -1477,8 +1502,131 @@ impl State {
         );
     }
 
+    pub fn download(&self, id: &str) -> Option<&opul_core::MachineDownload> {
+        self.snapshot
+            .as_ref()?
+            .workspaces
+            .iter()
+            .find_map(|workspace| {
+                workspace
+                    .downloads
+                    .iter()
+                    .find(|download| download.id == id)
+            })
+    }
+
+    pub fn download_workspace(
+        &self,
+        id: &str,
+    ) -> Option<(&MachineWorkspace, &opul_core::MachineDownload)> {
+        self.snapshot
+            .as_ref()?
+            .workspaces
+            .iter()
+            .find_map(|workspace| {
+                workspace
+                    .downloads
+                    .iter()
+                    .find(|download| download.id == id)
+                    .map(|download| (workspace, download))
+            })
+    }
+
+    pub fn details_focus_return(&self) -> String {
+        if let Some(id) = &self.selected_download
+            && self.download_row_visible(id)
+        {
+            return format!("download-{id}");
+        }
+        if self.navigation_open {
+            "open-navigation".into()
+        } else {
+            "nav-all".into()
+        }
+    }
+
+    fn download_row_visible(&self, id: &str) -> bool {
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            crate::library::visible_downloads(
+                snapshot,
+                &self.location,
+                self.query.text.trim(),
+                self.filter,
+                self.display().sort,
+            )
+            .iter()
+            .any(|(_, download)| download.id == id)
+        })
+    }
+
+    pub fn open_details(&mut self, download_id: String) {
+        if self.download(&download_id).is_none() {
+            return;
+        }
+        self.selected_download = Some(download_id);
+        self.details_menu = false;
+        self.copied_source = false;
+        self.overlay = None;
+        self.library_menu = None;
+        self.navigation_open = false;
+    }
+
+    pub fn close_details(&mut self) {
+        self.selected_download = None;
+        self.details_menu = false;
+        self.copied_source = false;
+    }
+
+    pub fn copy_source(&mut self, download_id: &str, tx: &mut Tx) {
+        let Some(download) = self.download(download_id) else {
+            self.close_details();
+            return;
+        };
+        if download.source_url.is_empty() {
+            return;
+        }
+        tx.copy(download.source_url.clone());
+        self.copied_source = true;
+    }
+
+    pub fn reveal_output(&mut self, download_id: &str) {
+        let Some(download) = self.download(download_id) else {
+            self.close_details();
+            return;
+        };
+        if !download.capabilities.can_reveal_output {
+            return;
+        }
+        let Some(path) = download.output_path.clone() else {
+            return;
+        };
+        self.last_reveal = Some(path.clone());
+        if cfg!(test) || rune::is_headless() {
+            return;
+        }
+        if let Err(error) = reveal_in_file_manager(&path) {
+            self.error = Some(error);
+        }
+    }
+
     pub fn control(&mut self, download_id: String, action: DownloadAction) {
         if self.busy() {
+            return;
+        }
+        let Some(download) = self.download(&download_id) else {
+            if self.selected_download.as_deref() == Some(download_id.as_str()) {
+                self.close_details();
+            }
+            return;
+        };
+        let allowed = match action {
+            DownloadAction::Pause => download.capabilities.can_pause,
+            DownloadAction::Resume => download.capabilities.can_resume,
+            DownloadAction::Cancel => download.capabilities.can_cancel,
+            DownloadAction::Retry => download.capabilities.can_retry,
+            DownloadAction::Remove => download.capabilities.can_remove,
+        };
+        if !allowed {
             return;
         }
         let id = Uuid::new_v4().to_string();
@@ -1565,5 +1713,37 @@ impl State {
                 std::process::exit(1);
             }
         }
+    }
+}
+
+fn reveal_in_file_manager(path: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", path])
+            .status()
+            .map_err(|error| error.to_string())
+            .and_then(|status| {
+                status
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| "Couldn't reveal this download.".into())
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let parent = std::path::Path::new(path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new(path));
+        std::process::Command::new("xdg-open")
+            .arg(parent)
+            .status()
+            .map_err(|error| error.to_string())
+            .and_then(|status| {
+                status
+                    .success()
+                    .then_some(())
+                    .ok_or_else(|| "Couldn't reveal this download.".into())
+            })
     }
 }

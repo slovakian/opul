@@ -1,6 +1,7 @@
 mod backend;
 mod components;
 mod destination;
+mod details;
 mod dialogs;
 mod effects;
 mod fixtures;
