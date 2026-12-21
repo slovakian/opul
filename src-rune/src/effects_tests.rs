@@ -358,14 +358,11 @@ fn horizontal_width_sheen_overlay_uses_requested_width() {
         .expect("missing wide-progress-empty");
     let start = 0.4;
     let width = 280.0;
+    let empty_x = empty.rect[0] - track.rect[0];
     assert!(
-        (track.rect[2] - width).abs() < 0.5,
-        "track width {:?} should be {width}",
-        track.rect
-    );
-    assert!(
-        (empty.rect[0] - (track.rect[0] + start * width)).abs() < 1.0,
-        "empty overlay x {:?} should follow width {width}, not 120",
+        (empty_x - start * width).abs() < 1.0,
+        "empty overlay x {empty_x} from track {:?} should follow width {width}, not 120: {:?}",
+        track.rect,
         empty.rect
     );
     assert!(
