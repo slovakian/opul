@@ -1,4 +1,6 @@
 use crate::backend::{Client, Command, DownloadAction, Event};
+use crate::library::{Display, ListStyle, StatusFilter};
+use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
 use crate::preferences::{Expansion, Startup};
 use crate::theme::Look;
@@ -7,6 +9,7 @@ use opul_core::{
     MachineMediaItem, MachineMediaPolicy, MachineMediaRequest, MachineSessionState,
     MachineSnapshot, MachineWorkspace,
 };
+use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc::Receiver};
@@ -55,10 +58,21 @@ pub struct State {
     pub look: Look,
     pub reduced_motion: bool,
     pub quitting: bool,
+    pub query: TextEdit,
+    pub filter: StatusFilter,
+    pub list_style: ListStyle,
+    pub library_menu: Option<LibraryMenu>,
+    pub views: LibraryViews,
     pending: Option<Pending>,
     failed_action: Option<FailedAction>,
     focus_request: Option<&'static str>,
     saw_recovery: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryMenu {
+    Filter,
+    View,
 }
 
 impl State {
@@ -83,6 +97,80 @@ impl State {
             look: Look::default(),
             reduced_motion: false,
             quitting: false,
+            query: TextEdit::new(""),
+            filter: StatusFilter::All,
+            list_style: ListStyle::Cards,
+            library_menu: None,
+            views: LibraryViews::default(),
+        }
+    }
+
+    pub fn display(&self) -> Display {
+        self.views.display(&self.location, self.snapshot.as_ref())
+    }
+
+    pub fn visible_count(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, |snapshot| {
+            crate::library::visible_downloads(
+                snapshot,
+                &self.location,
+                self.query.text.trim(),
+                self.filter,
+                self.display().sort,
+            )
+            .len()
+        })
+    }
+
+    pub fn set_layout(&mut self, layout: MachineLayout) {
+        let mut display = self.display();
+        display.layout = layout;
+        self.apply_display(display);
+    }
+
+    pub fn set_sort(&mut self, sort: MachineSort) {
+        let mut display = self.display();
+        display.sort = sort;
+        self.apply_display(display);
+    }
+
+    pub fn set_grouping(&mut self, grouping: MachineGrouping) {
+        let mut display = self.display();
+        display.grouping = grouping;
+        self.apply_display(display);
+    }
+
+    fn apply_display(&mut self, display: Display) {
+        self.views.set_display(&self.location, display);
+        self.save_views();
+    }
+
+    fn save_views(&mut self) {
+        if let Some((generation, preferences)) = self.views.write_aggregates()
+            && let Err(error) = self
+                .client
+                .save_library_preferences(generation, preferences)
+        {
+            self.views.aggregates_saved(generation, Err(error));
+        }
+        for (generation, workspace_id, display) in self.views.pending_workspace_writes() {
+            if let Err(error) =
+                self.client
+                    .set_workspace_view(generation, workspace_id.clone(), display)
+            {
+                self.views
+                    .workspace_saved(generation, &workspace_id, Err(error));
+            }
+        }
+    }
+
+    pub fn retry_views(&mut self) {
+        if self.views.loaded {
+            if self.views.retry() {
+                self.save_views();
+            }
+        } else if let Err(error) = self.client.read_library_preferences() {
+            self.views.error = Some(error);
         }
     }
 
@@ -102,6 +190,8 @@ impl State {
         self.sync_destination();
         self.navigation_open = false;
         self.workspace_menu = None;
+        self.library_menu = None;
+        self.filter = StatusFilter::All;
     }
 
     fn sync_destination(&mut self) {
@@ -229,6 +319,16 @@ impl State {
                 Event::PreferencesSaved(generation, result) => {
                     self.expansion.saved(generation, result)
                 }
+                Event::LibraryPreferences(result) => {
+                    self.views.loaded(result);
+                    self.save_views();
+                }
+                Event::LibraryPreferencesSaved(generation, result) => {
+                    self.views.aggregates_saved(generation, result)
+                }
+                Event::WorkspaceViewSaved(generation, workspace_id, result) => self
+                    .views
+                    .workspace_saved(generation, &workspace_id, result),
                 Event::Snapshot(snapshot) => self.accept_snapshot(snapshot),
                 Event::StartupFailed(error) => {
                     self.startup_error = Some(error);
@@ -300,6 +400,7 @@ impl State {
             self.saw_recovery = false;
             self.focus_request = Some("direct-url");
         }
+        self.views.observe_snapshot(snapshot);
         self.location.normalize(snapshot);
         if self
             .workspace_menu

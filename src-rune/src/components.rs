@@ -51,22 +51,40 @@ pub fn button<S: 'static>(
     }
 }
 
-pub fn input(edit: &TextEdit, enabled: bool, theme: &Theme) -> El {
-    let element = text_input(edit, BODY)
-        .key("direct-url")
-        .label("Direct file link")
+pub fn field(
+    key: &str,
+    label: &str,
+    placeholder: &str,
+    edit: &TextEdit,
+    enabled: bool,
+    theme: &Theme,
+) -> El {
+    text_input(edit, BODY)
+        .key(key)
+        .label(label)
         .single_line()
         .grow(1.0)
         .min_w(80.0)
         .h(32.0)
         .padding(7.0)
-        .placeholder("https://example.com/file.mp4", theme.muted)
+        .placeholder(placeholder, theme.muted)
         .color(theme.text)
         .fill(theme.control)
         .radius(6.0)
         .border(1.0, theme.border)
         .focus_ring(2.0, 2.0, theme.focus)
-        .disabled(!enabled);
+        .disabled(!enabled)
+}
+
+pub fn input(edit: &TextEdit, enabled: bool, theme: &Theme) -> El {
+    let element = field(
+        "direct-url",
+        "Direct file link",
+        "https://example.com/file.mp4",
+        edit,
+        enabled,
+        theme,
+    );
     if enabled {
         element
             .on_edit(|s: &mut crate::model::State| &mut s.url)
@@ -74,6 +92,18 @@ pub fn input(edit: &TextEdit, enabled: bool, theme: &Theme) -> El {
     } else {
         element
     }
+}
+
+pub fn search(edit: &TextEdit, theme: &Theme) -> El {
+    field(
+        "library-search",
+        "Search downloads",
+        "Search downloads",
+        edit,
+        true,
+        theme,
+    )
+    .on_edit(|s: &mut crate::model::State| &mut s.query)
 }
 
 pub fn progress(key: &str, value: Option<f32>, theme: &Theme) -> El {
@@ -149,14 +179,59 @@ pub fn disclosure(key: &str, label: &str, open: bool, theme: &Theme, id: String)
 
 /// Reduced owned menu surface, adapted from Rune-kit's menu.rs. Rune owns roving
 /// keys, focus containment, outside/Escape dismissal and trigger restoration.
-pub fn menu(key: &str, label: &str, trigger: &str, theme: &Theme, items: Vec<El>) -> El {
+/// Shared owned list surface for card and minimal presentations.
+pub fn list(key: &str, gap: f32, children: Vec<El>) -> El {
+    rune::col()
+        .key(key)
+        .role("list")
+        .label("Downloads")
+        .w_full()
+        .gap(gap)
+        .children(children)
+}
+
+/// Shared owned table surface. Narrow windows keep Name, Status, Size and Actions.
+pub fn table(key: &str, header: El, rows: Vec<El>, theme: &Theme) -> El {
+    rune::col()
+        .key(key)
+        .role("table")
+        .label("Downloads")
+        .w_full()
+        .radius(theme.look.radius())
+        .border(1.0, theme.border)
+        .fill(theme.surface)
+        .child(header)
+        .children(rows)
+}
+
+pub fn table_row(key: &str, theme: &Theme, cells: Vec<El>) -> El {
+    rune::row()
+        .key(key)
+        .role("row")
+        .w_full()
+        .min_h(theme.look.row_height().min(56.0))
+        .px(12.0)
+        .gap(12.0)
+        .center_y()
+        .border(1.0, theme.border)
+        .children(cells)
+}
+
+pub fn menu(
+    key: &str,
+    label: &str,
+    trigger: &str,
+    theme: &Theme,
+    items: Vec<El>,
+    dismiss: fn(&mut crate::model::State),
+) -> El {
     rune::col()
         .key(key)
         .role("menu")
         .label(label)
         .focus_group()
         .focus_return(trigger)
-        .modal(true, |s: &mut crate::model::State| s.workspace_menu = None)
+        .modal(true, dismiss)
         .anchored_fit(trigger, rune::Side::Bottom, rune::Align::End, 6.0)
         .w(210.0)
         .padding(6.0)

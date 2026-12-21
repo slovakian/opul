@@ -1,0 +1,570 @@
+//! Library toolbar, grouped list/table composition, and empty results.
+use crate::backend::DownloadAction;
+use crate::components::{button, list, menu, progress, search, table, table_row};
+use crate::library::{
+    ListStyle, StatusFilter, grouped_downloads, grouping_name, is_filtered, layout_name, sort_name,
+    source_name, visible_downloads,
+};
+use crate::model::State;
+use crate::theme::{BODY, CAPTION, Look, NAME, Theme};
+use opul_core::{
+    MachineDownload, MachineDownloadState, MachineGrouping, MachineLayout, MachineSnapshot,
+    MachineSort,
+};
+use rune::{El, col, row, text};
+
+pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
+    let display = state.display();
+    let mut bar = row().key("library-toolbar").w_full().gap(8.0).center_y();
+    bar = bar.child(search(&state.query, theme));
+    if crate::library::shows_status_filter(&state.location) {
+        bar = bar.child(button(
+            "filter-downloads",
+            state.filter.trigger_label(),
+            true,
+            theme,
+            |s: &mut State, _| {
+                s.workspace_menu = None;
+                s.library_menu = Some(crate::model::LibraryMenu::Filter);
+            },
+        ));
+    }
+    bar = bar.child(button(
+        "sort-group",
+        if narrow { "View" } else { "Sort and group" },
+        true,
+        theme,
+        |s: &mut State, _| {
+            s.workspace_menu = None;
+            s.library_menu = Some(crate::model::LibraryMenu::View);
+        },
+    ));
+    if !narrow {
+        bar = bar
+            .child(button(
+                "layout-list",
+                "List view",
+                true,
+                theme,
+                |s: &mut State, _| s.set_layout(MachineLayout::List),
+            ))
+            .child(button(
+                "layout-table",
+                "Table view",
+                true,
+                theme,
+                |s: &mut State, _| s.set_layout(MachineLayout::Table),
+            ));
+    }
+    bar.child(button(
+        "list-style",
+        state.list_style.name(),
+        true,
+        theme,
+        |s: &mut State, _| s.list_style = s.list_style.next(),
+    ))
+    .child(
+        text(format!(
+            "{} · {}",
+            sort_name(display.sort),
+            grouping_name(display.grouping)
+        ))
+        .key("display-summary")
+        .font(CAPTION)
+        .color(theme.muted),
+    )
+}
+
+pub fn library_menu(state: &State, theme: &Theme, narrow: bool) -> Option<El> {
+    match state.library_menu? {
+        crate::model::LibraryMenu::Filter => Some(filter_menu(state, theme)),
+        crate::model::LibraryMenu::View => Some(view_menu(state, theme, narrow)),
+    }
+}
+
+fn filter_menu(state: &State, theme: &Theme) -> El {
+    let items = [
+        StatusFilter::All,
+        StatusFilter::Active,
+        StatusFilter::Finished,
+        StatusFilter::Paused,
+        StatusFilter::Failed,
+    ]
+    .into_iter()
+    .map(|filter| {
+        button(
+            &format!("filter-{}", filter.label().to_lowercase().replace(' ', "-")),
+            filter.label(),
+            true,
+            theme,
+            move |s: &mut State, _| {
+                s.filter = filter;
+                s.library_menu = None;
+            },
+        )
+        .role("menuitem")
+        .w_full()
+        .focus_selected(state.filter == filter)
+    })
+    .collect();
+    menu(
+        "filter-menu",
+        "Filter downloads",
+        "filter-downloads",
+        theme,
+        items,
+        |s: &mut State| s.library_menu = None,
+    )
+}
+
+fn view_menu(state: &State, theme: &Theme, narrow: bool) -> El {
+    let display = state.display();
+    let mut items = Vec::new();
+    if narrow {
+        for layout in [MachineLayout::List, MachineLayout::Table] {
+            items.push(
+                button(
+                    &format!("view-layout-{}", layout_name(layout).to_lowercase()),
+                    &format!("{} view", layout_name(layout)),
+                    true,
+                    theme,
+                    move |s: &mut State, _| {
+                        s.set_layout(layout);
+                        s.library_menu = None;
+                    },
+                )
+                .role("menuitem")
+                .w_full()
+                .focus_selected(display.layout == layout),
+            );
+        }
+    }
+    for sort in [
+        MachineSort::Order,
+        MachineSort::Name,
+        MachineSort::State,
+        MachineSort::Source,
+    ] {
+        items.push(
+            button(
+                &format!(
+                    "view-sort-{}",
+                    sort_name(sort).to_lowercase().replace(' ', "-")
+                ),
+                sort_name(sort),
+                true,
+                theme,
+                move |s: &mut State, _| {
+                    s.set_sort(sort);
+                    s.library_menu = None;
+                },
+            )
+            .role("menuitem")
+            .w_full()
+            .focus_selected(display.sort == sort),
+        );
+    }
+    for grouping in [
+        MachineGrouping::None,
+        MachineGrouping::State,
+        MachineGrouping::Folder,
+        MachineGrouping::Kind,
+        MachineGrouping::Source,
+    ] {
+        items.push(
+            button(
+                &format!(
+                    "view-group-{}",
+                    grouping_name(grouping).to_lowercase().replace(' ', "-")
+                ),
+                grouping_name(grouping),
+                true,
+                theme,
+                move |s: &mut State, _| {
+                    s.set_grouping(grouping);
+                    s.library_menu = None;
+                },
+            )
+            .role("menuitem")
+            .w_full()
+            .focus_selected(display.grouping == grouping),
+        );
+    }
+    menu(
+        "view-menu",
+        "Sort and group",
+        "sort-group",
+        theme,
+        items,
+        |s: &mut State| s.library_menu = None,
+    )
+}
+
+pub fn downloads(
+    state: &State,
+    snapshot: &MachineSnapshot,
+    theme: &Theme,
+    busy: bool,
+    narrow: bool,
+) -> El {
+    let display = state.display();
+    let rows = visible_downloads(
+        snapshot,
+        &state.location,
+        state.query.text.trim(),
+        state.filter,
+        display.sort,
+    );
+    if rows.is_empty() {
+        let filtered = is_filtered(&state.location, &state.query.text, state.filter);
+        let empty_library = state.library_count() == 0;
+        let title = if filtered {
+            "No matching downloads"
+        } else if empty_library {
+            "No downloads yet"
+        } else {
+            "No Downloads in this view."
+        };
+        let detail = if filtered {
+            "Try a different search query or change your filters."
+        } else {
+            "Paste a direct download URL to get started."
+        };
+        return col()
+            .key("downloads")
+            .w_full()
+            .gap(8.0)
+            .child(
+                text(title)
+                    .key("empty-library")
+                    .label(title)
+                    .font(BODY)
+                    .color(theme.muted),
+            )
+            .child(
+                text(detail)
+                    .key("empty-library-detail")
+                    .font(CAPTION)
+                    .color(theme.muted),
+            );
+    }
+    let groups = grouped_downloads(snapshot, &rows, display.grouping);
+    let mut children = Vec::new();
+    for (index, (label, items)) in groups.into_iter().enumerate() {
+        if !label.is_empty() {
+            children.push(
+                text(format!("{label} · {}", items.len()))
+                    .key(format!("group-{index}-{label}"))
+                    .role("heading")
+                    .font(CAPTION)
+                    .color(theme.muted),
+            );
+        }
+        if display.layout == MachineLayout::Table {
+            let header = table_row(
+                &format!("table-header-{index}"),
+                theme,
+                table_cells(
+                    theme,
+                    narrow,
+                    TableRowText {
+                        name: "Name",
+                        status: "Status",
+                        source: "Source",
+                        size: "Size",
+                        speed: "Speed",
+                    },
+                    None,
+                ),
+            )
+            .fill(theme.control);
+            let body = items
+                .iter()
+                .map(|(_, download)| table_download(download, busy, theme, narrow))
+                .collect();
+            children.push(table(
+                &format!("download-table-{index}"),
+                header,
+                body,
+                theme,
+            ));
+        } else {
+            let gap = if state.list_style == ListStyle::Minimal {
+                0.0
+            } else {
+                state.look.gap()
+            };
+            children.push(list(
+                &format!("download-list-{index}"),
+                gap,
+                items
+                    .iter()
+                    .map(|(_, download)| download_row(download, busy, theme, state.list_style))
+                    .collect(),
+            ));
+        }
+    }
+    col()
+        .key("downloads")
+        .w_full()
+        .gap(if state.list_style == ListStyle::Minimal {
+            4.0
+        } else {
+            12.0
+        })
+        .children(children)
+}
+
+struct TableRowText<'a> {
+    name: &'a str,
+    status: &'a str,
+    source: &'a str,
+    size: &'a str,
+    speed: &'a str,
+}
+
+fn table_cells(
+    theme: &Theme,
+    narrow: bool,
+    cells: TableRowText<'_>,
+    actions: Option<El>,
+) -> Vec<El> {
+    let TableRowText {
+        name,
+        status,
+        source,
+        size,
+        speed,
+    } = cells;
+    let mut cells = vec![
+        text(name)
+            .grow(1.0)
+            .min_w(0.0)
+            .font(NAME)
+            .color(theme.text)
+            .truncate(),
+        text(status)
+            .w(120.0)
+            .font(CAPTION)
+            .color(theme.muted)
+            .truncate(),
+    ];
+    if !narrow {
+        cells.push(
+            text(source)
+                .w(100.0)
+                .font(CAPTION)
+                .color(theme.muted)
+                .truncate(),
+        );
+    }
+    cells.push(
+        text(size)
+            .w(88.0)
+            .font(CAPTION)
+            .color(theme.muted)
+            .truncate(),
+    );
+    if !narrow {
+        cells.push(
+            text(speed)
+                .w(80.0)
+                .font(CAPTION)
+                .color(theme.muted)
+                .truncate(),
+        );
+    }
+    if let Some(actions) = actions {
+        cells.push(actions);
+    }
+    cells
+}
+
+fn table_download(download: &MachineDownload, busy: bool, theme: &Theme, narrow: bool) -> El {
+    let id = &download.id;
+    table_row(
+        &format!("download-{id}"),
+        theme,
+        table_cells(
+            theme,
+            narrow,
+            TableRowText {
+                name: &download.name,
+                status: &status(download),
+                source: source_name(download.source),
+                size: &size_label(download),
+                speed: &speed_label(download),
+            },
+            Some(actions(download, busy, theme)),
+        ),
+    )
+    .label(&download.name)
+}
+
+fn download_row(
+    download: &MachineDownload,
+    busy: bool,
+    theme: &Theme,
+    list_style: ListStyle,
+) -> El {
+    let id = &download.id;
+    let status = status(download);
+    let details = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(if list_style == ListStyle::Minimal {
+            3.0
+        } else {
+            4.0
+        })
+        .child(
+            text(&download.name)
+                .key(format!("name-{id}"))
+                .font(NAME)
+                .color(theme.text)
+                .truncate(),
+        )
+        .child(
+            text(status)
+                .key(format!("status-{id}"))
+                .role("status")
+                .font(CAPTION)
+                .color(theme.muted)
+                .truncate(),
+        );
+    let height = if list_style == ListStyle::Minimal {
+        50.0
+    } else {
+        theme.look.row_height()
+    };
+    let inset = if list_style == ListStyle::Minimal {
+        12.0
+    } else {
+        16.0
+    };
+    let mut element = row()
+        .key(format!("download-{id}"))
+        .role("listitem")
+        .label(&download.name)
+        .w_full()
+        .min_h(height)
+        .motion(rune::Spring::new(0.25, 0.0))
+        .px(inset)
+        .gap(if list_style == ListStyle::Minimal {
+            12.0
+        } else {
+            16.0
+        })
+        .center_y()
+        .child(details)
+        .child(progress(
+            &format!("progress-{id}"),
+            (download.total_size > 0).then_some(download.progress_millionths as f32 / 1_000_000.0),
+            theme,
+        ))
+        .child(actions(download, busy, theme));
+    if list_style == ListStyle::Cards {
+        element = element
+            .radius(theme.look.radius())
+            .fill(theme.surface)
+            .border(1.0, theme.border);
+        if matches!(theme.look, Look::SoftEdge) {
+            element = element.shadow(
+                1.0,
+                2.0,
+                rune::Color::BLACK.alpha(if theme.dark { 0.12 } else { 0.04 }),
+            );
+        }
+    }
+    element
+}
+
+fn actions(download: &MachineDownload, busy: bool, theme: &Theme) -> El {
+    let id = &download.id;
+    let mut actions = row().gap(6.0).center_y();
+    let capabilities = &download.capabilities;
+    for (allowed, action, label) in [
+        (capabilities.can_pause, DownloadAction::Pause, "Pause"),
+        (capabilities.can_resume, DownloadAction::Resume, "Resume"),
+        (capabilities.can_cancel, DownloadAction::Cancel, "Cancel"),
+        (capabilities.can_retry, DownloadAction::Retry, "Retry"),
+        (
+            capabilities.can_remove,
+            DownloadAction::Remove,
+            "Remove from list",
+        ),
+    ] {
+        if allowed {
+            let id = id.clone();
+            actions = actions.child(button(
+                &format!(
+                    "{}-{id}",
+                    label.split_whitespace().next().unwrap().to_lowercase()
+                ),
+                label,
+                !busy,
+                theme,
+                move |s: &mut State, _| s.control(id.clone(), action),
+            ));
+        }
+    }
+    actions
+}
+
+fn size_label(download: &MachineDownload) -> String {
+    if download.total_size > 0 {
+        format!("{} / {}", download.bytes_downloaded, download.total_size)
+    } else {
+        format!("{} bytes", download.bytes_downloaded)
+    }
+}
+
+fn speed_label(download: &MachineDownload) -> String {
+    format!("{} B/s", download.download_rate)
+}
+
+fn status(download: &MachineDownload) -> String {
+    use MachineDownloadState::*;
+    let label = match download.state {
+        WaitingForVideoTools => "Waiting for video tools",
+        Queued => "Queued",
+        Starting => "Starting",
+        Fetching => "Downloading",
+        Processing => "Processing",
+        Verifying => "Verifying",
+        Seeding => "Seeding",
+        NotSeeding => "Not seeding",
+        CheckingFiles => "Checking files",
+        Pausing => "Pausing",
+        Paused => "Paused",
+        Finished => "Completed",
+        Failed => "Failed",
+        Cancelled => "Cancelled",
+    };
+    if let Some(error) = &download.error_message {
+        return format!("{label} · {error}");
+    }
+    if download.state == Finished {
+        return format!(
+            "{label} · {}",
+            download
+                .output_path
+                .as_deref()
+                .unwrap_or("Output unavailable")
+        );
+    }
+    if download.total_size > 0 {
+        format!(
+            "{label} · {}% · {} / {} bytes · {} B/s",
+            download.progress_millionths / 10_000,
+            download.bytes_downloaded,
+            download.total_size,
+            download.download_rate
+        )
+    } else {
+        format!(
+            "{label} · {} bytes · {} B/s",
+            download.bytes_downloaded, download.download_rate
+        )
+    }
+}

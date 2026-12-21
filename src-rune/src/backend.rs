@@ -1,4 +1,5 @@
 //! Only the worker calls the core. The UI consumes its existing projection publisher.
+use crate::library::{Display, LibraryPreferences};
 use crate::paths::Paths;
 use crate::preferences::Preferences;
 use opul_core::{
@@ -60,6 +61,9 @@ pub enum Event {
     StartupFailed(String),
     Preferences(Result<Preferences, String>),
     PreferencesSaved(u64, Result<(), String>),
+    LibraryPreferences(Result<LibraryPreferences, String>),
+    LibraryPreferencesSaved(u64, Result<(), String>),
+    WorkspaceViewSaved(u64, String, Result<(), String>),
 }
 
 enum Work {
@@ -68,6 +72,9 @@ enum Work {
     RetryOpen,
     ReadPreferences,
     SavePreferences(u64, Preferences),
+    ReadLibraryPreferences,
+    SaveLibraryPreferences(u64, LibraryPreferences),
+    SetWorkspaceView(u64, String, Display),
 }
 
 type ShutdownResult = Arc<(Mutex<Option<Result<MachineSnapshot, String>>>, Condvar)>;
@@ -101,6 +108,30 @@ impl Client {
     pub fn retry_open(&self) -> Result<(), String> {
         self.commands
             .send(Work::RetryOpen)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn read_library_preferences(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::ReadLibraryPreferences)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn save_library_preferences(
+        &self,
+        generation: u64,
+        preferences: LibraryPreferences,
+    ) -> Result<(), String> {
+        self.commands
+            .send(Work::SaveLibraryPreferences(generation, preferences))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn set_workspace_view(
+        &self,
+        generation: u64,
+        workspace_id: String,
+        display: Display,
+    ) -> Result<(), String> {
+        self.commands
+            .send(Work::SetWorkspaceView(generation, workspace_id, display))
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn shutdown(&self) {
@@ -252,7 +283,11 @@ fn run(
             .map_err(|e| e.to_string())?
     };
     let preferences_path = paths.data.join("navigation-preferences.json");
+    let library_preferences_path = paths.data.join("library-preferences.json");
     let _ = events.send(Event::Preferences(Preferences::read(&preferences_path)));
+    let _ = events.send(Event::LibraryPreferences(LibraryPreferences::read(
+        &library_preferences_path,
+    )));
     wake();
     while let Ok(work) = commands.recv() {
         let event = match work {
@@ -262,6 +297,30 @@ fn run(
                 Event::PreferencesSaved(generation, preferences.write(&preferences_path))
             }
             Work::RetryOpen => continue,
+            Work::ReadLibraryPreferences => {
+                Event::LibraryPreferences(LibraryPreferences::read(&library_preferences_path))
+            }
+            Work::SaveLibraryPreferences(generation, preferences) => {
+                Event::LibraryPreferencesSaved(
+                    generation,
+                    preferences.write(&library_preferences_path),
+                )
+            }
+            Work::SetWorkspaceView(generation, workspace_id, display) => {
+                let request_id = uuid::Uuid::new_v4().to_string();
+                let result = machine
+                    .set_workspace_view(
+                        request_id,
+                        None,
+                        workspace_id.clone(),
+                        display.layout,
+                        display.sort,
+                        display.grouping,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+                Event::WorkspaceViewSaved(generation, workspace_id, result)
+            }
             Work::Shutdown => break,
         };
         let _ = events.send(event);

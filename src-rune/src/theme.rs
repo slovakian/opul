@@ -1,7 +1,7 @@
 //! Owned semantic tokens, starting with #101's reviewed Soft Edge treatment.
 use rune::{Color, TextStyle, oklch};
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look {
     #[default]
     SoftEdge,
@@ -19,8 +19,8 @@ impl Look {
     pub fn name(self) -> &'static str {
         match self {
             Self::SoftEdge => "Soft Edge",
-            Self::QuietLine => "Quiet line",
-            Self::InsetPanel => "Inset panel",
+            Self::QuietLine => "Quiet Line",
+            Self::InsetPanel => "Inset Panel",
         }
     }
     pub fn row_height(self) -> f32 {

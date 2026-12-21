@@ -248,5 +248,6 @@ pub fn workspace_menu(state: &State, theme: &Theme) -> Option<El> {
         &format!("workspace-actions-{id}"),
         theme,
         vec![item],
+        |s: &mut State| s.workspace_menu = None,
     ))
 }
