@@ -35,7 +35,7 @@ The packaged macOS demonstration uses throwaway bundles and isolated `OPUL_RUNE_
 
 Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #112 at `f2ab7e2`. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 95, including the updater state-model tests, the five update journeys, and the earlier Settings, torrent, torrent-details, details-sheet, effects, appearance, navigation, recovery, library, Workspace and direct-file journeys.
 
-The signed two-bundle demonstration ran on macOS 26.6.2 arm64 from `b9a158a` plus the packaged-update fixes that preserve tar execute bits and relaunch through `Tx::relaunch()`. Two throwaway `Opul Rune.app` copies, versions 0.1.0 and 0.2.0, used an isolated feed and isolated data/download directories. The run covered:
+The signed two-bundle demonstration ran on macOS 26.6.2 arm64 from `b68c47a` plus the packaged-update fixes that preserve tar execute bits and relaunch through `Tx::relaunch()`. Two throwaway `Opul Rune.app` copies, versions 0.1.0 and 0.2.0, used an isolated feed and isolated data/download directories. The packaged copies included the architecture-matched FFmpeg/ffprobe resources from #115. The run covered:
 
 - fresh-process persistence of automatic-check choices
 - a tampered archive that failed minisign verification and left the 0.1.0 bundle executable
@@ -44,4 +44,4 @@ The signed two-bundle demonstration ran on macOS 26.6.2 arm64 from `b9a158a` plu
 - Restart confirmation while a transfer was active, Later, then confirm
 - core Stopped with the transfer paused for shutdown, then relaunch into 0.2.0 on the same isolated profile
 
-macOS validation after those fixes: `vp install`, `vp test` (107 tests), `cargo fmt --all --check`, strict Rune Clippy (`-D warnings`), and 107 of 108 Rune tests. `tests::settings_tests::look_list_style_and_reduced_motion_persist_without_overwriting_other_preferences` also fails on clean `b9a158a`. `vp check` still reports the existing `frontend/lib/color-suggestions.ts` lint. The packaged `rune-update.json` public key remains a development placeholder for #118.
+macOS validation after those fixes: `vp install`, `vp test` (107 tests), `cargo fmt --all --check`, strict Rune Clippy (`-D warnings`), and 109 of 113 Rune tests. The four failing media journeys require host `/usr/bin/ffmpeg` to generate fixtures; that binary is absent on this Mac. The updater tests passed. `vp check` still reports the existing `frontend/lib/color-suggestions.ts` lint. The packaged `rune-update.json` public key remains a development placeholder for #118.
