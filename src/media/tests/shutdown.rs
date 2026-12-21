@@ -21,7 +21,7 @@ fn resume_during_worker_exit_hands_queued_intent_to_a_new_writer() {
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let mut request = [0; 2048];
-            stream.read(&mut request).unwrap();
+            assert!(stream.read(&mut request).unwrap() > 0);
             let response: &[u8] = if requests == 0 {
                 b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             } else {
@@ -99,7 +99,7 @@ fn shutdown_interrupts_a_stalled_http_body_and_joins_its_writer() {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let mut request = [0_u8; 2048];
-        stream.read(&mut request).unwrap();
+        assert!(stream.read(&mut request).unwrap() > 0);
         stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 1000000\r\n\r\npartial").unwrap();
         sent.send(()).unwrap();
         // No more body arrives. A normal shutdown must close the socket rather than
