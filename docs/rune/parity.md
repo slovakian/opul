@@ -24,7 +24,9 @@ python3 Scripts/check-rune-performance.py --skip-build --bundle "$PWD/.build/run
 Scripts/test-rune-packaging.sh
 ```
 
-`Scripts/package-rune.sh` writes the debug host bundle to `.build/rune/Opul Rune.app`. Release and cross-architecture packages write beside that default. Ad-hoc signing is the local default. Developer ID signing needs `APPLE_SIGNING_IDENTITY` after importing `DEVELOPER_ID_CERTIFICATE_P12`. Notarization needs `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Signed Rune updates need `RUNE_SIGNING_PRIVATE_KEY` and a matching `OPUL_RUNE_UPDATE_PUBKEY`. The checked-in `src-rune/resources/rune-update.json` public key is a development placeholder. Do not invent those secrets, and do not reuse the Tauri updater key.
+`Scripts/package-rune.sh` writes the debug host bundle to `.build/rune/Opul Rune.app`. Release and cross-architecture packages write beside that default. Ad-hoc signing is the local and CI default. Developer ID signing needs `APPLE_SIGNING_IDENTITY` after importing `DEVELOPER_ID_CERTIFICATE_P12`. Notarization needs `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Signed Rune updates need `RUNE_SIGNING_PRIVATE_KEY` and a matching `OPUL_RUNE_UPDATE_PUBKEY`. The checked-in `src-rune/resources/rune-update.json` public key is a development placeholder. Do not invent those secrets, and do not reuse the Tauri updater key.
+
+Jason accepted closing #118 without Developer ID signing or notarization. He has no Apple Developer account for about a month. Notarization is deferred. Local and CI packages stay ad-hoc signed. The Rune update public key stays the development placeholder. Do not wait on those secrets, and do not describe ad-hoc packages as notarized.
 
 ## Baseline map
 
@@ -95,7 +97,7 @@ Scripted outcomes: [parity](evidence/parity/result.json), [direct download](evid
 
 This host's only codesigning identity is `Cursor Computer Use Cloud Image`. These secrets are absent locally and from the repository Actions secrets: `DEVELOPER_ID_CERTIFICATE_P12`, `DEVELOPER_ID_CERTIFICATE_PASSWORD`, `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD`, `RUNE_SIGNING_PRIVATE_KEY`, and `OPUL_RUNE_UPDATE_PUBKEY`. Present Actions secrets are `OPUL_RUNTIME_SIGNING_KEY`, `OPUL_WEBSITE_DISPATCH_TOKEN`, `SPARKLE_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY`, and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The Tauri key is not a Rune minisign key.
 
-Local packages are ad-hoc signed and not notarized. The packaged update public key remains the development placeholder `RWT8iRVV0REtfQVx6fR88brgQ352XvdZFwPAXLDXioHhoBFcM6QbHd1M`. Release and nightly workflows package Rune DMGs, and they publish signed Rune archives only when both Rune signing secrets are set.
+Local and CI packages are ad-hoc signed and not notarized. Notarization is deferred until an Apple Developer account is available. The packaged update public key remains the development placeholder `RWT8iRVV0REtfQVx6fR88brgQ352XvdZFwPAXLDXioHhoBFcM6QbHd1M`. Release and nightly workflows package Rune DMGs, and they publish signed Rune archives only when both Rune signing secrets are set.
 
 `src-rune/Cargo.toml` depends on `rune` at `cca5df6fafb4721d96fe105f126ebfd2ec351bb6` and does not depend on `rune-kit`. Production attribution is in `src-rune/NOTICE.md`. `Scripts/test-rune-packaging.sh` checks that contract.
 
@@ -105,4 +107,6 @@ Local packages are ad-hoc signed and not notarized. The packaged update public k
 
 CI on `cdae13b` failed in `check`, `test-rune`, and `test-rust`. `vp check` rejected the four newly committed parity JSON files until they were formatted. `dtolnay/rust-toolchain@1.99.0` installed that toolchain without rustfmt, so `cargo fmt --all --check` failed before the Rune journeys ran. The six isolated PATH media journeys failed because fixture generation needs a full FFmpeg with lavfi and libx264. The fetched packaged pair has neither, and the GitHub macOS 26 runner image does not ship FFmpeg. Those journeys still remove every PATH directory that contains `ffmpeg` or `ffprobe`. They now resolve the full fixture encoder before that isolation and pass its absolute path to the child. CI installs Homebrew FFmpeg for fixture generation only.
 
-#118 stays open until Developer ID signing, notarization, a production Rune update key, VoiceOver, physical Intel, and a macOS 13 run are recorded. #119 still owns retiring the Tauri/React frontend.
+[CI run 50758913356](https://github.com/slovakian/opul/actions/runs/50758913356) on `3b6c874` passed on attempt 2, including `check`, `test-rune`, `test-rust`, both `test-e2e` shards, the Rune and Tauri DMG jobs, and `package-smoke`. Attempt 1 failed only because `test-e2e (1/2)` was cancelled with no runner assigned.
+
+Jason accepted the remaining #118 gate with ad-hoc signing. Notarization is deferred. Local and CI packages stay ad-hoc signed. The Rune update public key stays the development placeholder. VoiceOver, physical Intel, and a macOS 13 run remain unrecorded limitations. #119 still owns retiring the Tauri/React frontend.
