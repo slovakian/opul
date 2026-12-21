@@ -12,6 +12,18 @@ const EXIT: f32 = 0.15;
 const REDUCED_FADE: f32 = 0.15;
 
 pub fn horizontal(key: &str, bar: &BarView, filling: bool, reduced: bool, theme: &Theme) -> El {
+    horizontal_width(key, bar, filling, reduced, theme, BAR_W)
+}
+
+/// Same owned bar as [`horizontal`], stretched for surfaces such as the details sheet.
+pub fn horizontal_width(
+    key: &str,
+    bar: &BarView,
+    filling: bool,
+    reduced: bool,
+    theme: &Theme,
+    width: f32,
+) -> El {
     let value = if filling {
         Some(1.0)
     } else {
@@ -26,7 +38,7 @@ pub fn horizontal(key: &str, bar: &BarView, filling: bool, reduced: bool, theme:
         .key(key)
         .role("progressbar")
         .label(&bar.label)
-        .w(BAR_W)
+        .w(width)
         .h(BAR_H)
         .radius(2.0)
         .fill(theme.control)

@@ -1,12 +1,12 @@
 //! Live Download details in the owned right-hand sheet. Torrent files, trackers
 //! and ratio controls remain #112.
 use crate::backend::DownloadAction;
-use crate::components::{button, popover, progress, sheet};
+use crate::components::{button, popover, sheet};
+use crate::effects::horizontal_width;
 use crate::model::State;
+use crate::row::{BarMotion, BarView, CompletionPhase, description, row_view};
 use crate::theme::{BODY, CAPTION, NAME, Theme};
-use opul_core::{
-    MachineDownload, MachineDownloadState, MachineFormat, MachineSource, MachineWorkspace,
-};
+use opul_core::{MachineDownload, MachineFormat, MachineSource, MachineWorkspace};
 use rune::{El, col, row, text};
 
 const SHEET_WIDTH: f32 = 320.0;
@@ -34,7 +34,7 @@ pub fn overlay(state: &State, theme: &Theme, reduced: bool) -> Option<(El, El)> 
         },
         theme,
         |s: &mut State| s.close_details(),
-        body(state, workspace, download, theme),
+        body(state, workspace, download, theme, reduced),
     )
     .w(SHEET_WIDTH);
     if state.details_menu {
@@ -48,12 +48,22 @@ fn body(
     workspace: &MachineWorkspace,
     download: &MachineDownload,
     theme: &Theme,
+    reduced: bool,
 ) -> El {
     let folder = workspace
         .folders
         .iter()
         .find(|folder| folder.id == download.folder_id);
     let percent = (download.progress_millionths / 10_000).min(100);
+    let looking = state.rows.looking_for_peers(download, state.clock);
+    let status = description(download, looking);
+    let view = row_view(download, looking);
+    let bar = view.bar.unwrap_or_else(|| BarView {
+        value: (download.total_size > 0).then_some(percent as f32),
+        motion: BarMotion::Still,
+        label: format!("{percent}%"),
+    });
+    let filling = state.rows.completion(&download.id).phase == CompletionPhase::Filling;
     let mut content = col()
         .grow(1.0)
         .min_h(0.0)
@@ -73,17 +83,20 @@ fn body(
                         .wrap(),
                 )
                 .child(
-                    text(status_label(download))
+                    text(&status)
                         .key("details-status")
                         .role("status")
+                        .label(&status)
                         .font(CAPTION)
                         .color(theme.muted),
                 )
-                .child(progress(
+                .child(horizontal_width(
                     "details-progress",
-                    (download.total_size > 0)
-                        .then_some(download.progress_millionths as f32 / 1_000_000.0),
+                    &bar,
+                    filling,
+                    reduced,
                     theme,
+                    SHEET_WIDTH - 40.0,
                 ))
                 .child(
                     text(progress_caption(download, percent))
@@ -291,28 +304,6 @@ fn detail_row(label: &str, value: &str, theme: &Theme) -> El {
                 .color(theme.text)
                 .truncate(),
         )
-}
-
-fn status_label(download: &MachineDownload) -> String {
-    if let Some(waiting) = &download.waiting_label {
-        return waiting.clone();
-    }
-    match download.state {
-        MachineDownloadState::WaitingForVideoTools => "Waiting for video tools".into(),
-        MachineDownloadState::Queued => "Queued".into(),
-        MachineDownloadState::Starting => "Starting".into(),
-        MachineDownloadState::Fetching => "Downloading".into(),
-        MachineDownloadState::Processing => "Processing".into(),
-        MachineDownloadState::Verifying => "Verifying".into(),
-        MachineDownloadState::Seeding => "Seeding".into(),
-        MachineDownloadState::NotSeeding => "Not seeding".into(),
-        MachineDownloadState::CheckingFiles => "Checking files".into(),
-        MachineDownloadState::Pausing => "Pausing".into(),
-        MachineDownloadState::Paused => "Paused".into(),
-        MachineDownloadState::Finished => "Completed".into(),
-        MachineDownloadState::Failed => "Failed".into(),
-        MachineDownloadState::Cancelled => "Cancelled".into(),
-    }
 }
 
 fn progress_caption(download: &MachineDownload, percent: u32) -> String {
