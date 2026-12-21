@@ -1,5 +1,6 @@
 use crate::components::{button, checkbox, dialog, form_field, popover};
 use crate::destination::{self, folder_name};
+use crate::intake::{DownloadMode, DownloadType};
 use crate::model::{Overlay, State};
 use crate::theme::{BODY, CAPTION, Theme};
 use rune::{El, col, row, text};
@@ -8,6 +9,12 @@ pub fn overlays(state: &State, theme: &Theme) -> Vec<El> {
     let mut layers = Vec::new();
     if matches!(state.overlay, Some(Overlay::Destination)) {
         layers.push(destination_picker(state, theme));
+    }
+    if matches!(state.overlay, Some(Overlay::DownloadOptions)) {
+        layers.push(download_options(state, theme));
+    }
+    if state.uncertain.is_some() {
+        layers.push(download_type_dialog(state, theme));
     }
     if let Some(form) = &state.workspace_form {
         layers.push(workspace_dialog(state, form, theme));
@@ -440,6 +447,103 @@ fn confirm_folder_menu(state: &State, theme: &Theme) -> El {
         items,
         |s: &mut State| s.overlay = None,
     )
+}
+
+fn download_options(state: &State, theme: &Theme) -> El {
+    let mut items = Vec::new();
+    for (kind, label) in DownloadType::CHOICES {
+        let selected = state.download_type == kind;
+        items.push(
+            button(
+                intake_choice_key(kind),
+                label,
+                !state.busy(),
+                theme,
+                move |s: &mut State, _| s.choose_download_type(kind),
+            )
+            .role("menuitem")
+            .w_full()
+            .focus_selected(selected),
+        );
+    }
+    items.push(
+        button(
+            "open-torrent",
+            "Open .torrent",
+            !state.busy(),
+            theme,
+            |s: &mut State, tx| s.open_torrent(tx),
+        )
+        .w_full(),
+    );
+    popover(
+        "intake-options-menu",
+        "Download options",
+        "intake-options",
+        theme,
+        items,
+        |s: &mut State| s.overlay = None,
+    )
+}
+
+fn download_type_dialog(state: &State, theme: &Theme) -> El {
+    let mut body = Vec::new();
+    for mode in [
+        DownloadMode::Direct,
+        DownloadMode::Page,
+        DownloadMode::Torrent,
+    ] {
+        let selected = state.type_choice == Some(mode);
+        body.push(
+            button(
+                &format!(
+                    "uncertain-{}",
+                    mode.label().to_ascii_lowercase().replace(' ', "-")
+                ),
+                mode.label(),
+                !state.busy(),
+                theme,
+                move |s: &mut State, _| s.choose_uncertain_type(mode),
+            )
+            .w_full()
+            .focus_selected(selected),
+        );
+    }
+    body.push(
+        row()
+            .gap(8.0)
+            .child(button(
+                "uncertain-cancel",
+                "Cancel",
+                !state.busy(),
+                theme,
+                |s: &mut State, _| s.cancel_uncertain_type(),
+            ))
+            .child(button(
+                "uncertain-download",
+                "Download",
+                !state.busy() && state.type_choice.is_some(),
+                theme,
+                |s: &mut State, _| s.confirm_uncertain_type(),
+            )),
+    );
+    dialog(
+        "intake-type-dialog",
+        "Choose download type",
+        "This link could be a file, video, or torrent. Choose how to download it.",
+        theme,
+        body,
+        |s: &mut State| s.cancel_uncertain_type(),
+    )
+}
+
+fn intake_choice_key(kind: DownloadType) -> &'static str {
+    match kind {
+        DownloadType::Automatic => "intake-choice-automatic",
+        DownloadType::Direct => "intake-choice-file",
+        DownloadType::Page => "intake-choice-video",
+        DownloadType::Torrent => "intake-choice-torrent",
+    }
 }
 
 pub fn destination_control(state: &State, theme: &Theme) -> El {

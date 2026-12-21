@@ -573,24 +573,54 @@ fn actions(download: &MachineDownload, busy: bool, theme: &Theme) -> El {
     let id = &download.id;
     let mut actions = row().gap(6.0).center_y();
     let capabilities = &download.capabilities;
-    for (allowed, action, label) in [
-        (capabilities.can_pause, DownloadAction::Pause, "Pause"),
-        (capabilities.can_resume, DownloadAction::Resume, "Resume"),
-        (capabilities.can_cancel, DownloadAction::Cancel, "Cancel"),
-        (capabilities.can_retry, DownloadAction::Retry, "Retry"),
+    for (allowed, action, key, label) in [
+        (
+            capabilities.can_pause,
+            DownloadAction::Pause,
+            "pause",
+            "Pause",
+        ),
+        (
+            capabilities.can_resume,
+            DownloadAction::Resume,
+            "resume",
+            "Resume",
+        ),
+        (
+            capabilities.can_cancel,
+            DownloadAction::Cancel,
+            "cancel",
+            "Cancel",
+        ),
+        (
+            capabilities.can_retry,
+            DownloadAction::Retry,
+            "retry",
+            "Retry",
+        ),
+        (
+            capabilities.can_stop_seeding,
+            DownloadAction::StopSeeding,
+            "stop-seeding",
+            "Stop seeding",
+        ),
+        (
+            capabilities.can_start_seeding,
+            DownloadAction::StartSeeding,
+            "start-seeding",
+            "Start seeding",
+        ),
         (
             capabilities.can_remove,
             DownloadAction::Remove,
+            "remove",
             "Remove from list",
         ),
     ] {
         if allowed {
             let id = id.clone();
             actions = actions.child(button(
-                &format!(
-                    "{}-{id}",
-                    label.split_whitespace().next().unwrap().to_lowercase()
-                ),
+                &format!("{key}-{id}"),
                 label,
                 !busy,
                 theme,
@@ -610,5 +640,12 @@ fn size_label(download: &MachineDownload) -> String {
 }
 
 fn speed_label(download: &MachineDownload) -> String {
-    format!("{} B/s", download.download_rate)
+    if matches!(
+        download.state,
+        MachineDownloadState::Seeding | MachineDownloadState::CheckingFiles
+    ) {
+        format!("{} B/s", download.upload_rate)
+    } else {
+        format!("{} B/s", download.download_rate)
+    }
 }

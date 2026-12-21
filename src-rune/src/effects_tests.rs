@@ -292,6 +292,11 @@ fn live_pause_resume_and_error_keep_truthful_progress() {
     app.rt.paste("file:///etc/passwd");
     app.rt.frame(0.016);
     app.click("submit-download");
+    app.rt.frame(0.016);
+    assert!(app.rt.find("intake-type-dialog").is_some());
+    app.click("uncertain-file");
+    app.click("uncertain-download");
+    app.rt.frame(0.016);
     assert!(app.rt.state.error.is_some());
     assert!(has(&app, "command-error"));
     app.close();

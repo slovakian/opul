@@ -79,8 +79,8 @@ pub fn field(
 pub fn input(edit: &TextEdit, enabled: bool, theme: &Theme) -> El {
     let element = field(
         "direct-url",
-        "Direct file link",
-        "https://example.com/file.mp4",
+        "Download link",
+        "Paste a link, magnet, or torrent URL",
         edit,
         enabled,
         theme,

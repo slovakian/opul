@@ -4,8 +4,8 @@ use crate::paths::Paths;
 use crate::preferences::{DestinationPreferences, Preferences};
 use opul_core::{
     MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineWorkspaceDraft, MachineWorkspaceRequest,
-    OpulStateMachine,
+    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspaceDraft,
+    MachineWorkspaceRequest, OpulStateMachine,
 };
 use std::sync::{
     Arc, Condvar, Mutex,
@@ -21,11 +21,21 @@ pub enum DownloadAction {
     Cancel,
     Retry,
     Remove,
+    StartSeeding,
+    StopSeeding,
 }
 
 #[derive(Clone)]
 pub enum Command {
     Add(MachineMediaRequest),
+    AddTorrent(MachineTorrentRequest),
+    AddTorrentFile {
+        request_id: String,
+        workspace_id: String,
+        folder_id: String,
+        path: std::path::PathBuf,
+    },
+    AddVideo(MachineMediaRequest),
     Folder(MachineFolderRequest),
     DefaultFolder(MachineFolderRequest),
     RemoveFolder(MachineFolderRequest),
@@ -42,8 +52,31 @@ pub enum Command {
 
 impl Command {
     fn execute(self, machine: &OpulStateMachine) -> Result<MachineCommandReceipt, String> {
+        if let Self::AddTorrentFile {
+            request_id,
+            workspace_id,
+            folder_id,
+            path,
+        } = self
+        {
+            let bytes = read_torrent_file(&path)?;
+            return machine
+                .add_torrent(MachineTorrentRequest {
+                    request_id,
+                    expected_revision: None,
+                    workspace_id,
+                    folder_id,
+                    source: path.to_string_lossy().into_owned(),
+                    metainfo: Some(bytes),
+                    seed_ratio_limit: None,
+                })
+                .map_err(|error| error.to_string());
+        }
         let result = match self {
             Self::Add(request) => machine.add_direct_media(request),
+            Self::AddTorrent(request) => machine.add_torrent(request),
+            Self::AddTorrentFile { .. } => unreachable!("torrent files settle above"),
+            Self::AddVideo(request) => machine.add_video_page(request),
             Self::Folder(request) => machine.add_folder(request, false),
             Self::DefaultFolder(request) => machine.set_default_folder(request),
             Self::RemoveFolder(request) => machine.remove_folder(request, false),
@@ -60,6 +93,8 @@ impl Command {
                 DownloadAction::Resume => machine.resume_download(request),
                 DownloadAction::Cancel => machine.cancel_download(request),
                 DownloadAction::Retry => machine.retry_download(request),
+                DownloadAction::StartSeeding => machine.start_seeding(request),
+                DownloadAction::StopSeeding => machine.stop_seeding(request),
                 // Baseline Remove from list retains files. Trash is a separate future action.
                 DownloadAction::Remove => machine.remove_downloads(
                     request.request_id,
@@ -246,6 +281,20 @@ impl Backend {
             .join()
             .map_err(|_| "The library worker panicked.".to_string())?
     }
+}
+
+fn read_torrent_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file()
+        || metadata.len() > crate::intake::TORRENT_FILE_LIMIT
+        || !path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".torrent")
+    {
+        return Err("Choose a .torrent file smaller than 16 MB.".into());
+    }
+    std::fs::read(path).map_err(|error| error.to_string())
 }
 
 fn unopened_stopped() -> MachineSnapshot {

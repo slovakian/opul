@@ -5,6 +5,7 @@ mod details;
 mod dialogs;
 mod effects;
 mod fixtures;
+mod intake;
 mod library;
 mod library_prefs;
 mod library_view;

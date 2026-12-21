@@ -62,6 +62,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .center_y()
                 .child(input(&state.url, draft_enabled, &theme))
                 .child(button(
+                    "intake-options",
+                    "Download options",
+                    draft_enabled,
+                    &theme,
+                    |s: &mut State, _| {
+                        s.library_menu = None;
+                        s.overlay = Some(crate::model::Overlay::DownloadOptions);
+                    },
+                ))
+                .child(button(
                     "submit-download",
                     "Download",
                     !busy && state.snapshot.is_some() && !state.url.text.trim().is_empty(),

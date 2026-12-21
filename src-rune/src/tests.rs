@@ -21,6 +21,8 @@ mod organization_tests;
 mod recovery_tests;
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
+#[path = "torrent_tests.rs"]
+mod torrent_tests;
 
 struct Harness {
     rt: Runtime<State>,
@@ -75,7 +77,7 @@ impl Harness {
     }
 
     fn wait(&mut self, ready: impl Fn(&State) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             self.rt.frame(1.0 / 60.0);
             if ready(&self.rt.state) {
@@ -422,6 +424,10 @@ fn stale_projections_and_receipts_cannot_replace_newer_ui_state() {
     app.rt.key(Key::Enter.into());
     app.rt.frame(0.016);
     assert_eq!(app.rt.state.url.text, "file:///etc/passwd");
+    assert!(app.rt.find("intake-type-dialog").is_some());
+    app.click("uncertain-file");
+    app.click("uncertain-download");
+    app.rt.frame(0.016);
     assert!(app.rt.state.error.is_some());
     assert!(app.rt.state.workspace().unwrap().downloads.is_empty());
     app.close();

@@ -129,6 +129,11 @@ fn command_failure_retry_keeps_the_draft_and_focus() {
     app.click("submit-download");
     app.rt.frame(0.016);
     assert_eq!(app.rt.state.url.text, "file:///tmp/not-a-download");
+    assert!(app.rt.find("intake-type-dialog").is_some());
+    app.click("uncertain-file");
+    app.click("uncertain-download");
+    app.rt.frame(0.016);
+    assert_eq!(app.rt.state.url.text, "file:///tmp/not-a-download");
     assert_eq!(role(&app, "command-error"), Some("alert"));
     assert_eq!(
         labeled(&app, "retry-command").as_deref(),

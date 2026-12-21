@@ -1,5 +1,6 @@
 use crate::backend::{Client, Command, DownloadAction, Event};
 use crate::destination::{self, Destination};
+use crate::intake::{self, DownloadMode, DownloadType};
 use crate::library::{Display, ListStyle, StatusFilter};
 use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
@@ -9,8 +10,8 @@ use crate::theme::Look;
 use opul_core::{
     MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
     MachineFolderRequest, MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineWorkspace, MachineWorkspaceDraft,
-    MachineWorkspaceIcon, MachineWorkspaceIconKind, MachineWorkspaceRequest,
+    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspace,
+    MachineWorkspaceDraft, MachineWorkspaceIcon, MachineWorkspaceIconKind, MachineWorkspaceRequest,
 };
 use opul_core::{MachineGrouping, MachineLayout, MachineSort};
 use rune::{TextEdit, Tx};
@@ -28,6 +29,8 @@ pub enum Overlay {
     Destination,
     ConfirmWorkspace,
     ConfirmFolder,
+    DownloadOptions,
+    DownloadType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +171,17 @@ pub struct State {
     saw_recovery: bool,
     submitted_url: Option<String>,
     pending_confirm: Option<(String, String)>,
+    pub download_type: DownloadType,
+    pub uncertain: Option<String>,
+    pub type_choice: Option<DownloadMode>,
+    pending_submit: Option<PendingSubmit>,
+    failed_submit_mode: Option<DownloadMode>,
+}
+
+#[derive(Clone)]
+enum PendingSubmit {
+    Url { value: String, mode: DownloadMode },
+    TorrentFile { path: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,6 +227,11 @@ impl State {
             saw_recovery: false,
             submitted_url: None,
             pending_confirm: None,
+            download_type: DownloadType::Automatic,
+            uncertain: None,
+            type_choice: None,
+            pending_submit: None,
+            failed_submit_mode: None,
             look: Look::default(),
             reduced_motion: false,
             quitting: false,
@@ -757,6 +776,11 @@ impl State {
                     self.url = TextEdit::new("");
                 }
                 self.submitted_url = None;
+                self.pending_submit = None;
+                self.failed_submit_mode = None;
+                self.download_type = DownloadType::Automatic;
+                self.uncertain = None;
+                self.type_choice = None;
                 self.last_used = Some(workspace.clone());
                 self.temporary = Some(Destination {
                     workspace_id: workspace,
@@ -923,9 +947,122 @@ impl State {
         if self.busy() {
             return;
         }
-        if !self.valid_direct_url() {
+        let value = self.url.text.trim().to_string();
+        if value.is_empty() {
             return;
         }
+        let mode = self
+            .download_type
+            .mode()
+            .or_else(|| intake::download_mode(&value));
+        let Some(mode) = mode else {
+            self.uncertain = Some(value);
+            self.type_choice = None;
+            self.overlay = Some(Overlay::DownloadType);
+            return;
+        };
+        self.submit_mode(mode);
+    }
+
+    fn submit_mode(&mut self, mode: DownloadMode) {
+        if self.busy() {
+            return;
+        }
+        let value = self.url.text.trim().to_string();
+        if value.is_empty() {
+            return;
+        }
+        if let Err(error) = intake::valid_link(&value, mode) {
+            self.error = Some(error);
+            self.failed_action = Some(FailedAction::Submit);
+            self.failed_submit_mode = Some(mode);
+            self.focus_request = Some("direct-url");
+            return;
+        }
+        self.pending_submit = Some(PendingSubmit::Url { value, mode });
+        self.dispatch_pending();
+    }
+
+    pub fn choose_download_type(&mut self, kind: DownloadType) {
+        self.download_type = kind;
+        self.overlay = None;
+    }
+
+    pub fn choose_uncertain_type(&mut self, mode: DownloadMode) {
+        self.type_choice = Some(mode);
+    }
+
+    pub fn confirm_uncertain_type(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(value) = self.uncertain.clone() else {
+            return;
+        };
+        let Some(mode) = self.type_choice else {
+            return;
+        };
+        if let Err(error) = intake::valid_link(&value, mode) {
+            self.error = Some(error);
+            self.failed_action = Some(FailedAction::Submit);
+            self.failed_submit_mode = Some(mode);
+            self.focus_request = Some("direct-url");
+            self.uncertain = None;
+            self.type_choice = None;
+            self.overlay = None;
+            return;
+        }
+        self.uncertain = None;
+        self.type_choice = None;
+        self.overlay = None;
+        self.pending_submit = Some(PendingSubmit::Url { value, mode });
+        self.dispatch_pending();
+    }
+
+    pub fn cancel_uncertain_type(&mut self) {
+        self.uncertain = None;
+        self.type_choice = None;
+        self.overlay = None;
+        self.focus_request = Some("direct-url");
+    }
+
+    pub fn open_torrent(&mut self, tx: &mut Tx) {
+        if self.busy() {
+            return;
+        }
+        self.overlay = None;
+        tx.open_file(
+            rune::FileDialogOptions {
+                title: "Open a torrent".into(),
+                ..Default::default()
+            }
+            .filter("Torrent", &["torrent"]),
+            |state: &mut Self, result, _| match result {
+                Ok(Some(path)) => state.add_torrent_path(path),
+                Ok(None) => {}
+                Err(error) => state.error = Some(error.to_string()),
+            },
+        );
+    }
+
+    fn add_torrent_path(&mut self, path: PathBuf) {
+        if self.busy() {
+            return;
+        }
+        if let Some(error) = intake::torrent_file_error(&path) {
+            self.error = Some(error);
+            self.failed_action = None;
+            return;
+        }
+        if !path.is_file() {
+            self.error = Some("Choose a .torrent file smaller than 16 MB.".into());
+            return;
+        }
+        self.pending_submit = Some(PendingSubmit::TorrentFile { path });
+        self.dispatch_pending();
+    }
+
+    fn dispatch_pending(&mut self) {
         if let Some((workspace, folder)) = self.destination() {
             let workspace = workspace.id.clone();
             let folder = folder.id.clone();
@@ -933,26 +1070,6 @@ impl State {
             return;
         }
         self.open_destination_confirm();
-    }
-
-    fn valid_direct_url(&mut self) -> bool {
-        let value = self.url.text.trim();
-        match url::Url::parse(value) {
-            Ok(url)
-                if matches!(url.scheme(), "http" | "https")
-                    && url.host_str().is_some()
-                    && url.username().is_empty()
-                    && url.password().is_none() =>
-            {
-                true
-            }
-            _ => {
-                self.error = Some("Enter a direct HTTP or HTTPS file link.".into());
-                self.failed_action = Some(FailedAction::Submit);
-                self.focus_request = Some("direct-url");
-                false
-            }
-        }
     }
 
     fn open_destination_confirm(&mut self) {
@@ -1017,39 +1134,99 @@ impl State {
     }
 
     fn submit_to(&mut self, workspace_id: String, folder_id: String) {
-        let value = self.url.text.trim().to_string();
-        self.submitted_url = Some(value.clone());
-        let url = url::Url::parse(&value).expect("validated URL");
+        let Some(pending) = self.pending_submit.clone() else {
+            let value = self.url.text.trim().to_string();
+            let mode = self
+                .download_type
+                .mode()
+                .or_else(|| intake::download_mode(&value))
+                .unwrap_or(DownloadMode::Direct);
+            self.pending_submit = Some(PendingSubmit::Url { value, mode });
+            self.submit_to(workspace_id, folder_id);
+            return;
+        };
         let request_id = Uuid::new_v4().to_string();
-        let title = url
-            .path_segments()
-            .and_then(|mut parts| parts.next_back())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Download")
-            .to_string();
-        let request = MachineMediaRequest {
-            request_id: request_id.clone(),
-            expected_revision: None,
-            workspace_id: workspace_id.clone(),
-            folder_id: folder_id.clone(),
-            format: MachineFormat::Original,
-            policy: MachineMediaPolicy {
-                download_subtitles: false,
-                subtitle_languages: Vec::new(),
-                embed_subtitles: false,
-                write_thumbnail: false,
-                write_metadata: false,
-                filename_template: "%(title)s.%(ext)s".into(),
-                user_agent: None,
-            },
-            items: vec![MachineMediaItem {
-                url: url.to_string(),
-                title,
-                page_url: url.to_string(),
-                thumbnail_url: None,
-                extractor: None,
-                playlist_index: None,
-            }],
+        let command = match pending {
+            PendingSubmit::TorrentFile { path } => {
+                self.submitted_url = None;
+                Command::AddTorrentFile {
+                    request_id: request_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    folder_id: folder_id.clone(),
+                    path,
+                }
+            }
+            PendingSubmit::Url { value, mode } => {
+                self.submitted_url = Some(value.clone());
+                match mode {
+                    DownloadMode::Torrent => Command::AddTorrent(MachineTorrentRequest {
+                        request_id: request_id.clone(),
+                        expected_revision: None,
+                        workspace_id: workspace_id.clone(),
+                        folder_id: folder_id.clone(),
+                        source: value,
+                        metainfo: None,
+                        seed_ratio_limit: None,
+                    }),
+                    DownloadMode::Direct | DownloadMode::Page => {
+                        let url = url::Url::parse(&value).expect("validated URL");
+                        let title = url
+                            .path_segments()
+                            .and_then(|mut parts| parts.next_back())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Download")
+                            .to_string();
+                        let format = self
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snapshot| {
+                                snapshot
+                                    .workspaces
+                                    .iter()
+                                    .find(|workspace| workspace.id == workspace_id)
+                            })
+                            .map(|workspace| workspace.default_format)
+                            .unwrap_or(MachineFormat::Original);
+                        let request = MachineMediaRequest {
+                            request_id: request_id.clone(),
+                            expected_revision: None,
+                            workspace_id: workspace_id.clone(),
+                            folder_id: folder_id.clone(),
+                            format: if mode == DownloadMode::Page {
+                                format
+                            } else {
+                                MachineFormat::Original
+                            },
+                            policy: MachineMediaPolicy {
+                                download_subtitles: false,
+                                subtitle_languages: Vec::new(),
+                                embed_subtitles: false,
+                                write_thumbnail: false,
+                                write_metadata: false,
+                                filename_template: "%(title)s.%(ext)s".into(),
+                                user_agent: None,
+                            },
+                            items: vec![MachineMediaItem {
+                                url: url.to_string(),
+                                title: if mode == DownloadMode::Page {
+                                    url.to_string()
+                                } else {
+                                    title
+                                },
+                                page_url: url.to_string(),
+                                thumbnail_url: None,
+                                extractor: None,
+                                playlist_index: None,
+                            }],
+                        };
+                        if mode == DownloadMode::Page {
+                            Command::AddVideo(request)
+                        } else {
+                            Command::Add(request)
+                        }
+                    }
+                }
+            }
         };
         self.send(
             request_id,
@@ -1057,7 +1234,7 @@ impl State {
                 workspace: workspace_id,
                 folder: folder_id,
             },
-            Command::Add(request),
+            command,
         );
     }
 
@@ -1625,6 +1802,8 @@ impl State {
             DownloadAction::Cancel => download.capabilities.can_cancel,
             DownloadAction::Retry => download.capabilities.can_retry,
             DownloadAction::Remove => download.capabilities.can_remove,
+            DownloadAction::StartSeeding => download.capabilities.can_start_seeding,
+            DownloadAction::StopSeeding => download.capabilities.can_stop_seeding,
         };
         if !allowed {
             return;
@@ -1671,7 +1850,13 @@ impl State {
             return;
         };
         match failed {
-            FailedAction::Submit => self.submit(),
+            FailedAction::Submit => {
+                if let Some(mode) = self.failed_submit_mode {
+                    self.submit_mode(mode);
+                } else {
+                    self.submit();
+                }
+            }
             FailedAction::Command {
                 purpose: Purpose::Recover,
                 ..
@@ -1685,7 +1870,11 @@ impl State {
                 }
                 let id = Uuid::new_v4().to_string();
                 match command.as_mut() {
-                    Command::Add(request) => request.request_id = id.clone(),
+                    Command::Add(request) | Command::AddVideo(request) => {
+                        request.request_id = id.clone();
+                    }
+                    Command::AddTorrent(request) => request.request_id = id.clone(),
+                    Command::AddTorrentFile { request_id, .. } => *request_id = id.clone(),
                     Command::Folder(request)
                     | Command::DefaultFolder(request)
                     | Command::RemoveFolder(request) => request.request_id = id.clone(),
