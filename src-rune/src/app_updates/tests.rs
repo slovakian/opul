@@ -1,4 +1,4 @@
-use super::source::{detect_install_blocker, replace_bundle, verify_signature};
+use super::source::{detect_install_blocker, extract_archive, replace_bundle, verify_signature};
 use super::*;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -509,4 +509,194 @@ fn a_signed_archive_replaces_a_throwaway_bundle_and_a_bad_archive_restores_it() 
         fs::read_to_string(broken.join("Contents/Resources/version.txt")).unwrap(),
         "keep-me"
     );
+}
+
+fn gzip_tar_with_raw_entry(
+    path: &[u8],
+    payload: &[u8],
+    entry_type: tar::EntryType,
+    link_name: Option<&[u8]>,
+) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    {
+        let encoder = flate2::write::GzEncoder::new(&mut encoded, flate2::Compression::default());
+        let mut tar = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(payload.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(entry_type);
+        {
+            let name = &mut header.as_old_mut().name;
+            name.fill(0);
+            name[..path.len()].copy_from_slice(path);
+        }
+        if let Some(link_name) = link_name {
+            let link = &mut header.as_old_mut().linkname;
+            link.fill(0);
+            link[..link_name.len()].copy_from_slice(link_name);
+        }
+        header.set_cksum();
+        tar.append(&header, payload).unwrap();
+        tar.finish().unwrap();
+    }
+    encoded
+}
+
+#[test]
+fn extract_archive_writes_regular_files_and_directories() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("staging");
+    fs::create_dir_all(&destination).unwrap();
+    extract_archive(&archive_with_marker("0.2.0"), &destination).unwrap();
+    assert_eq!(
+        fs::read_to_string(destination.join("Opul Rune.app/Contents/Resources/version.txt"))
+            .unwrap(),
+        "0.2.0"
+    );
+}
+
+#[test]
+fn extract_archive_rejects_absolute_and_escaping_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("staging");
+    fs::create_dir_all(&destination).unwrap();
+    let escaped = root.path().join("escaped.txt");
+    let absolute = escaped.to_string_lossy();
+    let absolute_archive =
+        gzip_tar_with_raw_entry(absolute.as_bytes(), b"pwned", tar::EntryType::Regular, None);
+    assert_eq!(
+        extract_archive(&absolute_archive, &destination).unwrap_err(),
+        "The update archive contained an unsafe path."
+    );
+    assert!(!escaped.exists());
+
+    let parent_archive =
+        gzip_tar_with_raw_entry(b"../escaped.txt", b"pwned", tar::EntryType::Regular, None);
+    assert_eq!(
+        extract_archive(&parent_archive, &destination).unwrap_err(),
+        "The update archive contained an unsafe path."
+    );
+    assert!(!escaped.exists());
+
+    let nested_archive = gzip_tar_with_raw_entry(
+        b"Opul Rune.app/../../escaped.txt",
+        b"pwned",
+        tar::EntryType::Regular,
+        None,
+    );
+    assert_eq!(
+        extract_archive(&nested_archive, &destination).unwrap_err(),
+        "The update archive contained an unsafe path."
+    );
+    assert!(!escaped.exists());
+}
+
+#[test]
+fn extract_archive_rejects_links_and_device_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("staging");
+    fs::create_dir_all(&destination).unwrap();
+
+    let symlink = gzip_tar_with_raw_entry(
+        b"Opul Rune.app/Contents/MacOS/opul-rune",
+        b"",
+        tar::EntryType::Symlink,
+        Some(b"/tmp/escaped"),
+    );
+    assert_eq!(
+        extract_archive(&symlink, &destination).unwrap_err(),
+        "The update archive contained an unsupported entry."
+    );
+
+    let hardlink = gzip_tar_with_raw_entry(
+        b"Opul Rune.app/Contents/Resources/version.txt",
+        b"",
+        tar::EntryType::Link,
+        Some(b"Opul Rune.app/Contents/MacOS/opul-rune"),
+    );
+    assert_eq!(
+        extract_archive(&hardlink, &destination).unwrap_err(),
+        "The update archive contained an unsupported entry."
+    );
+
+    let device = gzip_tar_with_raw_entry(
+        b"Opul Rune.app/Contents/Resources/null",
+        b"",
+        tar::EntryType::Char,
+        None,
+    );
+    assert_eq!(
+        extract_archive(&device, &destination).unwrap_err(),
+        "The update archive contained an unsupported entry."
+    );
+}
+
+fn write_packaged_identity(
+    resources: &Path,
+    application: &str,
+    identifier: &str,
+    feed: &str,
+    nightly_feed: &str,
+) {
+    fs::create_dir_all(resources).unwrap();
+    fs::write(
+        resources.join("rune-update.json"),
+        format!(
+            r#"{{
+  "application": "{application}",
+  "identifier": "{identifier}",
+  "version": "1.2.3",
+  "feed": "{feed}",
+  "nightly_feed": "{nightly_feed}",
+  "pubkey": "packaged-test-key"
+}}"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn identity_discover_selects_stable_and_nightly_packaged_feeds() {
+    assert!(
+        std::env::var_os("OPUL_RUNE_CHANNEL").is_none(),
+        "OPUL_RUNE_CHANNEL would override packaged channel detection"
+    );
+    assert!(
+        std::env::var_os("OPUL_RUNE_UPDATE_FEED").is_none(),
+        "OPUL_RUNE_UPDATE_FEED would override packaged feed selection"
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let stable_resources = root.path().join("stable");
+    write_packaged_identity(
+        &stable_resources,
+        "Opul Rune",
+        "com.opul.rune",
+        "https://example.test/stable.json",
+        "https://example.test/nightly.json",
+    );
+    let stable = Identity::discover(Some(&stable_resources));
+    assert_eq!(stable.channel, ReleaseChannel::Stable);
+    assert_eq!(stable.feed, "https://example.test/stable.json");
+    if std::env::var_os("OPUL_RUNE_VERSION").is_none() {
+        assert_eq!(stable.version, "1.2.3");
+    }
+    if std::env::var_os("OPUL_RUNE_UPDATE_PUBKEY").is_none() {
+        assert_eq!(stable.pubkey, "packaged-test-key");
+    }
+
+    let nightly_resources = root.path().join("nightly");
+    write_packaged_identity(
+        &nightly_resources,
+        "Opul Rune Nightly",
+        "com.opul.rune.nightly",
+        "https://example.test/stable.json",
+        "https://example.test/nightly.json",
+    );
+    let nightly = Identity::discover(Some(&nightly_resources));
+    assert_eq!(nightly.channel, ReleaseChannel::Nightly);
+    assert_eq!(nightly.feed, "https://example.test/nightly.json");
+    if std::env::var_os("OPUL_RUNE_VERSION").is_none() {
+        assert_eq!(nightly.version, "1.2.3");
+    }
 }

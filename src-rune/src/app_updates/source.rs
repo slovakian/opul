@@ -1,6 +1,6 @@
 //! HTTP feed, minisign verification, and in-place bundle replacement for Rune.
 
-use super::{Clock, InstallBlocker, Progress, ReleaseChannel, UpdateSource};
+use super::{Clock, InstallBlocker, Progress, ReleaseChannel, UpdateSource, is_newer};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -244,16 +244,6 @@ fn platform_key() -> &'static str {
     }
 }
 
-fn is_newer(candidate: &str, current: &str) -> bool {
-    match (
-        semver::Version::parse(candidate),
-        semver::Version::parse(current),
-    ) {
-        (Ok(candidate), Ok(current)) => candidate > current,
-        _ => candidate != current,
-    }
-}
-
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
@@ -362,23 +352,24 @@ pub fn replace_bundle(bundle: &Path, archive: &[u8]) -> Result<(), String> {
     }
 }
 
-fn extract_archive(archive: &[u8], destination: &Path) -> Result<(), String> {
+pub(crate) fn extract_archive(archive: &[u8], destination: &Path) -> Result<(), String> {
     let decoder = flate2::read::GzDecoder::new(archive);
     let mut tar = tar::Archive::new(decoder);
     for entry in tar.entries().map_err(|error| error.to_string())? {
         let mut entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path().map_err(|error| error.to_string())?;
-        if path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
+        if archive_path_is_unsafe(&path) {
             return Err("The update archive contained an unsafe path.".into());
+        }
+        let entry_type = entry.header().entry_type();
+        if !entry_type.is_dir() && !entry_type.is_file() {
+            return Err("The update archive contained an unsupported entry.".into());
         }
         let output = destination.join(&path);
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        if entry.header().entry_type().is_dir() {
+        if entry_type.is_dir() {
             fs::create_dir_all(&output).map_err(|error| error.to_string())?;
             continue;
         }
@@ -399,6 +390,17 @@ fn extract_archive(archive: &[u8], destination: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn archive_path_is_unsafe(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    })
 }
 
 fn find_extracted_bundle(staging: &Path) -> Option<PathBuf> {

@@ -6,8 +6,7 @@ mod source;
 pub use source::{HttpSource, Identity, SystemClock};
 
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -281,18 +280,7 @@ impl AppUpdates {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let temporary = path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(stored).map_err(|error| error.to_string())?;
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&temporary)
-            .map_err(|error| error.to_string())?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| error.to_string())?;
-        fs::rename(&temporary, path).map_err(|error| error.to_string())
+        crate::preferences::write_json(path, stored)
     }
 
     /// Updates the stored choices, keeping memory and disk in step.
@@ -490,7 +478,12 @@ impl AppUpdates {
             return Ok(None);
         }
         let version = version.clone();
-        if !is_newer(&version, live.stored.notified_version.as_deref()) {
+        if live
+            .stored
+            .notified_version
+            .as_deref()
+            .is_some_and(|notified| !is_newer(&version, notified))
+        {
             return Ok(None);
         }
         self.commit(&mut live, |stored| {
@@ -507,16 +500,13 @@ impl AppUpdates {
     }
 }
 
-fn is_newer(version: &str, notified: Option<&str>) -> bool {
-    let Some(notified) = notified else {
-        return true;
-    };
+pub(crate) fn is_newer(candidate: &str, current: &str) -> bool {
     match (
-        semver::Version::parse(version),
-        semver::Version::parse(notified),
+        semver::Version::parse(candidate),
+        semver::Version::parse(current),
     ) {
-        (Ok(version), Ok(notified)) => version > notified,
-        _ => version != notified,
+        (Ok(candidate), Ok(current)) => candidate > current,
+        _ => candidate != current,
     }
 }
 
