@@ -125,6 +125,17 @@ impl Harness {
                 if inert || hits_key(&self.rt, key, x, y) {
                     break (x, y);
                 }
+            } else if let Some((x, y)) = self.rt.find(key) {
+                let dy = if y >= 760.0 {
+                    -96.0
+                } else if y < 0.0 {
+                    96.0
+                } else {
+                    0.0
+                };
+                if dy != 0.0 {
+                    self.rt.wheel(x.clamp(8.0, 1172.0), 380.0, dy);
+                }
             }
             assert!(
                 Instant::now() < deadline,

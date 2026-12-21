@@ -49,6 +49,10 @@ pub enum Command {
         replacement: Option<MachineWorkspaceRequest>,
     },
     Download(MachineDownloadCommand, DownloadAction),
+    SetSeedRatio {
+        request: MachineDownloadCommand,
+        limit: Option<f64>,
+    },
     Recover,
 }
 
@@ -106,6 +110,7 @@ impl Command {
                     false,
                 ),
             },
+            Self::SetSeedRatio { request, limit } => machine.set_seed_ratio(request, limit),
         };
         result.map_err(|e| e.to_string())
     }

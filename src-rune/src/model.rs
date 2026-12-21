@@ -12,7 +12,7 @@ use crate::theme::Look;
 use opul_core::{
     MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
     MachineFolderRequest, MachineFormat, MachineMediaItem, MachineMediaPolicy, MachineMediaRequest,
-    MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspace,
+    MachineSessionState, MachineSnapshot, MachineSource, MachineTorrentRequest, MachineWorkspace,
     MachineWorkspaceAppearanceRequest, MachineWorkspaceDraft, MachineWorkspaceIcon,
     MachineWorkspaceIconKind, MachineWorkspaceRequest, WorkspaceAppearance,
 };
@@ -168,6 +168,12 @@ pub struct State {
     pub details_menu: bool,
     pub copied_source: bool,
     pub last_reveal: Option<String>,
+    pub last_opened_tracker: Option<String>,
+    pub seed_ratio: TextEdit,
+    pub seed_ratio_seen: String,
+    pub seed_ratio_error: Option<String>,
+    pub details_files_open: bool,
+    pub details_trackers_open: bool,
     restore_focus: Option<String>,
     pub error: Option<String>,
     pub startup_error: Option<String>,
@@ -242,6 +248,12 @@ impl State {
             details_menu: false,
             copied_source: false,
             last_reveal: None,
+            last_opened_tracker: None,
+            seed_ratio: TextEdit::new(""),
+            seed_ratio_seen: String::new(),
+            seed_ratio_error: None,
+            details_files_open: false,
+            details_trackers_open: false,
             restore_focus: None,
             error: None,
             startup_error: None,
@@ -1111,6 +1123,8 @@ impl State {
             let restore = self.details_focus_return();
             self.close_details();
             self.restore_focus = Some(restore);
+        } else {
+            self.sync_seed_ratio();
         }
         self.sync_destination();
         let before = self.expansion.desired.clone();
@@ -2319,15 +2333,126 @@ impl State {
         self.selected_download = Some(download_id);
         self.details_menu = false;
         self.copied_source = false;
+        self.details_files_open = false;
+        self.details_trackers_open = false;
+        self.seed_ratio_error = None;
         self.overlay = None;
         self.library_menu = None;
         self.navigation_open = false;
+        self.seed_ratio_seen.clear();
+        self.sync_seed_ratio();
     }
 
     pub fn close_details(&mut self) {
         self.selected_download = None;
         self.details_menu = false;
         self.copied_source = false;
+        self.details_files_open = false;
+        self.details_trackers_open = false;
+        self.seed_ratio = TextEdit::new("");
+        self.seed_ratio_seen.clear();
+        self.seed_ratio_error = None;
+    }
+
+    fn sync_seed_ratio(&mut self) {
+        let Some(id) = self.selected_download.clone() else {
+            return;
+        };
+        let Some(download) = self.download(&id) else {
+            return;
+        };
+        if download.source != MachineSource::Torrent {
+            return;
+        }
+        let saved = download
+            .seed_ratio_limit
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if self.seed_ratio_seen != saved {
+            self.seed_ratio_seen = saved.clone();
+            self.seed_ratio = TextEdit::new(&saved);
+            self.seed_ratio_error = None;
+        }
+    }
+
+    pub fn save_seed_ratio(&mut self) {
+        if self.busy() {
+            return;
+        }
+        let Some(download_id) = self.selected_download.clone() else {
+            return;
+        };
+        let Some(download) = self.download(&download_id) else {
+            self.close_details();
+            return;
+        };
+        if download.source != MachineSource::Torrent {
+            return;
+        }
+        let editable = download.capabilities.can_stop_seeding
+            || download.capabilities.can_start_seeding
+            || download.capabilities.can_pause
+            || download.capabilities.can_resume;
+        if !editable {
+            return;
+        }
+        let trimmed = self.seed_ratio.text.trim().to_string();
+        let limit = if trimmed.is_empty() {
+            None
+        } else {
+            match trimmed.parse::<f64>() {
+                Ok(value) if value.is_finite() && value > 0.0 => Some(value),
+                _ => {
+                    self.seed_ratio_error = Some(
+                        "Enter a positive ratio, or leave the field empty to keep seeding.".into(),
+                    );
+                    return;
+                }
+            }
+        };
+        self.seed_ratio_error = None;
+        let request_id = Uuid::new_v4().to_string();
+        self.send(
+            request_id.clone(),
+            Purpose::Control,
+            Command::SetSeedRatio {
+                request: MachineDownloadCommand {
+                    request_id,
+                    expected_revision: None,
+                    download_id,
+                },
+                limit,
+            },
+        );
+    }
+
+    pub fn toggle_details_files(&mut self) {
+        if self.selected_download.is_some() {
+            self.details_files_open = !self.details_files_open;
+        }
+    }
+
+    pub fn toggle_details_trackers(&mut self) {
+        if self.selected_download.is_some() {
+            self.details_trackers_open = !self.details_trackers_open;
+        }
+    }
+
+    pub fn open_tracker(&mut self, download_id: &str, tracker: &str, tx: &mut Tx) {
+        let Some(download) = self.download(download_id) else {
+            self.close_details();
+            return;
+        };
+        if self.selected_download.as_deref() != Some(download_id)
+            || !download.trackers.iter().any(|item| item == tracker)
+        {
+            return;
+        }
+        self.last_opened_tracker = Some(tracker.to_string());
+        let web_tracker = tracker.starts_with("http://") || tracker.starts_with("https://");
+        if web_tracker && let Err(error) = tx.open_url(tracker) {
+            self.error = Some(error.to_string());
+        }
     }
 
     pub fn copy_source(&mut self, download_id: &str, tx: &mut Tx) {
@@ -2460,6 +2585,7 @@ impl State {
                     Command::SetAppearance(request) => request.request_id = id.clone(),
                     Command::DeleteWorkspace { request_id, .. } => *request_id = id.clone(),
                     Command::Download(request, _) => request.request_id = id.clone(),
+                    Command::SetSeedRatio { request, .. } => request.request_id = id.clone(),
                     Command::Recover => {}
                 }
                 self.send(id, purpose, *command);

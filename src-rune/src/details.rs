@@ -1,7 +1,7 @@
-//! Live Download details in the owned right-hand sheet. Torrent files, trackers
-//! and ratio controls remain #112.
+//! Live Download details in the owned right-hand sheet, including torrent files,
+//! trackers, ratio, and Start/Stop seeding.
 use crate::backend::DownloadAction;
-use crate::components::{button, popover, sheet};
+use crate::components::{button, form_field, popover, sheet};
 use crate::effects::horizontal_width;
 use crate::model::State;
 use crate::row::{BarMotion, BarView, CompletionPhase, description, row_view};
@@ -115,6 +115,16 @@ fn body(
                 .padding(20.0),
         );
     }
+    if let Some(error) = &state.error {
+        content = content.child(
+            text(error)
+                .key("details-command-error")
+                .role("alert")
+                .font(CAPTION)
+                .color(theme.danger)
+                .padding(20.0),
+        );
+    }
     let mut metadata = col().padding(20.0).gap(10.0);
     metadata = metadata.child(detail_row("Workspace", &workspace.name, theme));
     metadata = metadata.child(detail_row("Source", source_name(download.source), theme));
@@ -138,40 +148,39 @@ fn body(
             theme,
         ));
     }
+    if download.source == MachineSource::Torrent {
+        if download.download_rate == 0 {
+            metadata = metadata.child(detail_row(
+                "Download speed",
+                &format!("{}/s", bytes(download.download_rate)),
+                theme,
+            ));
+        }
+        metadata = metadata.child(detail_row(
+            "Uploaded",
+            &bytes(download.bytes_uploaded),
+            theme,
+        ));
+        metadata = metadata.child(detail_row(
+            "Upload speed",
+            &format!("{}/s", bytes(download.upload_rate)),
+            theme,
+        ));
+        metadata = metadata.child(detail_row(
+            "Share ratio",
+            &format!("{:.2}", download.seed_ratio),
+            theme,
+        ));
+        metadata = metadata.child(keyed_detail_row(
+            "details-peers",
+            "Peers / seeds",
+            &format!("{} / {}", download.peers, download.seeds),
+            theme,
+        ));
+    }
     content = content.child(metadata);
     let mut actions = col().padding(20.0).gap(8.0);
-    for (allowed, action, label, key) in [
-        (
-            download.capabilities.can_pause,
-            DownloadAction::Pause,
-            "Pause",
-            "details-pause",
-        ),
-        (
-            download.capabilities.can_resume,
-            DownloadAction::Resume,
-            "Resume",
-            "details-resume",
-        ),
-        (
-            download.capabilities.can_cancel,
-            DownloadAction::Cancel,
-            "Cancel",
-            "details-cancel",
-        ),
-        (
-            download.capabilities.can_retry,
-            DownloadAction::Retry,
-            "Retry",
-            "details-retry",
-        ),
-        (
-            download.capabilities.can_remove,
-            DownloadAction::Remove,
-            "Remove from list",
-            "details-remove",
-        ),
-    ] {
+    for (allowed, action, label, key) in sheet_actions(download) {
         if allowed {
             let id = download.id.clone();
             actions = actions.child(button(
@@ -222,7 +231,225 @@ fn body(
         theme,
         |s: &mut State, _| s.details_menu = true,
     ));
-    content.child(actions)
+    content = content.child(actions);
+    if download.source == MachineSource::Torrent {
+        content = content.child(torrent_controls(state, download, theme));
+        content = content.child(torrent_files(state, download, theme));
+        content = content.child(torrent_trackers(state, download, theme));
+    }
+    content
+}
+
+fn sheet_actions(
+    download: &MachineDownload,
+) -> [(bool, DownloadAction, &'static str, &'static str); 7] {
+    [
+        (
+            download.capabilities.can_pause,
+            DownloadAction::Pause,
+            "Pause",
+            "details-pause",
+        ),
+        (
+            download.capabilities.can_resume,
+            DownloadAction::Resume,
+            "Resume",
+            "details-resume",
+        ),
+        (
+            download.capabilities.can_cancel,
+            DownloadAction::Cancel,
+            "Cancel",
+            "details-cancel",
+        ),
+        (
+            download.capabilities.can_retry,
+            DownloadAction::Retry,
+            "Retry",
+            "details-retry",
+        ),
+        (
+            download.capabilities.can_stop_seeding,
+            DownloadAction::StopSeeding,
+            "Stop seeding",
+            "details-stop-seeding",
+        ),
+        (
+            download.capabilities.can_start_seeding,
+            DownloadAction::StartSeeding,
+            "Start seeding",
+            "details-start-seeding",
+        ),
+        (
+            download.capabilities.can_remove,
+            DownloadAction::Remove,
+            "Remove from list",
+            "details-remove",
+        ),
+    ]
+}
+
+fn torrent_controls(state: &State, download: &MachineDownload, theme: &Theme) -> El {
+    let editable = download.capabilities.can_stop_seeding
+        || download.capabilities.can_start_seeding
+        || download.capabilities.can_pause
+        || download.capabilities.can_resume;
+    let mut section = col().padding(20.0).gap(8.0).child(
+        text("Stop seeding at ratio")
+            .key("details-ratio-label")
+            .font(CAPTION)
+            .color(theme.muted),
+    );
+    section = section.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(form_field(
+                "details-ratio-limit",
+                "Stop seeding at ratio",
+                &state.seed_ratio,
+                "Unlimited",
+                editable && !state.busy(),
+                theme,
+                |s: &mut State| &mut s.seed_ratio,
+                |s: &mut State, _| s.save_seed_ratio(),
+            ))
+            .child(button(
+                "details-ratio-save",
+                "Save",
+                editable && !state.busy(),
+                theme,
+                |s: &mut State, _| s.save_seed_ratio(),
+            )),
+    );
+    section = section.child(
+        text("Leave empty to keep seeding.")
+            .key("details-ratio-help")
+            .font(CAPTION)
+            .color(theme.muted),
+    );
+    if let Some(error) = &state.seed_ratio_error {
+        section = section.child(
+            text(error)
+                .key("details-ratio-error")
+                .role("alert")
+                .font(CAPTION)
+                .color(theme.danger),
+        );
+    }
+    section
+}
+
+fn torrent_files(state: &State, download: &MachineDownload, theme: &Theme) -> El {
+    let mut section = col().padding(20.0).gap(8.0);
+    if download.files.is_empty() {
+        return section.child(
+            text("File information is not available yet.")
+                .key("details-files")
+                .font(CAPTION)
+                .color(theme.muted),
+        );
+    }
+    if download.files.len() == 1 {
+        let file = &download.files[0];
+        return section
+            .child(
+                text(&file.path)
+                    .key("details-file-0")
+                    .label(&file.path)
+                    .font(BODY)
+                    .color(theme.text)
+                    .truncate(),
+            )
+            .child(
+                text(bytes(file.size))
+                    .key("details-file-0-size")
+                    .font(CAPTION)
+                    .color(theme.muted),
+            );
+    }
+    let open = state.details_files_open;
+    section = section.child(
+        button(
+            "details-files",
+            &format!("{} files", download.files.len()),
+            true,
+            theme,
+            |s: &mut State, _| s.toggle_details_files(),
+        )
+        .expanded(open),
+    );
+    if open {
+        for file in &download.files {
+            section = section.child(
+                row()
+                    .w_full()
+                    .justify_between()
+                    .gap(12.0)
+                    .child(
+                        text(&file.path)
+                            .key(format!("details-file-{}", file.index))
+                            .label(&file.path)
+                            .font(BODY)
+                            .color(theme.text)
+                            .truncate(),
+                    )
+                    .child(
+                        text(bytes(file.size))
+                            .key(format!("details-file-{}-size", file.index))
+                            .font(CAPTION)
+                            .color(theme.muted),
+                    ),
+            );
+        }
+    }
+    section
+}
+
+fn torrent_trackers(state: &State, download: &MachineDownload, theme: &Theme) -> El {
+    let mut section = col().padding(20.0).gap(8.0);
+    if download.trackers.is_empty() {
+        return section.child(
+            text("No tracker information yet.")
+                .key("details-trackers")
+                .font(CAPTION)
+                .color(theme.muted),
+        );
+    }
+    if download.trackers.len() == 1 {
+        return section.child(tracker_button(download, &download.trackers[0], 0, theme));
+    }
+    let open = state.details_trackers_open;
+    section = section.child(
+        button(
+            "details-trackers",
+            &format!("{} trackers", download.trackers.len()),
+            true,
+            theme,
+            |s: &mut State, _| s.toggle_details_trackers(),
+        )
+        .expanded(open),
+    );
+    if open {
+        for (index, tracker) in download.trackers.iter().enumerate() {
+            section = section.child(tracker_button(download, tracker, index, theme));
+        }
+    }
+    section
+}
+
+fn tracker_button(download: &MachineDownload, tracker: &str, index: usize, theme: &Theme) -> El {
+    let id = download.id.clone();
+    let url = tracker.to_string();
+    button(
+        &format!("details-tracker-{index}"),
+        tracker,
+        true,
+        theme,
+        move |s: &mut State, tx| s.open_tracker(&id, &url, tx),
+    )
+    .w_full()
 }
 
 fn actions_popover(state: &State, download: &MachineDownload, theme: &Theme) -> El {
@@ -251,6 +478,18 @@ fn actions_popover(state: &State, download: &MachineDownload, theme: &Theme) -> 
             DownloadAction::Retry,
             "Retry",
             "details-menu-retry",
+        ),
+        (
+            download.capabilities.can_stop_seeding,
+            DownloadAction::StopSeeding,
+            "Stop seeding",
+            "details-menu-stop-seeding",
+        ),
+        (
+            download.capabilities.can_start_seeding,
+            DownloadAction::StartSeeding,
+            "Start seeding",
+            "details-menu-start-seeding",
         ),
         (
             download.capabilities.can_remove,
@@ -289,21 +528,21 @@ fn actions_popover(state: &State, download: &MachineDownload, theme: &Theme) -> 
 }
 
 fn detail_row(label: &str, value: &str, theme: &Theme) -> El {
+    keyed_detail_row(
+        &format!("details-{}", label.to_lowercase().replace(' ', "-")),
+        label,
+        value,
+        theme,
+    )
+}
+
+fn keyed_detail_row(key: &str, label: &str, value: &str, theme: &Theme) -> El {
     row()
         .w_full()
         .justify_between()
         .gap(16.0)
         .child(text(label).font(CAPTION).color(theme.muted))
-        .child(
-            text(value)
-                .key(format!(
-                    "details-{}",
-                    label.to_lowercase().replace(' ', "-")
-                ))
-                .font(BODY)
-                .color(theme.text)
-                .truncate(),
-        )
+        .child(text(value).key(key).font(BODY).color(theme.text).truncate())
 }
 
 fn progress_caption(download: &MachineDownload, percent: u32) -> String {

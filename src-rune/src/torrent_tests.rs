@@ -1,7 +1,10 @@
 //! Isolated torrent intake, controls, persistence, and shutdown through the Rune interface.
 use super::*;
 use crate::intake::{DownloadMode, download_mode};
-use opul_core::{MachineDownloadState, MachineHoldCause, MachineSessionState, MachineSource};
+use opul_core::{
+    MachineCapabilities, MachineDownload, MachineDownloadState, MachineHoldCause,
+    MachineSessionState, MachineSource, MachineTorrentFile,
+};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -47,8 +50,9 @@ fn magnet_intake_downloads_from_a_local_peer_and_survives_restart() {
     app.click(&format!("name-{id}"));
     assert!(app.rt.find("details-sheet").is_some());
     assert!(app.rt.find("details-status").is_some());
-    assert!(app.rt.find("details-ratio").is_none());
-    assert!(app.rt.find("details-trackers").is_none());
+    assert!(app.rt.find("details-share-ratio").is_some());
+    assert!(app.rt.find("details-peers").is_some());
+    assert!(app.rt.find("details-ratio-limit").is_some());
     app.click("close-details");
     assert!(app.rt.find("details-sheet").is_none());
     let output = PathBuf::from(download.output_path.clone().expect("output"));
@@ -334,6 +338,303 @@ fn quit_stops_in_progress_torrent_work() {
     app.close();
 }
 
+#[test]
+fn torrent_fixture_sheet_shows_files_trackers_and_handles_invalid_ratio() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let folder_id = app.rt.state.workspace().unwrap().folders[0].id.clone();
+    inject_download(
+        &mut app,
+        torrent_fixture(
+            "fixture-torrent",
+            &folder_id,
+            MachineDownloadState::Fetching,
+            true,
+        ),
+    );
+    app.click("name-fixture-torrent");
+    assert_eq!(element_text(&app, "details-peers"), "4 / 2");
+    assert_eq!(element_text(&app, "details-uploaded"), "1.0 KB");
+    assert_eq!(element_text(&app, "details-share-ratio"), "0.25");
+    assert!(app.rt.find("details-file-0").is_none());
+    app.click("details-files");
+    assert_eq!(element_text(&app, "details-file-0"), "Album/one.bin");
+    assert_eq!(element_text(&app, "details-file-1"), "Album/two.bin");
+    assert!(app.rt.find("details-file-priority").is_none());
+    assert!(app.rt.find("select-file-0").is_none());
+    app.click("details-trackers");
+    app.click("details-tracker-0");
+    assert_eq!(
+        app.rt.state.last_opened_tracker.as_deref(),
+        Some("http://tracker.example/announce")
+    );
+    app.click("details-ratio-limit");
+    app.rt.state.seed_ratio = rune::TextEdit::new("");
+    app.rt.paste("not-a-ratio");
+    app.rt.frame(0.016);
+    app.click("details-ratio-save");
+    assert!(app.rt.find("details-ratio-error").is_some());
+    assert!(app.rt.state.seed_ratio_error.is_some());
+    app.click("details-ratio-limit");
+    app.rt.state.seed_ratio = rune::TextEdit::new("");
+    app.rt.paste("1.5");
+    app.rt.frame(0.016);
+    app.click("details-ratio-save");
+    app.wait(|state| !state.busy() && state.error.is_some());
+    assert!(app.rt.find("details-command-error").is_some());
+    assert_eq!(app.rt.state.seed_ratio.text, "1.5");
+    app.click("details-actions");
+    assert!(app.rt.find("details-menu").is_some());
+    app.rt.key(Key::Escape.into());
+    app.rt.frame(0.016);
+    assert!(app.rt.find("details-menu").is_none());
+    assert!(app.rt.find("details-sheet").is_some());
+    let mut missing = app.rt.state.snapshot.clone().unwrap();
+    missing.sequence += 1;
+    missing.workspaces[0].downloads.clear();
+    app.events.send(backend::Event::Snapshot(missing)).unwrap();
+    app.rt.frame(0.016);
+    assert!(app.rt.find("details-sheet").is_none());
+    app.rt.state.save_seed_ratio();
+    app.rt.update(|state, tx| {
+        state.open_tracker("fixture-torrent", "http://tracker.example/announce", tx);
+    });
+    assert!(app.rt.state.selected_download.is_none());
+    app.close();
+}
+
+#[test]
+fn unresolved_torrent_fixture_reports_missing_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = Harness::open(root.path());
+    let folder_id = app.rt.state.workspace().unwrap().folders[0].id.clone();
+    let mut download = torrent_fixture(
+        "fixture-magnet",
+        &folder_id,
+        MachineDownloadState::Starting,
+        false,
+    );
+    download.files.clear();
+    download.trackers.clear();
+    download.total_size = 0;
+    download.name = "Magnet sample".into();
+    inject_download(&mut app, download);
+    app.click("name-fixture-magnet");
+    assert_eq!(
+        element_text(&app, "details-files"),
+        "File information is not available yet."
+    );
+    assert_eq!(
+        element_text(&app, "details-trackers"),
+        "No tracker information yet."
+    );
+    app.close();
+}
+
+#[test]
+fn isolated_torrent_sheet_persists_ratio_and_seeding_intent() {
+    let root = tempfile::tempdir().unwrap();
+    let swarm = Swarm::start("details", false);
+    let mut app = Harness::open(root.path());
+    paste_link(&mut app, &swarm.magnet);
+    app.click("submit-download");
+    let id = wait_download(&mut app);
+    wait_complete(&mut app, &id);
+    app.click(&format!("name-{id}"));
+    assert!(app.rt.find("details-stop-seeding").is_some());
+    assert!(app.rt.find("details-pause").is_none());
+    let download = download_by_id(&app, &id);
+    assert!(!download.files.is_empty());
+    assert!(!download.trackers.is_empty());
+    assert_eq!(element_text(&app, "details-file-0"), download.files[0].path);
+    app.click("details-tracker-0");
+    assert_eq!(
+        app.rt.state.last_opened_tracker.as_deref(),
+        Some(download.trackers[0].as_str())
+    );
+    app.click("details-ratio-limit");
+    app.rt.state.seed_ratio = rune::TextEdit::new("");
+    app.rt.paste("1.5");
+    app.rt.frame(0.016);
+    app.click("details-ratio-save");
+    app.wait(|state| {
+        !state.busy()
+            && state
+                .workspace()
+                .unwrap()
+                .downloads
+                .iter()
+                .any(|item| item.id == id && item.seed_ratio_limit == Some(1.5))
+    });
+    app.click("details-stop-seeding");
+    app.wait_state(&id, MachineDownloadState::NotSeeding);
+    assert!(app.rt.find("details-start-seeding").is_some());
+    let stopped = app.close();
+    assert_eq!(stopped.session, MachineSessionState::Stopped);
+
+    let mut app = Harness::open(root.path());
+    assert_eq!(app.state(&id), MachineDownloadState::NotSeeding);
+    assert_eq!(download_by_id(&app, &id).seed_ratio_limit, Some(1.5));
+    app.click(&format!("name-{id}"));
+    assert_eq!(app.rt.state.seed_ratio.text, "1.5");
+    app.click("details-start-seeding");
+    app.wait(|state| {
+        state.workspace().unwrap().downloads.iter().any(|item| {
+            item.id == id
+                && matches!(
+                    item.state,
+                    MachineDownloadState::CheckingFiles | MachineDownloadState::Seeding
+                )
+        })
+    });
+    app.wait_state(&id, MachineDownloadState::Seeding);
+    assert_eq!(download_by_id(&app, &id).seed_ratio_limit, Some(1.5));
+    app.close();
+}
+
+#[test]
+fn starting_again_after_a_reached_ratio_limit_clears_the_field() {
+    let root = tempfile::tempdir().unwrap();
+    let swarm = Swarm::start("ratio", false);
+    let mut app = Harness::open(root.path());
+    paste_link(&mut app, &swarm.magnet);
+    app.click("submit-download");
+    let id = wait_download(&mut app);
+    wait_complete(&mut app, &id);
+    swarm.leech();
+    app.wait(|state| {
+        state
+            .workspace()
+            .unwrap()
+            .downloads
+            .iter()
+            .any(|item| item.id == id && item.bytes_uploaded > 0)
+    });
+    app.click(&format!("name-{id}"));
+    app.click("details-ratio-limit");
+    app.rt.state.seed_ratio = rune::TextEdit::new("");
+    app.rt.paste("0.0001");
+    app.rt.frame(0.016);
+    app.click("details-ratio-save");
+    app.wait_state(&id, MachineDownloadState::NotSeeding);
+    assert_eq!(download_by_id(&app, &id).seed_ratio_limit, Some(0.0001));
+    app.click("details-start-seeding");
+    app.wait(|state| {
+        !state.busy()
+            && state.workspace().unwrap().downloads.iter().any(|item| {
+                item.id == id
+                    && item.seed_ratio_limit.is_none()
+                    && matches!(
+                        item.state,
+                        MachineDownloadState::CheckingFiles | MachineDownloadState::Seeding
+                    )
+            })
+    });
+    assert_eq!(app.rt.state.seed_ratio.text, "");
+    app.close();
+}
+
+fn element_text(app: &Harness, key: &str) -> String {
+    app.rt
+        .elements()
+        .into_iter()
+        .find(|element| element.key.as_deref() == Some(key))
+        .and_then(|element| element.text.or(element.label))
+        .unwrap_or_else(|| panic!("missing text for {key}"))
+}
+
+fn inject_download(app: &mut Harness, download: MachineDownload) {
+    let mut snapshot = app.rt.state.snapshot.clone().unwrap();
+    snapshot.sequence += 1;
+    snapshot.workspaces[0].downloads = vec![download];
+    app.events.send(backend::Event::Snapshot(snapshot)).unwrap();
+    app.rt.frame(0.016);
+}
+
+fn torrent_fixture(
+    id: &str,
+    folder_id: &str,
+    state: MachineDownloadState,
+    complete_metadata: bool,
+) -> MachineDownload {
+    MachineDownload {
+        needs_video_tools: false,
+        relies_on_video_tools: false,
+        id: id.into(),
+        folder_id: folder_id.into(),
+        name: "Fixture torrent".into(),
+        source: MachineSource::Torrent,
+        source_url: "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        page_url: None,
+        format: None,
+        state,
+        hold_cause: None,
+        info_hash: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into()),
+        total_size: 2048,
+        bytes_downloaded: 1024,
+        bytes_uploaded: 1024,
+        seed_ratio: 0.25,
+        seed_ratio_limit: None,
+        download_rate: 512,
+        upload_rate: 256,
+        eta_seconds: Some(12),
+        peers: 4,
+        seeds: 2,
+        progress_millionths: 500_000,
+        piece_length: 16384,
+        piece_count: 1,
+        comment: None,
+        trackers: if complete_metadata {
+            vec![
+                "http://tracker.example/announce".into(),
+                "udp://tracker.example:80/announce".into(),
+            ]
+        } else {
+            Vec::new()
+        },
+        output_path: None,
+        content_folder: None,
+        thumbnail_url: None,
+        extractor: None,
+        playlist_index: None,
+        error_message: None,
+        waiting_label: None,
+        files: if complete_metadata {
+            vec![
+                MachineTorrentFile {
+                    index: 0,
+                    path: "Album/one.bin".into(),
+                    size: 1024,
+                    priority: "normal".into(),
+                },
+                MachineTorrentFile {
+                    index: 1,
+                    path: "Album/two.bin".into(),
+                    size: 1024,
+                    priority: "skip".into(),
+                },
+            ]
+        } else {
+            Vec::new()
+        },
+        capabilities: MachineCapabilities {
+            can_set_up_video_tools: false,
+            can_retry_video_tools: false,
+            can_update_video_tools: false,
+            can_pause: state == MachineDownloadState::Fetching,
+            can_resume: false,
+            can_retry: false,
+            can_cancel: true,
+            can_stop_seeding: state == MachineDownloadState::Seeding,
+            can_start_seeding: state == MachineDownloadState::NotSeeding,
+            can_change_file_selection: false,
+            can_remove: true,
+            can_reveal_output: false,
+            can_move: false,
+        },
+    }
+}
+
 fn paste_link(app: &mut Harness, value: &str) {
     app.click("direct-url");
     app.rt.state.url = rune::TextEdit::new("");
@@ -424,6 +725,8 @@ struct Swarm {
     magnet: String,
     torrent_url: String,
     ambiguous_url: String,
+    info_hash: [u8; 20],
+    announced_port: Arc<Mutex<Option<u16>>>,
     pieces_sent: Arc<std::sync::atomic::AtomicUsize>,
     release: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -472,6 +775,7 @@ impl Swarm {
         let stop = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(!gated));
         let pieces_sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let announced_port = Arc::new(Mutex::new(None));
         let payloads = Arc::new(Mutex::new(payload.clone()));
         let torrent_bytes = Arc::new(torrent.clone());
         let mut threads = Vec::new();
@@ -510,6 +814,7 @@ impl Swarm {
             }
         }));
         let stopping = stop.clone();
+        let announcing = announced_port.clone();
         threads.push(thread::spawn(move || {
             http.set_nonblocking(true).ok();
             while !stopping.load(Ordering::Acquire) {
@@ -518,6 +823,7 @@ impl Swarm {
                         let torrent = torrent_bytes.clone();
                         let torrent_url = served_torrent_url.clone();
                         let ambiguous_url = served_ambiguous_url.clone();
+                        let announcing = announcing.clone();
                         thread::spawn(move || {
                             let _ = serve_http(
                                 stream,
@@ -525,6 +831,7 @@ impl Swarm {
                                 &torrent_url,
                                 &ambiguous_url,
                                 peer_port,
+                                &announcing,
                             );
                         });
                     }
@@ -541,6 +848,8 @@ impl Swarm {
             magnet,
             torrent_url: format!("http://{http_addr}/{name}.torrent"),
             ambiguous_url: format!("http://{http_addr}/download/{name}"),
+            info_hash: info_hash.into(),
+            announced_port,
             pieces_sent,
             release,
             stop,
@@ -550,6 +859,26 @@ impl Swarm {
 
     fn release(&self) {
         self.release.store(true, Ordering::Release);
+    }
+
+    fn leech(&self) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let port = loop {
+            if let Some(port) = *self.announced_port.lock().unwrap() {
+                break port;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the isolated torrent never announced a listen port"
+            );
+            thread::sleep(Duration::from_millis(20));
+        };
+        let payload_len = self.payload.len();
+        let info_hash = self.info_hash;
+        let stop = self.stop.clone();
+        thread::spawn(move || {
+            let _ = leech_peer(port, info_hash, payload_len, stop);
+        });
     }
 }
 
@@ -676,6 +1005,56 @@ fn serve_peer(
     }
 }
 
+fn leech_peer(
+    port: u16,
+    info_hash: [u8; 20],
+    payload_len: usize,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    let mut handshake = Vec::from(*b"\x13BitTorrent protocol");
+    handshake.extend_from_slice(&[0_u8; 8]);
+    handshake.extend_from_slice(&info_hash);
+    handshake.extend_from_slice(b"-OP0112-000000000000");
+    stream.write_all(&handshake)?;
+    let mut reply = [0_u8; 68];
+    stream.read_exact(&mut reply)?;
+    stream.write_all(&[0, 0, 0, 1, 2])?;
+    let pieces = payload_len.div_ceil(16384);
+    let mut requested = false;
+    while !stop.load(Ordering::Acquire) {
+        let mut length_bytes = [0_u8; 4];
+        if stream.read_exact(&mut length_bytes).is_err() {
+            return Ok(());
+        }
+        let length = u32::from_be_bytes(length_bytes) as usize;
+        if length == 0 {
+            continue;
+        }
+        if length > 1_048_576 {
+            return Ok(());
+        }
+        let mut message = vec![0_u8; length];
+        if stream.read_exact(&mut message).is_err() {
+            return Ok(());
+        }
+        if message[0] == 1 && !requested {
+            requested = true;
+            for index in 0..pieces {
+                let begin = 0_u32;
+                let size = 16384_u32.min((payload_len - index * 16384) as u32);
+                let mut request = vec![0, 0, 0, 13, 6];
+                request.extend_from_slice(&(index as u32).to_be_bytes());
+                request.extend_from_slice(&begin.to_be_bytes());
+                request.extend_from_slice(&size.to_be_bytes());
+                stream.write_all(&request)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn send_extended(
     stream: &mut TcpStream,
     extended_id: u8,
@@ -714,18 +1093,22 @@ fn serve_http(
     torrent_url: &str,
     ambiguous_url: &str,
     peer_port: u16,
+    announced_port: &Mutex<Option<u16>>,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false).ok();
     let mut buffer = [0_u8; 2048];
     let read = stream.read(&mut buffer)?;
     let request = String::from_utf8_lossy(&buffer[..read]);
-    let path = request
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or("/")
-        .split('?')
-        .next()
-        .unwrap_or("/");
+    let target = request.split_whitespace().nth(1).unwrap_or("/");
+    if let Some(query) = target.split('?').nth(1)
+        && let Some(port) = query.split('&').find_map(|pair| {
+            pair.strip_prefix("port=")
+                .and_then(|value| value.parse::<u16>().ok())
+        })
+    {
+        *announced_port.lock().unwrap() = Some(port);
+    }
+    let path = target.split('?').next().unwrap_or("/");
     let torrent_path = url::Url::parse(torrent_url)
         .ok()
         .map(|url| url.path().to_string())

@@ -8,7 +8,7 @@ Torrent intake uses the displayed Workspace or Saved Folder destination from #10
 
 Rows show **Getting file info…** while a magnet is resolving, then truthful progress and rates. Pause, Resume, Cancel, Retry and Remove from list follow core capabilities. Remove from list keeps files. A complete torrent uses **Start seeding** and **Stop seeding** instead of Pause. Restart reattaches with Checking files when the core asks for it, and a deliberate pause or stopped-seeding hold survives relaunch.
 
-The #110 details sheet stays in place. Torrent files, trackers, ratio, and sheet Start/Stop seeding remain [#112](https://github.com/slovakian/opul/issues/112).
+The #110 details sheet stays in place. Torrent files, trackers, ratio, and sheet Start/Stop seeding are recorded in [torrent details](torrent-details.md).
 
 ## Verification
 
@@ -27,7 +27,7 @@ The Rune journeys use temporary data and download directories, a loopback tracke
 - oversized or non-torrent picker rejection
 - aggregate Choose… confirmation
 - Quit stopping in-progress torrent peer traffic
-- the existing details sheet still opening on a torrent without adding #112 controls
+- the existing details sheet still opening on a torrent, now with ratio, files and trackers
 
 Linux headless Rune checks are the coverage for this ticket. Native macOS file dialogs, last-window close on a packaged app, VoiceOver, physical Intel and macOS 13 remain #118. Headless Quit and last-window close share the same `backend.finish()` shutdown barrier.
 

@@ -1,6 +1,6 @@
 # Rune Download details sheet
 
-Issue [#110](https://github.com/slovakian/opul/issues/110) replaces the persistent right-hand inspector with a modal sheet that enters from the right. It builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library composition](library.md), [Workspace destinations](workspaces.md) and [Download effects](effects.md). Torrent peers, seeds, ratio, files and trackers remain [#112](https://github.com/slovakian/opul/issues/112).
+Issue [#110](https://github.com/slovakian/opul/issues/110) replaces the persistent right-hand inspector with a modal sheet that enters from the right. It builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library composition](library.md), [Workspace destinations](workspaces.md) and [Download effects](effects.md). Torrent peers, seeds, ratio, files and trackers are recorded in [torrent details](torrent-details.md).
 
 Clicking a Download's name and status opens live details. Pause, Resume, Cancel, Retry and Remove on the row stay independent actions. The sheet overlays the list at 320 points, matching the baseline inspector width, without narrowing or reflowing the rows. A blurred application layer and backdrop scrim sit behind it. Reduced motion, from the app toggle or the OS, skips the spatial slide and blur while the sheet still opens.
 
