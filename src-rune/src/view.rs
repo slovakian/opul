@@ -7,7 +7,7 @@ use rune::{Cx, El, ScrollSpec, col, row, text};
 pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     let reduced = state.reduced_motion || cx.system_reduced_motion();
     cx.reduced_motion(reduced);
-    let theme = Theme::new(cx.env().system_dark, state.look);
+    let theme = Theme::new(state.appearance.dark(cx.env().system_dark), state.look);
     cx.foreground(theme.text);
     cx.focus_ring(2.0, 2.0, theme.focus);
     let busy = state.busy();
@@ -258,7 +258,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 state.look.name(),
                 true,
                 &theme,
-                |s: &mut State, _| s.look = s.look.next(),
+                |s: &mut State, _| s.cycle_look(),
             ))
             .child(button(
                 "reduced-motion",
@@ -269,9 +269,28 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 },
                 true,
                 &theme,
-                |s: &mut State, _| s.reduced_motion = !s.reduced_motion,
+                |s: &mut State, _| s.toggle_reduced_motion(),
             )),
     );
+    if !state.settings_open
+        && let Some(error) = &state.settings.error
+    {
+        content = content
+            .child(
+                text(error)
+                    .key("settings-load-error")
+                    .role("alert")
+                    .font(CAPTION)
+                    .color(theme.danger),
+            )
+            .child(button(
+                "retry-settings",
+                "Retry settings",
+                true,
+                &theme,
+                |s: &mut State, _| s.retry_settings(),
+            ));
+    }
     let mut app = row().key("app").w_full().h_full().fill(theme.page);
     if !narrow {
         app = app.child(crate::sidebar::sidebar(state, &theme));
@@ -317,6 +336,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     for layer in crate::dialogs::overlays(state, &theme) {
         app = app.child(layer);
+    }
+    if let Some(dialog) =
+        crate::settings_view::settings_dialog(state, &theme, cx.system_reduced_motion())
+    {
+        app = app.child(dialog);
     }
     let mut application = rune::el().key("application").w_full().h_full().child(app);
     if state.selected_download.is_some() && !reduced {

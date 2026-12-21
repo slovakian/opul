@@ -19,6 +19,8 @@ mod library_tests;
 mod organization_tests;
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+#[path = "settings_tests.rs"]
+mod settings_tests;
 #[path = "sidebar_tests.rs"]
 mod sidebar_tests;
 #[path = "torrent_tests.rs"]
@@ -57,6 +59,7 @@ impl Harness {
         let state = State::new(backend.client.clone(), receiver, Arc::new(Mutex::new(None)));
         let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
         rt.poll = Some(|s, clock, tx| s.poll(clock, tx));
+        rt.on_key = Some(|s, event, tx| s.handle_shortcut(event, tx));
         rt.set_tab_visits_controls(true);
         Self {
             rt,
@@ -72,6 +75,7 @@ impl Harness {
                 .as_ref()
                 .is_some_and(|s| s.session == MachineSessionState::Running)
                 && s.destination_loaded
+                && s.settings.loaded
         });
         harness
     }
@@ -91,6 +95,18 @@ impl Harness {
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn command(&mut self, key: char) {
+        self.rt.frame(1.0 / 60.0);
+        self.rt.key(rune::KeyEvent {
+            key: Key::Command(key),
+            mods: rune::Mods {
+                cmd: true,
+                ..rune::Mods::default()
+            },
+        });
+        self.rt.frame(1.0 / 60.0);
     }
 
     fn click(&mut self, key: &str) {

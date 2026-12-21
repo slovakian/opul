@@ -30,8 +30,17 @@ impl Paths {
         })
     }
 
+    #[cfg(test)]
     pub fn open(&self) -> Result<std::sync::Arc<opul_core::OpulStateMachine>, String> {
+        self.open_with(&crate::settings::AppSettings::default())
+    }
+
+    pub fn open_with(
+        &self,
+        settings: &crate::settings::AppSettings,
+    ) -> Result<std::sync::Arc<opul_core::OpulStateMachine>, String> {
         use opul_core::{EngineConfig, MediaEngineConfig, OpulMachineConfig, OpulStateMachine};
+        std::fs::create_dir_all(&self.data).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.downloads).map_err(|e| e.to_string())?;
         let tools =
             opul_core::video_tools::VideoTools::open(opul_core::video_tools::VideoToolsConfig {
@@ -48,12 +57,12 @@ impl Paths {
                     .join("torrent-session")
                     .to_string_lossy()
                     .into_owned(),
-                listen_port: 0,
-                randomize_port: true,
-                enable_dht: false,
-                max_connections: 128,
-                max_download_bps: 0,
-                max_upload_bps: 0,
+                listen_port: settings.listen_port,
+                randomize_port: settings.randomize_port,
+                enable_dht: settings.enable_dht,
+                max_connections: settings.max_connections,
+                max_download_bps: settings.download_bps(),
+                max_upload_bps: settings.upload_bps(),
             },
             media: MediaEngineConfig {
                 session_folder: self
@@ -66,8 +75,8 @@ impl Paths {
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned()),
                 video_tools: tools,
-                max_concurrent_downloads: 3,
-                max_download_bps: 0,
+                max_concurrent_downloads: settings.concurrent_downloads.max(1),
+                max_download_bps: settings.download_bps(),
             },
         })
         .map_err(|e| e.to_string())

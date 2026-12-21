@@ -1,7 +1,9 @@
 //! Owned semantic tokens, starting with #101's reviewed Soft Edge treatment.
 use rune::{Color, TextStyle, oklch};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Look {
     #[default]
     SoftEdge,

@@ -218,6 +218,13 @@ pub fn sidebar(state: &State, theme: &Theme) -> El {
             !state.busy() && state.workspace().is_some(),
             theme,
             |s: &mut State, tx| s.choose_folder(tx),
+        ))
+        .child(button(
+            "open-settings",
+            "Settings…",
+            true,
+            theme,
+            |s: &mut State, _| s.open_settings(),
         ));
     let remember = state.expansion.desired.workspace_expansion_startup == Startup::Remember;
     panel = panel.child(button(

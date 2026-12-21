@@ -12,7 +12,7 @@ Status layers crossfade in place: 200ms enter, 150ms exit, with blur and a check
 
 Effective reduced motion is the app toggle or the OS request. An off app toggle does not override the OS. Reduced motion removes sheen, shimmer, pulses, blur and spatial scale, and keeps 150ms opacity state changes. Look changes keep Download state, focus and completion history.
 
-Look, Cards/Minimal and Reduce motion remain session-local until [#113](https://github.com/slovakian/opul/issues/113) persists Settings. The details sheet uses the same owned progress bar, stretched to the sheet width.
+Look, Cards/Minimal and Reduce motion persist in `settings.json` through [#113](https://github.com/slovakian/opul/issues/113). Effective reduced motion remains the app preference or the OS request. The details sheet uses the same owned progress bar, stretched to the sheet width.
 
 ## Verification
 

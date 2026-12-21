@@ -14,13 +14,15 @@ mod navigation;
 mod paths;
 mod preferences;
 mod row;
+mod settings;
+mod settings_view;
 mod sidebar;
 mod theme;
 mod view;
 
 use backend::Backend;
 use model::{State, Wake};
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, MenuItem};
 use std::sync::{Arc, Mutex, mpsc};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -56,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *s.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake)
         }),
         poll: Some(|s, clock, tx| s.poll(clock, tx)),
+        on_key: Some(|s, event, tx| s.handle_shortcut(event, tx)),
         ..AppSpec::new(
             "Opul",
             (1180.0, 760.0),
@@ -66,6 +69,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .init(move || state)
     .tab_visits_controls(true)
     .standard_menus()
+    .menu_item(
+        MenuItem::new("Settings…", |s: &mut State, tx| {
+            s.open_settings();
+            tx.focus_when_shown("settings-appearance", true);
+        })
+        .id("settings")
+        .key_equivalent("mod+,".parse().expect("Settings shortcut")),
+    )
+    .menu_item(
+        MenuItem::new("New Download…", |s: &mut State, tx| {
+            s.focus_intake();
+            tx.focus_when_shown("direct-url", true);
+        })
+        .id("new-download")
+        .menu("File")
+        .key_equivalent("mod+n".parse().expect("New Download shortcut")),
+    )
+    .menu_item(
+        MenuItem::new("Find…", |s: &mut State, tx| {
+            s.focus_search();
+            tx.focus_when_shown("library-search", true);
+        })
+        .id("find")
+        .menu("Edit")
+        .key_equivalent("mod+f".parse().expect("Find shortcut")),
+    )
     .on_quit(|s, _| s.shutdown())
     .on_close(|s, _| s.shutdown());
     let result = app.try_run();

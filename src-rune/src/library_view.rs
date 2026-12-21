@@ -63,7 +63,7 @@ pub fn toolbar(state: &State, theme: &Theme, narrow: bool) -> El {
         state.list_style.name(),
         true,
         theme,
-        |s: &mut State, _| s.list_style = s.list_style.next(),
+        |s: &mut State, _| s.cycle_list_style(),
     ))
     .child(
         text(format!(

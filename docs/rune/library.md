@@ -10,7 +10,7 @@ Sort, group, list and table choices follow the current frontend baseline: Date a
 
 Aggregate All, In progress and Completed views store layout, sort and grouping in `library-preferences.json` inside `OPUL_RUNE_DATA_DIR`. Workspace and Saved Folder views use the core `set_workspace_view` command, matching the existing per-Workspace display contract. Navigation expansion stays in `navigation-preferences.json`. The command worker performs the disk I/O; the UI never writes these files.
 
-A delayed preference read keeps choices made in the current session. A failed read or write leaves the current layout, sort and grouping in place and offers **Retry display preferences**. Retry writes the latest desired values. Search and navigation stay session state, matching the baseline. Look, card/minimal list style, and the explicit Reduce motion setting remain local until [#113](https://github.com/slovakian/opul/issues/113) persists Settings. Effective reduced motion is the app toggle or the OS request.
+A delayed preference read keeps choices made in the current session. A failed read or write leaves the current layout, sort and grouping in place and offers **Retry display preferences**. Retry writes the latest desired values. Search and navigation stay session state, matching the baseline. Look, Cards/Minimal and Reduce motion persist in `settings.json` through [#113](https://github.com/slovakian/opul/issues/113). Effective reduced motion is the app toggle or the OS request.
 
 Look switching applies immediately through the owned row and surface tokens. It keeps Download identity and state, the search query, the current location, scroll position, keyboard focus on the control the person is using, and the URL draft. Switching looks does not submit or restart a Download.
 
@@ -36,4 +36,4 @@ Linux headless Rune tests are the coverage for this ticket. Native macOS packagi
 
 Verified on Linux x86_64 with rustc 1.99.0. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy passed. Core tests passed 207. Rune tests passed 29, including the six library journeys above and the existing navigation, recovery and direct-file journeys.
 
-macOS bundle runs, VoiceOver, physical Intel and macOS 13 remain unverified here. The Tauri desktop crate was not executed on this Linux host. Saved look, list style, Reduce motion, Settings, Command-F and native menus remain #113.
+macOS bundle runs, VoiceOver, physical Intel and macOS 13 remain unverified here. The Tauri desktop crate was not executed on this Linux host. Saved look, list style, Reduce motion, Settings, Command-F and native menus are recorded in [settings.md](settings.md).

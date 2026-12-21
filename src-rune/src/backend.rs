@@ -2,6 +2,7 @@
 use crate::library::{Display, LibraryPreferences};
 use crate::paths::Paths;
 use crate::preferences::{DestinationPreferences, Preferences};
+use crate::settings::AppSettings;
 use opul_core::{
     MachineCommandReceipt, MachineDownloadCommand, MachineFolderRequest, MachineMediaRequest,
     MachineSessionState, MachineSnapshot, MachineTorrentRequest, MachineWorkspaceDraft,
@@ -120,6 +121,8 @@ pub enum Event {
     WorkspaceViewSaved(u64, String, Result<(), String>),
     DestinationPreferences(Result<DestinationPreferences, String>),
     DestinationPreferencesSaved(Result<(), String>),
+    Settings(Result<AppSettings, String>),
+    SettingsSaved(u64, Result<(), String>),
     Draft(Result<MachineWorkspaceDraft, String>),
 }
 
@@ -134,6 +137,13 @@ enum Work {
     SetWorkspaceView(u64, String, Display),
     ReadDestinationPreferences,
     SaveDestinationPreferences(DestinationPreferences),
+    ReadSettings,
+    SaveSettings(u64, AppSettings),
+    ApplyLiveSettings {
+        download_bps: u64,
+        upload_bps: u64,
+        concurrent_downloads: u32,
+    },
     Draft,
 }
 
@@ -171,6 +181,30 @@ impl Client {
     ) -> Result<(), String> {
         self.commands
             .send(Work::SaveDestinationPreferences(preferences))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn read_settings(&self) -> Result<(), String> {
+        self.commands
+            .send(Work::ReadSettings)
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn save_settings(&self, generation: u64, settings: AppSettings) -> Result<(), String> {
+        self.commands
+            .send(Work::SaveSettings(generation, settings))
+            .map_err(|_| "The library worker stopped.".into())
+    }
+    pub fn apply_live_settings(
+        &self,
+        download_bps: u64,
+        upload_bps: u64,
+        concurrent_downloads: u32,
+    ) -> Result<(), String> {
+        self.commands
+            .send(Work::ApplyLiveSettings {
+                download_bps,
+                upload_bps,
+                concurrent_downloads,
+            })
             .map_err(|_| "The library worker stopped.".into())
     }
     pub fn workspace_draft(&self) -> Result<(), String> {
@@ -323,10 +357,12 @@ fn run(
     wake: &Arc<dyn Fn() + Send + Sync>,
     commands: Receiver<Work>,
 ) -> Result<MachineSnapshot, String> {
+    let settings_path = paths.data.join("settings.json");
     let machine = loop {
         #[cfg(test)]
         wait_for_test_open_hold(&paths);
-        match paths.open() {
+        let boot = AppSettings::read(&settings_path).unwrap_or_default();
+        match paths.open_with(&boot) {
             Ok(machine) => break machine,
             Err(error) => {
                 let _ = events.send(Event::StartupFailed(error));
@@ -384,6 +420,7 @@ fn run(
     let _ = events.send(Event::DestinationPreferences(DestinationPreferences::read(
         &destination_path,
     )));
+    let _ = events.send(Event::Settings(AppSettings::read(&settings_path)));
     wake();
     while let Ok(work) = commands.recv() {
         let event = match work {
@@ -422,6 +459,19 @@ fn run(
             }
             Work::SaveDestinationPreferences(preferences) => {
                 Event::DestinationPreferencesSaved(preferences.write(&destination_path))
+            }
+            Work::ReadSettings => Event::Settings(AppSettings::read(&settings_path)),
+            Work::SaveSettings(generation, settings) => {
+                Event::SettingsSaved(generation, settings.write(&settings_path))
+            }
+            Work::ApplyLiveSettings {
+                download_bps,
+                upload_bps,
+                concurrent_downloads,
+            } => {
+                machine.set_speed_limits(download_bps, upload_bps);
+                machine.set_max_concurrent_media_downloads(concurrent_downloads);
+                continue;
             }
             Work::Draft => Event::Draft(machine.workspace_draft().map_err(|e| e.to_string())),
             Work::Shutdown => break,

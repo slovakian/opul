@@ -6,6 +6,7 @@ use crate::library_prefs::LibraryViews;
 use crate::navigation::Location;
 use crate::preferences::{AggregateDestination, DestinationPreferences, Expansion, Startup};
 use crate::row::RowMemory;
+use crate::settings::{AppSettings, Appearance, SettingsDraft, SettingsSection, SettingsStore};
 use crate::theme::Look;
 use opul_core::{
     MachineCommandReceipt, MachineDownload, MachineDownloadCommand, MachineFileOrganization,
@@ -156,6 +157,11 @@ pub struct State {
     pub startup_error: Option<String>,
     pub look: Look,
     pub reduced_motion: bool,
+    pub appearance: Appearance,
+    pub settings: SettingsStore,
+    pub settings_open: bool,
+    pub settings_section: SettingsSection,
+    pub settings_draft: Option<SettingsDraft>,
     pub quitting: bool,
     pub query: TextEdit,
     pub filter: StatusFilter,
@@ -234,6 +240,11 @@ impl State {
             failed_submit_mode: None,
             look: Look::default(),
             reduced_motion: false,
+            appearance: Appearance::System,
+            settings: SettingsStore::default(),
+            settings_open: false,
+            settings_section: SettingsSection::Appearance,
+            settings_draft: None,
             quitting: false,
             query: TextEdit::new(""),
             filter: StatusFilter::All,
@@ -303,6 +314,275 @@ impl State {
                     .workspace_saved(generation, &workspace_id, Err(error));
             }
         }
+    }
+
+    fn apply_session_settings(&mut self) {
+        self.look = self.settings.session.look;
+        self.reduced_motion = self.settings.session.reduced_motion;
+        self.appearance = self.settings.session.theme;
+        self.list_style = self.settings.session.list_style;
+    }
+
+    fn persist_live_settings(&mut self) {
+        let mut next = self.settings.session.clone();
+        next.look = self.look;
+        next.reduced_motion = self.reduced_motion;
+        next.theme = self.appearance;
+        next.list_style = self.list_style;
+        self.settings.replace(next);
+        if let Some(draft) = &mut self.settings_draft {
+            draft.settings.look = self.look;
+            draft.settings.reduced_motion = self.reduced_motion;
+            draft.settings.theme = self.appearance;
+            draft.settings.list_style = self.list_style;
+        }
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if let Some((generation, settings)) = self.settings.write()
+            && let Err(error) = self.client.save_settings(generation, settings)
+        {
+            self.settings.saved(generation, Err(error));
+        }
+    }
+
+    fn accept_settings(&mut self, result: Result<AppSettings, String>) {
+        self.settings.loaded(result);
+        if self.settings.loaded {
+            self.apply_session_settings();
+            self.refresh_unedited_settings_draft();
+            self.save_settings();
+            let _ = self.client.apply_live_settings(
+                self.settings.session.download_bps(),
+                self.settings.session.upload_bps(),
+                self.settings.session.concurrent_downloads,
+            );
+        }
+    }
+
+    fn refresh_unedited_settings_draft(&mut self) {
+        let Some(draft) = &mut self.settings_draft else {
+            return;
+        };
+        let session = &self.settings.session;
+        if draft.settings.look == draft.opened.look {
+            draft.settings.look = session.look;
+        }
+        if draft.settings.reduced_motion == draft.opened.reduced_motion {
+            draft.settings.reduced_motion = session.reduced_motion;
+        }
+        if draft.settings.theme == draft.opened.theme {
+            draft.settings.theme = session.theme;
+        }
+        if draft.settings.list_style == draft.opened.list_style {
+            draft.settings.list_style = session.list_style;
+        }
+        if draft.settings.max_download_kbps == draft.opened.max_download_kbps {
+            draft.settings.max_download_kbps = session.max_download_kbps;
+            draft.download_kbps = TextEdit::new(session.max_download_kbps.to_string());
+        }
+        if draft.settings.max_upload_kbps == draft.opened.max_upload_kbps {
+            draft.settings.max_upload_kbps = session.max_upload_kbps;
+            draft.upload_kbps = TextEdit::new(session.max_upload_kbps.to_string());
+        }
+        if draft.settings.concurrent_downloads == draft.opened.concurrent_downloads {
+            draft.settings.concurrent_downloads = session.concurrent_downloads;
+        }
+        if draft.settings.listen_port == draft.opened.listen_port {
+            draft.settings.listen_port = session.listen_port;
+            draft.listen_port = TextEdit::new(session.listen_port.to_string());
+        }
+        if draft.settings.randomize_port == draft.opened.randomize_port {
+            draft.settings.randomize_port = session.randomize_port;
+        }
+        if draft.settings.enable_dht == draft.opened.enable_dht {
+            draft.settings.enable_dht = session.enable_dht;
+        }
+        if draft.settings.max_connections == draft.opened.max_connections {
+            draft.settings.max_connections = session.max_connections;
+            draft.max_connections = TextEdit::new(session.max_connections.to_string());
+        }
+        draft.opened = session.clone();
+    }
+
+    fn settings_saved(&mut self, generation: u64, result: Result<(), String>) {
+        let closing = self
+            .settings_draft
+            .as_ref()
+            .is_some_and(|draft| draft.saving);
+        self.settings.saved(generation, result.clone());
+        if let Some(draft) = &mut self.settings_draft {
+            draft.saving = false;
+            match result {
+                Ok(()) => {
+                    draft.error = None;
+                    if closing {
+                        self.settings_draft = None;
+                        self.settings_open = false;
+                        self.focus_request = Some("open-settings");
+                    }
+                }
+                Err(error) => {
+                    draft.error = Some(format!("Couldn't write preferences. Try again. {error}"));
+                }
+            }
+        }
+    }
+
+    pub fn retry_settings(&mut self) {
+        if self.settings.loaded {
+            if self.settings.retry() {
+                self.save_settings();
+            }
+        } else if let Err(error) = self.client.read_settings() {
+            self.settings.error = Some(error);
+        }
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+        self.persist_live_settings();
+    }
+
+    pub fn cycle_look(&mut self) {
+        self.set_look(self.look.next());
+    }
+
+    pub fn set_list_style(&mut self, list_style: ListStyle) {
+        self.list_style = list_style;
+        self.persist_live_settings();
+    }
+
+    pub fn cycle_list_style(&mut self) {
+        self.set_list_style(self.list_style.next());
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.reduced_motion = reduced;
+        self.persist_live_settings();
+    }
+
+    pub fn toggle_reduced_motion(&mut self) {
+        self.set_reduced_motion(!self.reduced_motion);
+    }
+
+    pub fn open_settings(&mut self) {
+        self.close_details();
+        self.library_menu = None;
+        self.overlay = None;
+        self.settings_open = true;
+        self.settings_section = SettingsSection::Appearance;
+        self.settings_draft = Some(SettingsDraft::open(
+            self.settings.session.clone(),
+            self.destination_preferences.aggregate_destination.clone(),
+            self.expansion.desired.workspace_expansion_startup,
+        ));
+        self.focus_request = Some("settings-appearance");
+    }
+
+    pub fn close_settings(&mut self) {
+        if self
+            .settings_draft
+            .as_ref()
+            .is_some_and(|draft| draft.saving)
+        {
+            return;
+        }
+        self.settings_open = false;
+        self.settings_draft = None;
+        self.focus_request = Some("open-settings");
+    }
+
+    pub fn save_settings_draft(&mut self) {
+        let Some(draft) = self.settings_draft.as_mut() else {
+            return;
+        };
+        let parsed = match draft.parsed() {
+            Ok(settings) => settings,
+            Err(error) => {
+                draft.error = Some(error);
+                return;
+            }
+        };
+        let destination = if draft.destination_edited {
+            draft.destination.clone()
+        } else {
+            self.destination_preferences.aggregate_destination.clone()
+        };
+        let startup = if draft.startup_edited {
+            draft.startup
+        } else {
+            self.expansion.desired.workspace_expansion_startup
+        };
+        draft.saving = true;
+        draft.error = None;
+        self.settings.replace(parsed.clone());
+        self.apply_session_settings();
+        self.save_settings();
+        if destination != self.destination_preferences.aggregate_destination {
+            self.destination_preferences.aggregate_destination = destination.clone();
+            self.save_destination_preferences(DestinationPreferences {
+                aggregate_destination: destination,
+            });
+            self.sync_destination();
+        }
+        if startup != self.expansion.desired.workspace_expansion_startup {
+            self.set_startup(startup);
+        }
+        let _ = self.client.apply_live_settings(
+            parsed.download_bps(),
+            parsed.upload_bps(),
+            parsed.concurrent_downloads,
+        );
+        if !self.settings.loaded {
+            if let Some(draft) = &mut self.settings_draft {
+                draft.saving = false;
+                draft.error =
+                    Some("Settings are unavailable until preferences can be read.".into());
+            }
+            return;
+        }
+        if !self.settings.saving && self.settings.error.is_none() {
+            self.settings_draft = None;
+            self.settings_open = false;
+            self.focus_request = Some("open-settings");
+        }
+    }
+
+    pub fn focus_intake(&mut self) {
+        if self.settings_open {
+            self.close_settings();
+        }
+        self.close_details();
+        self.focus_request = Some("direct-url");
+    }
+
+    pub fn focus_search(&mut self) {
+        if self.settings_open {
+            self.close_settings();
+        }
+        self.close_details();
+        self.focus_request = Some("library-search");
+    }
+
+    pub fn handle_shortcut(&mut self, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+        if event.is_command('n') {
+            self.focus_intake();
+            tx.focus_when_shown("direct-url", true);
+            return true;
+        }
+        if event.is_command(',') {
+            self.open_settings();
+            tx.focus_when_shown("settings-appearance", true);
+            return true;
+        }
+        if event.is_command('f') {
+            self.focus_search();
+            tx.focus_when_shown("library-search", true);
+            return true;
+        }
+        false
     }
 
     pub fn retry_views(&mut self) {
@@ -426,6 +706,12 @@ impl State {
 
     pub fn set_startup(&mut self, startup: Startup) {
         self.expansion.startup(startup);
+        if let Some(draft) = &mut self.settings_draft
+            && !draft.startup_edited
+        {
+            draft.startup = startup;
+            draft.opened_startup = startup;
+        }
         self.save_expansion();
     }
 
@@ -508,6 +794,8 @@ impl State {
                 Event::DestinationPreferences(result) => {
                     self.accept_destination_preferences(result)
                 }
+                Event::Settings(result) => self.accept_settings(result),
+                Event::SettingsSaved(generation, result) => self.settings_saved(generation, result),
                 Event::DestinationPreferencesSaved(result) => {
                     self.destination_saving = false;
                     match result {
@@ -515,6 +803,13 @@ impl State {
                             self.destination_error = None;
                             if let Some(preferences) = self.pending_automatic.take() {
                                 self.destination_preferences = preferences;
+                                if let Some(draft) = &mut self.settings_draft
+                                    && !draft.destination_edited
+                                {
+                                    draft.destination =
+                                        self.destination_preferences.aggregate_destination.clone();
+                                    draft.opened_destination = draft.destination.clone();
+                                }
                             }
                             if let Some(confirm) = &mut self.destination_confirm {
                                 confirm.error = None;
@@ -642,6 +937,12 @@ impl State {
                 self.destination_preferences = preferences;
                 self.destination_loaded = true;
                 self.destination_error = None;
+                if let Some(draft) = &mut self.settings_draft
+                    && !draft.destination_edited
+                {
+                    draft.destination = self.destination_preferences.aggregate_destination.clone();
+                    draft.opened_destination = draft.destination.clone();
+                }
             }
             Err(error) => {
                 self.destination_loaded = false;
