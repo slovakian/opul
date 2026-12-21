@@ -1,6 +1,6 @@
 # Rune Workspaces, Saved Folders, and destinations
 
-Issue [#105](https://github.com/slovakian/opul/issues/105) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), and [library recovery](recovery.md). Soft Edge remains the default look.
+Issue [#105](https://github.com/slovakian/opul/issues/105) builds on the production [direct-file shell](direct-download.md), [library navigation](navigation.md), [library recovery](recovery.md), and [library composition](library.md). Soft Edge remains the default look.
 
 The production Rune shell now creates, renames, and deletes Workspaces through the existing atomic core commands. Deleting the last Workspace opens a replacement form and sends the replacement with the delete. Rename keeps the current default Saved Folder and format. Create uses the core draft identity, emoji `📁`, Best format, and Automatic organization. Appearance editing remains #106.
 
@@ -32,6 +32,6 @@ Linux headless Rune checks are the coverage for this ticket. Native macOS NSOpen
 
 ## Validation record
 
-Verified on Linux x86_64 with rustc 1.99.0. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy passed. Core tests passed 207. Rune tests passed 26, including the six organization journeys above.
+Verified on Linux x86_64 with rustc 1.99.0. `vp install`, `vp check`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy passed. Core tests passed 207. Rune tests passed 35, including the six organization journeys above and the existing navigation, recovery, library and direct-file journeys.
 
 macOS bundle runs, VoiceOver, physical Intel and macOS 13 remain unverified here. The Tauri desktop crate was not executed on this Linux host.

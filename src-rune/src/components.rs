@@ -63,7 +63,8 @@ pub fn field(
         .key(key)
         .label(label)
         .single_line()
-        .w_full()
+        .grow(1.0)
+        .min_w(80.0)
         .h(32.0)
         .padding(7.0)
         .placeholder(placeholder, theme.muted)
@@ -116,7 +117,7 @@ pub fn form_field<S: 'static>(
     access: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
     submit: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let element = field(key, label, placeholder, edit, enabled, theme);
+    let element = field(key, label, placeholder, edit, enabled, theme).w_full();
     if enabled {
         element.on_edit(access).on_submit(submit)
     } else {
