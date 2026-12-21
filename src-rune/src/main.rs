@@ -1,4 +1,5 @@
 mod appearance;
+mod app_updates;
 mod backend;
 mod components;
 mod destination;
@@ -21,6 +22,7 @@ mod settings;
 mod settings_view;
 mod sidebar;
 mod theme;
+mod updates_view;
 mod view;
 
 use backend::Backend;
@@ -42,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wake: Wake = Arc::new(Mutex::new(None));
     let worker_wake = wake.clone();
     let backend = Backend::start(
-        paths,
+        paths.clone(),
         events,
         Arc::new(move || {
             if let Some(wake) = worker_wake
@@ -54,7 +56,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }),
     )?;
-    let state = State::new(backend.client.clone(), receiver, wake);
+    let updates = app_updates::open_for_paths(&paths, wake.clone());
+    updates.start_schedule();
+    let state = State::new(backend.client.clone(), receiver, wake, updates);
     let app = App::new(AppSpec {
         min_size: Some((560.0, 540.0)),
         setup: Some(|s: &mut State, wake| {
@@ -72,6 +76,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .init(move || state)
     .tab_visits_controls(true)
     .standard_menus()
+    .menu_item(
+        MenuItem::new("Check for Updates…", |s: &mut State, tx| {
+            s.check_for_updates_from_menu();
+            tx.focus_when_shown("settings-updates", true);
+        })
+        .id("check-for-updates"),
+    )
     .menu_item(
         MenuItem::new("Settings…", |s: &mut State, tx| {
             s.open_settings();

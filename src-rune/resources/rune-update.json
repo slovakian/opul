@@ -1,0 +1,8 @@
+{
+  "application": "Opul Rune",
+  "channel": "stable",
+  "version": "0.1.0",
+  "feed": "https://github.com/slovakian/opul/releases/latest/download/rune-latest.json",
+  "nightly_feed": "https://github.com/slovakian/opul/releases/download/nightly/rune-nightly.json",
+  "pubkey": "RWT8iRVV0REtfQVx6fR88brgQ352XvdZFwPAXLDXioHhoBFcM6QbHd1M"
+}

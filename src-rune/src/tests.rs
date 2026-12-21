@@ -27,11 +27,28 @@ mod settings_tests;
 mod sidebar_tests;
 #[path = "torrent_tests.rs"]
 mod torrent_tests;
+#[path = "updates_tests.rs"]
+mod updates_tests;
 
 struct Harness {
     rt: Runtime<State>,
     backend: Backend,
     events: mpsc::Sender<backend::Event>,
+    updates: Arc<crate::app_updates::AppUpdates>,
+}
+
+fn idle_updates(paths: &paths::Paths) -> Arc<crate::app_updates::AppUpdates> {
+    crate::app_updates::AppUpdates::open(
+        crate::app_updates::AppUpdatesConfig {
+            state_file: Some(paths.data.join("app-updates.json")),
+            current_version: "0.1.0".into(),
+            channel: crate::app_updates::ReleaseChannel::Stable,
+            install_blocker: Some(crate::app_updates::InstallBlocker::Development),
+        },
+        Arc::new(crate::app_updates::IdleSource),
+        Arc::new(crate::app_updates::SystemClock),
+        Box::new(|_| {}),
+    )
 }
 
 fn hits_key(rt: &Runtime<State>, key: &str, x: f32, y: f32) -> bool {
@@ -57,8 +74,14 @@ impl Harness {
             resources: None,
         };
         let (events, receiver) = mpsc::channel();
+        let updates = idle_updates(&paths);
         let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
-        let state = State::new(backend.client.clone(), receiver, Arc::new(Mutex::new(None)));
+        let state = State::new(
+            backend.client.clone(),
+            receiver,
+            Arc::new(Mutex::new(None)),
+            updates.clone(),
+        );
         let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
         rt.poll = Some(|s, clock, tx| s.poll(clock, tx));
         rt.on_key = Some(|s, event, tx| s.handle_shortcut(event, tx));
@@ -67,7 +90,42 @@ impl Harness {
             rt,
             backend,
             events,
+            updates,
         }
+    }
+
+    fn open_with_updates(root: &Path, updates: Arc<crate::app_updates::AppUpdates>) -> Self {
+        let paths = paths::Paths {
+            data: root.join("data"),
+            downloads: root.join("Downloads"),
+            resources: None,
+        };
+        let (events, receiver) = mpsc::channel();
+        let backend = Backend::start(paths, events.clone(), Arc::new(|| {})).unwrap();
+        let state = State::new(
+            backend.client.clone(),
+            receiver,
+            Arc::new(Mutex::new(None)),
+            updates.clone(),
+        );
+        let mut rt = Runtime::new(state, view::view, (1180.0, 760.0), Env::new(false, 1.0));
+        rt.poll = Some(|s, clock, tx| s.poll(clock, tx));
+        rt.on_key = Some(|s, event, tx| s.handle_shortcut(event, tx));
+        rt.set_tab_visits_controls(true);
+        let mut harness = Self {
+            rt,
+            backend,
+            events,
+            updates,
+        };
+        harness.wait(|s| {
+            s.snapshot
+                .as_ref()
+                .is_some_and(|s| s.session == MachineSessionState::Running)
+                && s.destination_loaded
+                && s.settings.loaded
+        });
+        harness
     }
 
     fn open(root: &Path) -> Self {

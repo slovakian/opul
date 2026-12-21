@@ -10,13 +10,13 @@ The toolbar look, Cards/Minimal and Reduce motion controls apply immediately and
 
 ## Settings organization
 
-The Settings dialog keeps the current Appearance, Downloads, Torrents, Workspaces, Tools, Updates and About sections. Downloads exposes aggregate destination policy, concurrent media downloads, and bandwidth limits. Those limits apply as soon as they are saved. Torrents exposes DHT, connection limits, and listen-port or random-port behavior; those connection changes take effect on the next launch. Workspaces keeps Remember / Start collapsed for the next launch. Tools and Updates stay placeholders for [#114](https://github.com/slovakian/opul/issues/114) and [#117](https://github.com/slovakian/opul/issues/117).
+The Settings dialog keeps the current Appearance, Downloads, Torrents, Workspaces, Tools, Updates and About sections. Downloads exposes aggregate destination policy, concurrent media downloads, and bandwidth limits. Those limits apply as soon as they are saved. Torrents exposes DHT, connection limits, and listen-port or random-port behavior; those connection changes take effect on the next launch. Workspaces keeps Remember / Start collapsed for the next launch. Tools stays a placeholder for [#114](https://github.com/slovakian/opul/issues/114). Updates is implemented by [#117](https://github.com/slovakian/opul/issues/117) and documented in [updates](updates.md).
 
 Save validates concurrent downloads 1–32, maximum connections 1–10000, and a listen port other than 0 when the port is not randomized. A failed write keeps the draft and offers Retry. A stale Settings draft does not replace a live automatic-Workspace choice, live expansion startup, or per-view display preferences.
 
 ## Menus and shortcuts
 
-The production app registers **New Download…** (Command-N), **Settings…** (Command-comma) and **Find…** (Command-F). Command-N focuses the intake field. Command-comma opens Settings. Command-F closes Settings or the details sheet if needed and focuses `library-search`. Headless Runtime tests dispatch those shortcuts through the same `on_key` path. Linux native menu bars return Unsupported; macOS menu-bar clicks remain a packaged check.
+The production app registers **New Download…** (Command-N), **Settings…** (Command-comma), **Find…** (Command-F) and **Check for Updates…**. Command-N focuses the intake field. Command-comma opens Settings. Command-F closes Settings or the details sheet if needed and focuses `library-search`. Check for Updates opens Settings ▸ Updates and starts a manual check. Headless Runtime tests dispatch those shortcuts through the same `on_key` path. Linux native menu bars return Unsupported; macOS menu-bar clicks remain a packaged check.
 
 ## Verification
 

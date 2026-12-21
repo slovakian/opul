@@ -60,11 +60,7 @@ pub fn settings_dialog(state: &State, theme: &Theme, system_reduced_motion: bool
                 .font(BODY)
                 .color(theme.muted),
         ),
-        SettingsSection::Updates => body.child(
-            text("Signed app updates are completed by their own ticket.")
-                .font(BODY)
-                .color(theme.muted),
-        ),
+        SettingsSection::Updates => crate::updates_view::updates_section(body, state, theme),
         SettingsSection::About => body
             .child(text("Opul").font(NAME).color(theme.text))
             .child(

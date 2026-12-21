@@ -1,3 +1,4 @@
+use crate::app_updates::{AppUpdates, AppUpdatesSnapshot, Phase};
 use crate::backend::{Client, Command, DownloadAction, Event};
 use crate::destination::{self, Destination};
 use crate::intake::{self, DownloadMode, DownloadType};
@@ -184,6 +185,13 @@ pub struct State {
     pub settings_open: bool,
     pub settings_section: SettingsSection,
     pub settings_draft: Option<SettingsDraft>,
+    pub updates: Arc<AppUpdates>,
+    pub updates_snapshot: AppUpdatesSnapshot,
+    pub update_notice: Option<UpdateNotice>,
+    pub update_error: Option<String>,
+    pub update_restart_confirm: bool,
+    pub update_restart_requested: bool,
+    pub last_release_notes: Option<String>,
     pub quitting: bool,
     pub query: TextEdit,
     pub filter: StatusFilter,
@@ -218,9 +226,24 @@ pub enum LibraryMenu {
     View,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateNotice {
+    Available(String),
+    Ready(String),
+    Failed { version: String, message: String },
+}
+
 impl State {
-    pub fn new(client: Client, events: Receiver<Event>, wake: Wake) -> Self {
+    pub fn new(
+        client: Client,
+        events: Receiver<Event>,
+        wake: Wake,
+        updates: Arc<AppUpdates>,
+    ) -> Self {
+        let updates_snapshot = updates.snapshot();
         Self {
+            updates,
+            updates_snapshot,
             client,
             events,
             wake,
@@ -275,6 +298,11 @@ impl State {
             settings_open: false,
             settings_section: SettingsSection::Appearance,
             settings_draft: None,
+            update_notice: None,
+            update_error: None,
+            update_restart_confirm: false,
+            update_restart_requested: false,
+            last_release_notes: None,
             quitting: false,
             query: TextEdit::new(""),
             filter: StatusFilter::All,
@@ -596,6 +624,164 @@ impl State {
         self.focus_request = Some("library-search");
     }
 
+    pub fn refresh_updates(&mut self) -> bool {
+        let snapshot = self.updates.snapshot();
+        if snapshot == self.updates_snapshot {
+            self.sync_update_notice();
+            return false;
+        }
+        self.updates_snapshot = snapshot;
+        self.sync_update_notice();
+        true
+    }
+
+    fn sync_update_notice(&mut self) {
+        match &self.updates_snapshot.phase {
+            Phase::Available { version } => {
+                if self.update_notice.is_none()
+                    && let Ok(Some(claimed)) = self.updates.take_notice()
+                {
+                    self.update_notice = Some(UpdateNotice::Available(claimed));
+                } else if matches!(
+                    &self.update_notice,
+                    Some(UpdateNotice::Available(current)) if current != version
+                ) {
+                    self.update_notice = None;
+                }
+            }
+            Phase::Ready { version } => {
+                self.update_notice = Some(UpdateNotice::Ready(version.clone()));
+            }
+            Phase::DownloadFailed {
+                version,
+                automatic: false,
+                message,
+            } => {
+                self.update_notice = Some(UpdateNotice::Failed {
+                    version: version.clone(),
+                    message: message.clone(),
+                });
+            }
+            Phase::Downloading {
+                automatic: false, ..
+            } => {}
+            _ => {
+                if matches!(
+                    self.update_notice,
+                    Some(UpdateNotice::Ready(_) | UpdateNotice::Failed { .. })
+                ) {
+                    self.update_notice = None;
+                }
+            }
+        }
+    }
+
+    pub fn check_for_updates(&mut self) {
+        self.update_error = None;
+        self.updates_snapshot = self.updates.check(crate::app_updates::Origin::Manual);
+        self.sync_update_notice();
+    }
+
+    pub fn check_for_updates_from_menu(&mut self) {
+        self.open_settings();
+        self.settings_section = crate::settings::SettingsSection::Updates;
+        self.focus_request = Some("settings-updates");
+        self.check_for_updates();
+    }
+
+    pub fn download_update(&mut self) {
+        match self.updates.download(false) {
+            Ok(snapshot) => {
+                self.update_error = None;
+                self.updates_snapshot = snapshot;
+            }
+            Err(error) => self.update_error = Some(error),
+        }
+        self.sync_update_notice();
+    }
+
+    pub fn configure_updates(&mut self, check_automatically: bool, install_automatically: bool) {
+        match self
+            .updates
+            .configure(check_automatically, install_automatically)
+        {
+            Ok(snapshot) => {
+                self.update_error = None;
+                self.updates_snapshot = snapshot;
+            }
+            Err(error) => self.update_error = Some(error),
+        }
+        self.sync_update_notice();
+    }
+
+    pub fn activate_update_notice(&mut self) {
+        match self.update_notice.clone() {
+            Some(UpdateNotice::Available(_) | UpdateNotice::Failed { .. }) => {
+                self.download_update()
+            }
+            Some(UpdateNotice::Ready(_)) => self.request_update_restart(),
+            None => {}
+        }
+    }
+
+    pub fn dismiss_update_notice(&mut self) {
+        self.update_notice = None;
+    }
+
+    pub fn active_download_count(&self) -> usize {
+        self.snapshot.as_ref().map_or(0, |snapshot| {
+            snapshot
+                .workspaces
+                .iter()
+                .flat_map(|workspace| workspace.downloads.iter())
+                .filter(|download| crate::library::is_active(download.state))
+                .count()
+        })
+    }
+
+    pub fn request_update_restart(&mut self) {
+        if self.updates.ready_version().is_none() {
+            self.update_error = Some("There's no update waiting to finish.".into());
+            return;
+        }
+        if self.active_download_count() > 0 {
+            self.update_restart_confirm = true;
+            return;
+        }
+        self.confirm_update_restart();
+    }
+
+    pub fn cancel_update_restart(&mut self) {
+        self.update_restart_confirm = false;
+    }
+
+    pub fn confirm_update_restart(&mut self) {
+        self.update_restart_confirm = false;
+        if self.updates.ready_version().is_none() {
+            self.update_error = Some("There's no update waiting to finish.".into());
+            return;
+        }
+        self.shutdown();
+        self.update_restart_requested = true;
+        if let Err(error) = crate::app_updates::relaunch(None) {
+            self.update_error = Some(error);
+        }
+    }
+
+    pub fn open_release_notes(&mut self, url: &str) {
+        self.last_release_notes = Some(url.to_string());
+        if cfg!(test) || rune::is_headless() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let opener = "open";
+        #[cfg(not(target_os = "macos"))]
+        let opener = "xdg-open";
+        if let Err(error) = std::process::Command::new(opener).arg(url).status() {
+            self.update_error = Some(error.to_string());
+        }
+    }
+
     pub fn handle_shortcut(&mut self, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         if event.is_command('n') {
             self.focus_intake();
@@ -799,7 +985,7 @@ impl State {
 
     pub fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.clock = clock;
-        let mut changed = false;
+        let mut changed = self.refresh_updates();
         if let Some(picker) = &mut self.picker
             && picker.search.text != picker.query
         {

@@ -352,6 +352,12 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(picker) = crate::picker::picker_overlay(state, &theme) {
         app = app.child(picker);
     }
+    if let Some(notice) = crate::updates_view::notice(state, &theme) {
+        app = app.child(notice);
+    }
+    if let Some(dialog) = crate::updates_view::restart_dialog(state, &theme) {
+        app = app.child(dialog);
+    }
     let mut application = rune::el().key("application").w_full().h_full().child(app);
     if state.selected_download.is_some() && !reduced {
         application = application.blur(3.0);
