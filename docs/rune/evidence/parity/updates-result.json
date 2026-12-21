@@ -1,0 +1,9 @@
+{
+  "tampered_rejected": true,
+  "signed_replace": true,
+  "restarted_version": "0.2.0",
+  "restart_button": false,
+  "accessibility_after_replace": false,
+  "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-updates-9vfa0k32",
+  "throwaway_keys": true
+}

@@ -1,0 +1,14 @@
+{
+  "result": "passed",
+  "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-journey-bo84cyl3",
+  "download_ids": [
+    "7c7e4ced-1399-4d0c-bd64-90dc4ab7baf0",
+    "d3cc10a7-6ed1-4868-8f52-b72b828bc782"
+  ],
+  "payload_sha256": "e94b77a683d3744798505429b0e845f3a5f085988cf4aaa4e429a501aa6881e9",
+  "bytes_per_file": 8224768,
+  "quit_routes": [
+    "Command-Q",
+    "last window close"
+  ]
+}

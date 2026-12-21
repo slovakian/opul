@@ -500,16 +500,19 @@ fn run(
                         break;
                     }
                     wake();
-                    let deadline =
-                        std::time::Instant::now() + std::time::Duration::from_millis(250);
-                    while !snapshots.has_changed().unwrap_or(false) {
+                    // Wait for a real tools change. A 250 ms timeout used to
+                    // republish the same snapshot and rebuild the whole library.
+                    loop {
                         if stop.load(Ordering::Acquire) {
                             return;
                         }
-                        if std::time::Instant::now() >= deadline {
-                            break;
+                        match snapshots.has_changed() {
+                            Ok(true) => break,
+                            Ok(false) => {
+                                thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                            Err(_) => return,
                         }
-                        thread::sleep(std::time::Duration::from_millis(20));
                     }
                 }
             })

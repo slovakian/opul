@@ -169,9 +169,69 @@ pub(super) fn reexec_without_developer_ffmpeg() {
     );
 }
 
+fn packaged_media_tool(name: &str) -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let candidates = [
+        manifest
+            .join("../src-tauri/resources/media-tools")
+            .join(name),
+        manifest
+            .join("../.build/rune/Opul Rune.app/Contents/Resources/media-tools")
+            .join(name),
+        manifest
+            .join("../.build/rune/Opul Rune Nightly.app/Contents/Resources/media-tools")
+            .join(name),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!(
+        "No packaged {name} is available. Fetch the architecture-matched pair with Scripts/fetch_ffmpeg.sh."
+    );
+}
+
+fn fixture_media_tool(name: &str) -> PathBuf {
+    if let Ok(explicit) = std::env::var(format!("OPUL_RUNE_TEST_{}", name.to_ascii_uppercase())) {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return path;
+        }
+    }
+    let system = PathBuf::from(format!("/usr/bin/{name}"));
+    if system.is_file() {
+        return system;
+    }
+    for candidate in [
+        PathBuf::from(format!("/opt/homebrew/bin/{name}")),
+        PathBuf::from(format!("/usr/local/bin/{name}")),
+    ] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.ends_with("media-tools") {
+                continue;
+            }
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    panic!(
+        "No full {name} is available to generate isolated media fixtures. Install {name} or set OPUL_RUNE_TEST_{}.",
+        name.to_ascii_uppercase()
+    );
+}
+
 pub(super) fn generate_media(dir: &Path) {
     fs::create_dir_all(dir).unwrap();
-    let ffmpeg = "/usr/bin/ffmpeg";
+    let ffmpeg = fixture_media_tool("ffmpeg");
+    let ffmpeg = ffmpeg.to_str().unwrap();
     run(
         ffmpeg,
         &[
@@ -251,8 +311,8 @@ pub(super) fn stage_resources(root: &Path, broken: bool) -> PathBuf {
         fs::write(tools.join("ffmpeg"), "not-a-tool").unwrap();
         fs::write(tools.join("ffprobe"), "not-a-tool").unwrap();
     } else {
-        fs::copy("/usr/bin/ffmpeg", tools.join("ffmpeg")).unwrap();
-        fs::copy("/usr/bin/ffprobe", tools.join("ffprobe")).unwrap();
+        fs::copy(packaged_media_tool("ffmpeg"), tools.join("ffmpeg")).unwrap();
+        fs::copy(packaged_media_tool("ffprobe"), tools.join("ffprobe")).unwrap();
         fs::set_permissions(tools.join("ffmpeg"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(tools.join("ffprobe"), fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -368,7 +428,7 @@ pub(super) fn output_path(download: &opul_core::MachineDownload) -> PathBuf {
 }
 
 fn probe_codecs(path: &Path) -> Vec<String> {
-    let output = Command::new("/usr/bin/ffprobe")
+    let output = Command::new(fixture_media_tool("ffprobe"))
         .args([
             "-v",
             "error",

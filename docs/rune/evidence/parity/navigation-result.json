@@ -1,0 +1,20 @@
+{
+  "result": "passed",
+  "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-navigation-iv57m0xl",
+  "workspace_id": "295f788a-aebd-4692-a1a7-2c827904a95a",
+  "native_widths": [
+    680,
+    1180
+  ],
+  "fresh_processes": 4,
+  "checks": [
+    "native picker",
+    "independent disclosure",
+    "nested Escape",
+    "narrow selection",
+    "Remember",
+    "Start collapsed",
+    "atomic failure and latest-choice Retry",
+    "Quit and last-window close"
+  ]
+}

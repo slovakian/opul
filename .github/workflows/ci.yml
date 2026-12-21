@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, integration/58-opul-managed-tools]
+    branches:
+      [main, integration/58-opul-managed-tools, integration/99-rune-redesign]
   pull_request:
 
 permissions:
@@ -17,7 +18,7 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - name: Cache built-in FFmpeg archive
         uses: actions/cache@v4
@@ -56,12 +57,14 @@ jobs:
         run: cargo fmt --all --check
       - name: Check Rust compilation
         run: cargo check
+      - name: Check Rune packaging configuration
+        run: Scripts/test-rune-packaging.sh
 
   test-rust:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - name: Cache built-in FFmpeg archive
         uses: actions/cache@v4
@@ -72,6 +75,26 @@ jobs:
         run: Scripts/fetch_ffmpeg.sh
       - name: Run Rust unit and workspace tests
         run: cargo test --workspace
+
+  test-rune:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache built-in FFmpeg archive
+        uses: actions/cache@v4
+        with:
+          path: .build/ffmpeg-cache
+          key: ffmpeg-arm64-${{ hashFiles('tools/ffmpeg/*.env') }}
+      - name: Fetch pinned built-in tools
+        run: Scripts/fetch_ffmpeg.sh
+      - name: Check Rune formatting
+        run: cargo fmt --all --check
+      - name: Strict Rune Clippy
+        run: cargo clippy --locked -p opul-rune --all-targets -- -D warnings
+      - name: Run Rune journeys
+        run: cargo test --locked -p opul-rune -- --test-threads=1
 
   test-e2e:
     runs-on: macos-26
@@ -107,10 +130,10 @@ jobs:
 
   package-smoke:
     runs-on: macos-26
-    needs: [check, test-rust, test-e2e]
+    needs: [check, test-rust, test-rune, test-e2e]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
       - uses: Swatinem/rust-cache@v2
       - name: Cache built-in FFmpeg archive
         uses: actions/cache@v4
@@ -127,6 +150,18 @@ jobs:
         run: Scripts/package_app.sh debug
       - name: Launch the packaged app
         run: Scripts/smoke_test.sh
+      - name: Package the Rune app
+        run: Scripts/package-rune.sh debug
+      - name: Launch the packaged Rune app
+        run: Scripts/smoke-rune.sh
+      - name: Upload Rune smoke test failure artifacts
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rune-smoke-test-artifacts
+          path: |
+            /tmp/opul-rune-smoke*
+          if-no-files-found: ignore
       - name: Upload smoke test failure artifacts
         uses: actions/upload-artifact@v4
         if: failure()
@@ -150,7 +185,7 @@ jobs:
             target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
@@ -179,5 +214,47 @@ jobs:
         with:
           name: managed-tools-dmg-${{ matrix.arch }}
           path: Opul-Nightly-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  package-rune-dmg:
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rune-${{ matrix.target }}
+      - name: Cache built-in FFmpeg archive
+        uses: actions/cache@v4
+        with:
+          path: .build/ffmpeg-cache
+          key: ffmpeg-${{ matrix.arch }}-${{ hashFiles('tools/ffmpeg/*.env') }}
+      - name: Package Rune nightly DMG without notarization credentials
+        env:
+          APPLE_ID: ""
+          APPLE_PASSWORD: ""
+          APPLE_TEAM_ID: ""
+          NOTARY_APPLE_ID: ""
+          NOTARY_PASSWORD: ""
+          NOTARY_TEAM_ID: ""
+          MARKETING_VERSION: 0.1.0-nightly.${{ github.run_number }}
+        run: Scripts/package-rune-dmg.sh release nightly "${{ matrix.arch }}"
+      - name: Upload verified Rune disk image
+        uses: actions/upload-artifact@v4
+        with:
+          name: rune-nightly-dmg-${{ matrix.arch }}
+          path: Opul-Rune-Nightly-${{ matrix.arch }}.dmg
           if-no-files-found: error
           retention-days: 7

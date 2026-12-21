@@ -1,0 +1,51 @@
+{
+  "host": {
+    "macos": "26.6.2",
+    "arch": "arm64"
+  },
+  "looks": {
+    "look_persistence": true,
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-looks-hklpixkm"
+  },
+  "http": {
+    "http_bytes": 257024,
+    "sha256": "0d143b311424605f13b3e6f47e54faf1a95ba7e08ea373ef40f946208d276647",
+    "output": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-http-rd8xy9wa/Saved/parity.bin",
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-http-rd8xy9wa"
+  },
+  "torrent": {
+    "torrent_bytes": 1536,
+    "output": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-torrent-k6kgterj/Downloads/parity.bin",
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-torrent-k6kgterj"
+  },
+  "recovery": {
+    "lock_held_startup": true,
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-recovery-9s7qw2qm"
+  },
+  "setup": {
+    "setup_opened_without_consent_install": true,
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-setup-82_a8410"
+  },
+  "menus": {
+    "menus_and_shortcuts": true,
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-menus-n0gsjg4v"
+  },
+  "design": {
+    "captures": [
+      "design-wide-light.png",
+      "design-narrow-light.png",
+      "design-wide-dark.png",
+      "design-narrow-dark.png",
+      "design-reduced-light.png"
+    ],
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-design-sc2spsah"
+  },
+  "os_reduced_motion": {
+    "os_reduce_motion_requested": true,
+    "app_preference_off": true,
+    "library_opened": true,
+    "settings_os_note": true,
+    "headless_snap_reads_os_preference": false,
+    "restored_os_preference": false
+  }
+}

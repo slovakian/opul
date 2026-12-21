@@ -23,7 +23,7 @@ Opul is a simple Mac app for people who regularly download **both torrents and v
 - **Optional video tools** wrap the official [yt-dlp](https://github.com/yt-dlp/yt-dlp) script for video pages and music tracks; torrents and direct links work without that setup
 - **Built-in FFmpeg** handles merges and common audio/video post-processing on macOS 13+
 
-Built with Tauri, React, and a Rust download core. Stack details matter for contributors; the product story above is what the app is for.
+The shipping app is still the Tauri and React shell while the Rune redesign is verified on `integration/99-rune-redesign`. Contributors can already build the production Rune app with `Scripts/package-rune.sh`. Stack details matter for contributors; the product story above is what the app is for.
 
 ## Install
 
@@ -41,6 +41,8 @@ Install Xcode Command Line Tools, a stable Rust toolchain, Node.js 24+, and the 
 ```bash
 vp install --frozen-lockfile
 pnpm exec tauri dev
+Scripts/package-rune.sh
+Scripts/launch-rune.sh
 ```
 
 `vp run dev` runs only the web interface; downloads need the native shell. Optional video tools are configured in Settings ▸ Tools after consent—see [video tools](docs/video-tools.md) and [built-in tools](docs/built-in-tools.md). Licenses and sources: [third-party notices](THIRD_PARTY_NOTICES.md).

@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.NIGHTLY_SHA }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.0
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
@@ -165,8 +165,91 @@ jobs:
             Opul-Nightly-${{ matrix.arch }}.app.tar.gz.sig
             signature-${{ matrix.arch }}.txt
 
+  rune-build-matrix:
+    needs: [prepare]
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
+    env:
+      APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+      DEVELOPER_ID_CERTIFICATE_P12: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12 }}
+      DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+      RUNE_SIGNING_PRIVATE_KEY: ${{ secrets.RUNE_SIGNING_PRIVATE_KEY }}
+      RUNE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.RUNE_SIGNING_PRIVATE_KEY_PASSWORD }}
+      OPUL_RUNE_UPDATE_PUBKEY: ${{ secrets.OPUL_RUNE_UPDATE_PUBKEY }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.NIGHTLY_SHA }}
+      - uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rune-${{ matrix.target }}
+      - name: Cache built-in FFmpeg archive
+        uses: actions/cache@v4
+        with:
+          path: .build/ffmpeg-cache
+          key: ffmpeg-${{ matrix.arch }}-${{ hashFiles('tools/ffmpeg/*.env') }}
+      - name: Import optional Developer ID certificate
+        if: env.DEVELOPER_ID_CERTIFICATE_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          echo "$DEVELOPER_ID_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$DEVELOPER_ID_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)
+          test -n "$identity"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Package single-arch Rune Nightly DMG
+        run: |
+          MARKETING_VERSION="$VERSION" Scripts/package-rune-dmg.sh release nightly "${{ matrix.arch }}"
+      - name: Sign Rune updater archive when a release key is configured
+        run: |
+          APP=".build/rune/Opul Rune Nightly-${{ matrix.arch }}.app"
+          test -d "$APP"
+          TARBALL="Opul-Rune-Nightly-${{ matrix.arch }}.app.tar.gz"
+          if [[ -z "${RUNE_SIGNING_PRIVATE_KEY:-}" || -z "${OPUL_RUNE_UPDATE_PUBKEY:-}" ]]; then
+            echo "Rune update signing skipped: RUNE_SIGNING_PRIVATE_KEY and OPUL_RUNE_UPDATE_PUBKEY are required for signed Rune updates."
+            tar -czf "$TARBALL" -C "$(dirname "$APP")" "$(basename "$APP")"
+            exit 0
+          fi
+          brew install minisign
+          Scripts/sign-rune-update.sh "$APP" "$TARBALL"
+          cp "$TARBALL.minisig" "rune-signature-${{ matrix.arch }}.txt"
+      - name: Upload Rune build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rune-nightly-build-${{ matrix.arch }}
+          path: |
+            Opul-Rune-Nightly-${{ matrix.arch }}.dmg
+            Opul-Rune-Nightly-${{ matrix.arch }}.app.tar.gz
+          if-no-files-found: error
+      - name: Upload Rune update signature when present
+        uses: actions/upload-artifact@v4
+        with:
+          name: rune-nightly-signature-${{ matrix.arch }}
+          path: rune-signature-${{ matrix.arch }}.txt
+          if-no-files-found: ignore
+
   publish-release:
-    needs: [prepare, build-matrix]
+    needs: [prepare, build-matrix, rune-build-matrix]
     runs-on: macos-26
     env:
       GH_TOKEN: ${{ github.token }}
@@ -238,6 +321,24 @@ jobs:
           )
           if [[ -f "nightly.json.sig" ]]; then
             FILES+=(nightly.json.sig)
+          fi
+          if [[ -f Opul-Rune-Nightly-arm64.dmg ]]; then
+            FILES+=(Opul-Rune-Nightly-arm64.dmg Opul-Rune-Nightly-x64.dmg)
+          fi
+          if [[ -f rune-signature-arm64.txt && -f rune-signature-x64.txt ]]; then
+            node Scripts/generate-rune-updater-manifest.mjs \
+              --version "$VERSION" \
+              --channel nightly \
+              --tag nightly \
+              --arm64-sig rune-signature-arm64.txt \
+              --x64-sig rune-signature-x64.txt \
+              --output rune-nightly.json
+            node Scripts/generate-rune-updater-manifest.mjs --validate rune-nightly.json
+            FILES+=(
+              Opul-Rune-Nightly-arm64.app.tar.gz
+              Opul-Rune-Nightly-x64.app.tar.gz
+              rune-nightly.json
+            )
           fi
 
           gh release create nightly "${FILES[@]}" \

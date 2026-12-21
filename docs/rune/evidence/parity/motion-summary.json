@@ -1,0 +1,218 @@
+{
+  "samples": [
+    {
+      "name": "soft-light-0.6",
+      "theme": "light",
+      "at": 0.6,
+      "fetching_sheen": [
+        984.27,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        758.05,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        901.75,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    },
+    {
+      "name": "soft-light-1.2",
+      "theme": "light",
+      "at": 1.2,
+      "fetching_sheen": [
+        974.2,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        847.16,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        894.84,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    },
+    {
+      "name": "soft-light-2.0",
+      "theme": "light",
+      "at": 2.0,
+      "fetching_sheen": [
+        952.81,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        957.8,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        887.66,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    },
+    {
+      "name": "soft-dark-0.6",
+      "theme": "dark",
+      "at": 0.6,
+      "fetching_sheen": [
+        982.94,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        770.45,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        900.25,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    },
+    {
+      "name": "soft-dark-1.2",
+      "theme": "dark",
+      "at": 1.2,
+      "fetching_sheen": [
+        975.17,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        839.38,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        895.3,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    },
+    {
+      "name": "soft-dark-2.0",
+      "theme": "dark",
+      "at": 2.0,
+      "fetching_sheen": [
+        952.81,
+        299.5,
+        72.0,
+        4.0
+      ],
+      "starting_sheen": [
+        957.8,
+        383.5,
+        120.0,
+        4.0
+      ],
+      "fetching_fill": [
+        865.63,
+        299.5,
+        48.0,
+        4.0
+      ],
+      "upload_mask": [
+        762.61,
+        887.66,
+        120.0,
+        12.0
+      ],
+      "upload_copy": [
+        762.61,
+        881.5,
+        120.0,
+        12.0
+      ]
+    }
+  ],
+  "reduced_has_sheen": false,
+  "quiet_progress_width": 20.0,
+  "looking_for_peers": "20% \u00b7 Looking for peers\u2026",
+  "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-effects-1e_8nsha"
+}

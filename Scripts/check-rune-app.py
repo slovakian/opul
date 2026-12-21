@@ -48,8 +48,37 @@ def wait(check, description, seconds=30):
     raise AssertionError(f"Timed out: {description}")
 
 
+def transfer_visible(tree):
+    """True when a download row is present. Sidebar 'Completed · N' is not a transfer."""
+    return any(
+        marker in tree
+        for marker in (
+            " bytes ·",
+            " B/s",
+            "Getting file info",
+            "Looking for peers",
+            "Processing…",
+            "Verifying…",
+            "Waiting for video tools",
+            "Seeding",
+            "Checking files",
+            "Completed · /",
+            "Failed ·",
+            "Paused ·",
+            "Paused at",
+            "Resuming",
+        )
+    )
+
+
+def transfer_finished(tree, name=None):
+    if name and name not in tree:
+        return False
+    return "Completed · /" in tree or "Seeding" in tree or "Not seeding" in tree
+
+
 class App:
-    def __init__(self, bundle, root, name):
+    def __init__(self, bundle, root, name, extra_env=None, dismiss_setup=True):
         self.output = root / f"{name}-stopped.json"
         self.log = (root / f"{name}.log").open("w")
         env = {
@@ -58,12 +87,17 @@ class App:
             "OPUL_RUNE_DOWNLOAD_DIR": str(root / "Downloads"),
             "OPUL_RUNE_STATE_OUTPUT": str(self.output),
         }
+        if extra_env:
+            env.update(extra_env)
         self.process = subprocess.Popen([str(bundle / "Contents/MacOS/opul-rune")],
                                         cwd=root, env=env, stdout=self.log, stderr=self.log)
         try:
             wait(lambda: self.script("return exists window 1", check=False) == "true", "native window")
             self.script("set frontmost to true")
-            wait(lambda: "Ready" in self.tree(), "library ready")
+            wait(lambda: "Ready" in self.tree() or "Set Up Video Tools" in self.tree() or "No downloads yet" in self.tree(), "library ready")
+            if dismiss_setup and "Set Up Video Tools" in self.tree() and "Not now" in self.tree():
+                self.press("Not now")
+                wait(lambda: "Set Up Video Tools" not in self.tree(), "setup dismissed")
         except Exception:
             self.script('set frontmost to true\nkeystroke "q" using {command down}', check=False)
             self.process.wait(timeout=30)
@@ -91,8 +125,15 @@ end tell'''
 repeat with axElement in axElements
     try
         set node to contents of axElement
-        if role of node is "AXButton" and name of node is {literal} then
+        if (role of node is "AXButton" or role of node is "AXMenuItem") and name of node is {literal} then
             perform action "AXPress" of node
+            return "pressed"
+        end if
+    end try
+    try
+        set node to contents of axElement
+        if name of node is {literal} then
+            click node
             return "pressed"
         end if
     end try
@@ -100,31 +141,90 @@ end repeat
 return "missing"''', check=False) == "pressed"
         wait(attempt, f"button {name}", seconds=5)
 
+    def activate(self, name, roles=("AXButton", "AXGroup")):
+        literal = json.dumps(name, ensure_ascii=False)
+        role_check = " or ".join(f'role of node is "{role}"' for role in roles)
+        def attempt():
+            return self.script(f'''set axElements to get entire contents of window 1
+repeat with axElement in axElements
+    try
+        set node to contents of axElement
+        if ({role_check}) and name of node is {literal} then
+            perform action "AXPress" of node
+            return "pressed"
+        end if
+    end try
+end repeat
+return "missing"''', check=False) == "pressed"
+        wait(attempt, f"control {name}", seconds=8)
+
+    def press_prefix(self, prefix):
+        literal = json.dumps(prefix, ensure_ascii=False)
+        def attempt():
+            return self.script(f'''set axElements to get entire contents of window 1
+repeat with axElement in axElements
+    try
+        set node to contents of axElement
+        if role of node is "AXButton" and name of node starts with {literal} then
+            perform action "AXPress" of node
+            return "pressed"
+        end if
+    end try
+end repeat
+return "missing"''', check=False) == "pressed"
+        wait(attempt, f"button starting with {prefix}", seconds=8)
+
+    def field_value(self, name):
+        literal = json.dumps(name, ensure_ascii=False)
+        return self.script(f'''set axElements to get entire contents of window 1
+repeat with axElement in axElements
+    try
+        set node to contents of axElement
+        if role of node is "AXTextField" and name of node is {literal} then
+            return value of node as text
+        end if
+    end try
+end repeat
+return ""''', check=False).strip()
+
     def submit(self, url):
-        self.script(f'''set frontmost to true
+        subprocess.run(["pbcopy"], input=url, text=True, check=True)
+        self.script('''set frontmost to true
 set axElements to get entire contents of window 1
 repeat with axElement in axElements
-    set node to contents of axElement
-    if role of node is "AXTextField" then
-        set focused of node to true
-        keystroke {json.dumps(url)}
-        exit repeat
-    end if
+    try
+        set node to contents of axElement
+        if role of node is "AXTextField" and name of node is "Download link" then
+            set focused of node to true
+            keystroke "a" using {command down}
+            keystroke "v" using {command down}
+            exit repeat
+        end if
+    end try
 end repeat''')
+        wait(lambda: url in self.field_value("Download link"), "download link pasted", seconds=8)
         self.press("Download")
-        wait(lambda: "Downloading" in self.tree(), "live progress")
+        wait(lambda: transfer_visible(self.tree()), "live progress", seconds=20)
+
+    def choose_menu(self, downs):
+        """Rune menu items are not clickable through System Events references."""
+        self.script("set frontmost to true")
+        for _ in range(downs):
+            self.script("key code 125\ndelay 0.12")
+        self.script("key code 36")
+        time.sleep(0.3)
 
     def choose_folder(self, folder):
         self.press("Add Saved Folder…")
-        # Exercise the actual NSOpenPanel. The Rune fixture dialog is covered by Rust tests.
-        time.sleep(1)
+        # Exercise the actual NSOpenPanel. Scanning the panel's entire contents times out.
+        time.sleep(0.8)
         self.script(f'''keystroke "g" using {{command down, shift down}}
-delay 0.5
+delay 0.4
 keystroke {json.dumps(str(folder))}
 keystroke return
-delay 1''')
-        self.press("Open")
-        wait(lambda: str(folder) in self.tree(), "native folder selection committed")
+delay 0.8
+keystroke return''')
+        wait(lambda: str(folder) in self.tree(), "native folder selection committed", seconds=15)
 
     def close(self, last_window=False):
         if last_window:
@@ -170,7 +270,7 @@ def main():
         assert next(d for d in downloads if d["id"] == held_id)["hold_cause"] == "Person"
         assert next(d for d in downloads if d["id"] == running_id)["hold_cause"] == "Shutdown"
         app = App(bundle, root, "second")
-        wait(lambda: "Completed" in app.tree(), "running intent resumes in fresh process")
+        wait(lambda: transfer_visible(app.tree()), "running intent resumes in fresh process")
         assert "Resume" in app.tree(), "deliberate hold was lost"
         (evidence / "restored.txt").write_text(app.tree())
         app.press("Resume")

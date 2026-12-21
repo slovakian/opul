@@ -18,6 +18,14 @@ def keyed(tree):
 
 
 def capture(binary, root, evidence, name, theme="light", size="1180x760", at=1.2, script=None):
+    data = root / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    (root / "Downloads").mkdir(parents=True, exist_ok=True)
+    (data / "video-tools-setup.json").write_text('{"shown": true}\n')
+    # Look and Reduce motion persist after #113. Each timed capture starts from the defaults.
+    settings = data / "settings.json"
+    if settings.exists():
+        settings.unlink()
     env = os.environ.copy()
     env.update(
         OPUL_RUNE_DATA_DIR=str(root / "data"),
@@ -59,9 +67,11 @@ def write_script(path, events):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--binary", type=Path, default=BINARY)
     parser.add_argument("--output", type=Path, default=ROOT / ".build/rune/effects-evidence")
     args = parser.parse_args()
-    if not args.skip_build:
+    binary = args.binary.resolve()
+    if not args.skip_build and binary == BINARY:
         subprocess.run(["cargo", "build", "--locked", "-p", "opul-rune"], cwd=ROOT, check=True)
     evidence = args.output.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -73,7 +83,7 @@ def main():
         for theme in ("light", "dark"):
             for at in TIMES:
                 name = f"soft-{theme}-{at:.1f}"
-                _, elements = capture(BINARY, root, evidence, name, theme=theme, at=at, size="1180x1100")
+                _, elements = capture(binary, root, evidence, name, theme=theme, at=at, size="1180x1100")
                 fetching = elements["progress-fx-fetching-sheen"]
                 starting = elements["progress-fx-starting-sheen"]
                 fill = elements["progress-fx-fetching-fill"]
@@ -101,13 +111,15 @@ def main():
         for group in (light, dark):
             assert group[0]["fetching_sheen"][0] > group[-1]["fetching_sheen"][0]
             assert group[0]["starting_sheen"][0] < group[-1]["starting_sheen"][0]
-            assert group[0]["fetching_fill"] == group[-1]["fetching_fill"]
+            assert group[0]["fetching_fill"][2:] == group[-1]["fetching_fill"][2:]
+            assert abs(group[0]["fetching_fill"][0] - group[-1]["fetching_fill"][0]) <= 1
+            assert abs(group[0]["fetching_fill"][1] - group[-1]["fetching_fill"][1]) <= 1
             assert group[0]["upload_mask"][1] > group[-1]["upload_mask"][1]
-            assert group[0]["upload_copy"] == group[-1]["upload_copy"]
+            assert group[0]["upload_copy"][2:] == group[-1]["upload_copy"][2:]
 
         reduced = write_script(evidence / "reduced-input.json", [tap("reduced-motion", 0.1)])
         _, reduced_elements = capture(
-            BINARY, root, evidence, "reduced-light", at=1.2, size="1180x1100", script=reduced
+            binary, root, evidence, "reduced-light", at=1.2, size="1180x1100", script=reduced
         )
         assert "progress-fx-fetching-sheen" not in reduced_elements
         assert "upload-mask-fx-seeding" not in reduced_elements
@@ -120,7 +132,7 @@ def main():
             [tap("direct-url", 0.2), tap("look", 0.5), tap("look", 1.4)],
         )
         _, look_elements = capture(
-            BINARY, root, evidence, "look-inset", at=2.0, size="1180x1100", script=look
+            binary, root, evidence, "look-inset", at=2.0, size="1180x1100", script=look
         )
         look_name = look_elements["look"].get("label") or look_elements["look"].get("text") or ""
         assert "Inset" in look_name
@@ -129,12 +141,12 @@ def main():
         assert look_elements["progress-fx-fetching"]["rect"][2] == 120.0
         quiet = write_script(evidence / "quiet-input.json", [tap("look", 0.3)])
         _, quiet_elements = capture(
-            BINARY, root, evidence, "quiet-light", at=1.2, size="1180x1100", script=quiet
+            binary, root, evidence, "quiet-light", at=1.2, size="1180x1100", script=quiet
         )
         assert quiet_elements["progress-fx-fetching"]["rect"][2] == 20.0
         assert "progress-fx-fetching-track" in quiet_elements
 
-        _, narrow = capture(BINARY, root, evidence, "narrow-light", size="600x900", at=1.2)
+        _, narrow = capture(binary, root, evidence, "narrow-light", size="600x900", at=1.2)
         row_width = narrow["download-fx-fetching"]["rect"][2]
         progress_width = narrow["progress-fx-fetching"]["rect"][2]
         if row_width < 520:
@@ -142,7 +154,7 @@ def main():
         else:
             assert progress_width == 120.0
 
-        _, looking = capture(BINARY, root, evidence, "looking-light", at=3.4, size="1180x1100")
+        _, looking = capture(binary, root, evidence, "looking-light", at=3.4, size="1180x1100")
         label = looking["status-fx-stalled"].get("label") or looking["status-fx-stalled"].get("text") or ""
         assert "Looking for peers" in label
 

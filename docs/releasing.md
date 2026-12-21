@@ -1,6 +1,21 @@
 # Releasing Opul
 
-Opul packages with Tauri and [updates itself](app-updates.md) from the signed updater manifests these workflows publish. Video tools have their own consent and update lifecycle.
+Opul currently packages with Tauri and [updates itself](app-updates.md) from the signed updater manifests these workflows publish. The Rune redesign adds a parallel release path on `integration/99-rune-redesign`; the Tauri frontend stays until #119. Video tools have their own consent and update lifecycle.
+
+## Rune packages
+
+```bash
+Scripts/package-rune.sh release stable arm64
+Scripts/package-rune.sh release stable x64
+Scripts/package-rune-dmg.sh release stable arm64
+Scripts/package-rune-dmg.sh release nightly x64
+Scripts/launch-rune.sh
+Scripts/smoke-rune.sh
+```
+
+`Scripts/package-rune.sh` writes a debug host bundle to `.build/rune/Opul Rune.app`. Release and Nightly packages use `Opul Rune` / `Opul Rune Nightly`, architecture-matched FFmpeg, and macOS 13 deployment metadata. Ad-hoc signing is the local default. Developer ID signing uses `APPLE_SIGNING_IDENTITY` after importing `DEVELOPER_ID_CERTIFICATE_P12`. Notarization uses `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Signed Rune updates need `RUNE_SIGNING_PRIVATE_KEY` and a matching `OPUL_RUNE_UPDATE_PUBKEY`; the checked-in `src-rune/resources/rune-update.json` public key is a development placeholder. `Scripts/sign-rune-update.sh` and `Scripts/generate-rune-updater-manifest.mjs` produce `rune-latest.json` / `rune-nightly.json`. Do not describe ad-hoc packages as notarized, and do not invent signing secrets.
+
+`.github/workflows/ci.yml` builds and smoke-launches the Rune app. `.github/workflows/release.yml` and `nightly.yml` package Rune DMGs beside the retained Tauri installers.
 
 ## Local packages
 

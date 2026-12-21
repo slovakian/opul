@@ -8,6 +8,23 @@ The [native visual study](docs/rune/visual-treatment.md) records the chosen Soft
 
 The [production Rune direct-file journey](docs/rune/direct-download.md) uses the real Rust core. `Scripts/package-rune.sh` builds its macOS bundle; `python3 Scripts/check-rune-app.py` checks native folder selection, downloads, Quit, and restoration in a fresh process. Its library uses `OPUL_RUNE_DATA_DIR` and `OPUL_RUNE_DOWNLOAD_DIR`, separate from the existing shell and disposable previews.
 
+Rune packaging, launch, and the final parity gate:
+
+```bash
+Scripts/package-rune.sh debug
+Scripts/launch-rune.sh
+Scripts/smoke-rune.sh
+Scripts/package-rune.sh release stable arm64
+Scripts/package-rune-dmg.sh release stable arm64
+python3 Scripts/check-rune-parity.py
+python3 Scripts/check-rune-performance.py
+python3 Scripts/check-rune-media.py
+python3 Scripts/check-rune-updates.py
+python3 Scripts/check-rune-effects.py --binary ".build/rune/Opul Rune.app/Contents/MacOS/opul-rune"
+```
+
+`Scripts/launch-rune.sh` always uses isolated filler directories unless `OPUL_RUNE_DATA_DIR` and `OPUL_RUNE_DOWNLOAD_DIR` are set. Release signing uses `APPLE_SIGNING_IDENTITY`. Notarization uses `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, and `NOTARY_PASSWORD`. Signed Rune updates use `RUNE_SIGNING_PRIVATE_KEY` and `OPUL_RUNE_UPDATE_PUBKEY`. Do not invent those secrets. The Tauri/React frontend remains until #119. See [Rune parity](docs/rune/parity.md).
+
 The [Rune navigation journey](docs/rune/navigation.md) covers real library filtering, independent Workspace disclosure, persistent expansion and narrow navigation. `python3 Scripts/check-rune-navigation.py` checks the signed bundle through native input, preference write failure/Retry and four fresh processes.
 
 The [Rune Download effects](docs/rune/effects.md) cover progress, shimmer, status crossfades, witnessed completion and reduced motion. `python3 Scripts/check-rune-effects.py` records timed headless captures with isolated data directories.

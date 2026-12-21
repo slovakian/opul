@@ -1,0 +1,90 @@
+{
+  "small": {
+    "label": "small",
+    "count": 20,
+    "launch_seconds": 2.486,
+    "search_ms": 812.8,
+    "update_latency_ms": 3747.3,
+    "idle_cpu_avg": 0.06,
+    "idle_rss_kb_avg": 109656,
+    "idle_samples": [
+      {
+        "cpu": 0.0,
+        "rss_kb": 109792
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 109792
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 109792
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 109712
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 109712
+      },
+      {
+        "cpu": 0.2,
+        "rss_kb": 109648
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 109648
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 109152
+      }
+    ],
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-perf-small-x857ni15"
+  },
+  "large": {
+    "label": "large",
+    "count": 500,
+    "launch_seconds": 5.303,
+    "search_ms": 1003.9,
+    "update_latency_ms": 4029.7,
+    "idle_cpu_avg": 0.33,
+    "idle_rss_kb_avg": 201554,
+    "idle_samples": [
+      {
+        "cpu": 0.0,
+        "rss_kb": 201824
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 201824
+      },
+      {
+        "cpu": 0.2,
+        "rss_kb": 201776
+      },
+      {
+        "cpu": 0.3,
+        "rss_kb": 201728
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 201728
+      },
+      {
+        "cpu": 1.8,
+        "rss_kb": 201184
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 201184
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 201184
+      }
+    ],
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-perf-large-oqy9dufb"
+  }
+}

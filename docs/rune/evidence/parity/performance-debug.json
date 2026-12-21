@@ -1,0 +1,90 @@
+{
+  "small": {
+    "label": "small",
+    "count": 20,
+    "launch_seconds": 2.77,
+    "search_ms": 733.7,
+    "update_latency_ms": 3781.0,
+    "idle_cpu_avg": 0.16,
+    "idle_rss_kb_avg": 133776,
+    "idle_samples": [
+      {
+        "cpu": 0.0,
+        "rss_kb": 133936
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 133888
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 133888
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 133808
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 133808
+      },
+      {
+        "cpu": 0.8,
+        "rss_kb": 133760
+      },
+      {
+        "cpu": 0.0,
+        "rss_kb": 133744
+      },
+      {
+        "cpu": 0.4,
+        "rss_kb": 133376
+      }
+    ],
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-perf-small-xbw6thc3"
+  },
+  "large": {
+    "label": "large",
+    "count": 500,
+    "launch_seconds": 9.327,
+    "search_ms": 900.5,
+    "update_latency_ms": 3696.1,
+    "idle_cpu_avg": 0.33,
+    "idle_rss_kb_avg": 226474,
+    "idle_samples": [
+      {
+        "cpu": 0.3,
+        "rss_kb": 226848
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 226848
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 226848
+      },
+      {
+        "cpu": 0.2,
+        "rss_kb": 226848
+      },
+      {
+        "cpu": 1.0,
+        "rss_kb": 226096
+      },
+      {
+        "cpu": 0.4,
+        "rss_kb": 226096
+      },
+      {
+        "cpu": 0.1,
+        "rss_kb": 226096
+      },
+      {
+        "cpu": 0.4,
+        "rss_kb": 226112
+      }
+    ],
+    "isolated_root": "/private/var/folders/bk/tfnwp0_s16x7q640h3lzyb940000gn/T/opul-rune-perf-large-lowp2usu"
+  }
+}
