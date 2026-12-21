@@ -13,7 +13,7 @@ use opul_core::video_tools::{
 };
 use rune::{El, col, row, text};
 
-pub fn setup_dialog(state: &State, theme: &Theme) -> Option<El> {
+pub fn setup_dialog(state: &State, theme: &Theme, reduced: bool) -> Option<El> {
     if !state.setup_open {
         return None;
     }
@@ -48,7 +48,7 @@ pub fn setup_dialog(state: &State, theme: &Theme) -> Option<El> {
         .child(text(title).font(NAME).color(theme.text))
         .child(text(description).font(BODY).color(theme.muted));
     if let Some(snapshot) = snapshot {
-        body = setup_body(body, state, snapshot, theme);
+        body = setup_body(body, state, snapshot, theme, reduced);
     } else {
         body = body.child(
             text("Loading video tools…")
@@ -77,10 +77,16 @@ pub fn setup_dialog(state: &State, theme: &Theme) -> Option<El> {
     )
 }
 
-fn setup_body(mut body: El, state: &State, snapshot: &VideoToolsSnapshot, theme: &Theme) -> El {
+fn setup_body(
+    mut body: El,
+    state: &State,
+    snapshot: &VideoToolsSnapshot,
+    theme: &Theme,
+    reduced: bool,
+) -> El {
     match &snapshot.state {
         VideoToolsState::SettingUp { steps } => {
-            body = body.child(progress_steps("setup", steps, theme, false));
+            body = body.child(progress_steps("setup", steps, theme, false, reduced));
             body = body.child(button(
                 "setup-continue",
                 "Continue to Opul",
@@ -108,6 +114,7 @@ fn setup_body(mut body: El, state: &State, snapshot: &VideoToolsSnapshot, theme:
                 ],
                 theme,
                 false,
+                reduced,
             ));
             body = body.child(button(
                 "setup-continue",
@@ -261,7 +268,7 @@ pub fn consent_dialog(state: &State, theme: &Theme) -> Option<El> {
     ))
 }
 
-pub fn tools_section(state: &State, theme: &Theme) -> El {
+pub fn tools_section(state: &State, theme: &Theme, reduced: bool) -> El {
     let mut body = col().key("settings-tools-body").gap(12.0);
     body = body.child(
         text("Ships inside Opul. Torrents and direct files need nothing else.")
@@ -320,7 +327,7 @@ pub fn tools_section(state: &State, theme: &Theme) -> El {
     }
     body = match &snapshot.state {
         VideoToolsState::SettingUp { steps } => {
-            let mut next = body.child(progress_steps("settings", steps, theme, true));
+            let mut next = body.child(progress_steps("settings", steps, theme, true, reduced));
             next = next.child(button(
                 "settings-cancel-setup",
                 "Cancel setup",
@@ -368,7 +375,7 @@ pub fn tools_section(state: &State, theme: &Theme) -> El {
                         label: update_label(update_flag),
                     },
                     false,
-                    false,
+                    reduced,
                     theme,
                     220.0,
                 ));
@@ -541,7 +548,13 @@ fn download_button(snapshot: &VideoToolsSnapshot, state: &State, theme: &Theme) 
     )
 }
 
-fn progress_steps(prefix: &str, steps: &[SetupStep], theme: &Theme, compact: bool) -> El {
+fn progress_steps(
+    prefix: &str,
+    steps: &[SetupStep],
+    theme: &Theme,
+    compact: bool,
+    reduced: bool,
+) -> El {
     let mut list = col().key(format!("{prefix}-steps")).gap(8.0);
     for step in steps {
         let name = component_name(step.component);
@@ -574,7 +587,7 @@ fn progress_steps(prefix: &str, steps: &[SetupStep], theme: &Theme, compact: boo
                         label: label.clone(),
                     },
                     false,
-                    false,
+                    reduced,
                     theme,
                     if compact { 220.0 } else { 280.0 },
                 )),

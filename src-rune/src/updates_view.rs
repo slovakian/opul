@@ -1,6 +1,6 @@
 //! Settings Updates section, consent notice, and user-controlled restart.
-use crate::app_updates::{AppUpdatesSnapshot, InstallBlocker, Phase};
-use crate::components::{button, dialog};
+use crate::app_updates::{AppUpdatesSnapshot, Phase, ReleaseChannel};
+use crate::components::{button, choice, dialog};
 use crate::model::State;
 use crate::theme::{BODY, CAPTION, NAME, Theme};
 use rune::{El, col, row, text};
@@ -19,16 +19,11 @@ pub fn updates_section(body: El, state: &State, theme: &Theme) -> El {
             .child(
                 text(format!(
                     "{} {}",
-                    crate::app_updates::ReleaseChannel::detect(
-                        "",
-                        if snapshot.channel == "nightly" {
-                            "Nightly"
-                        } else {
-                            "Opul Rune"
-                        },
-                        Some(snapshot.channel)
-                    )
-                    .app_name(),
+                    if snapshot.channel == ReleaseChannel::Nightly.id() {
+                        ReleaseChannel::Nightly.app_name()
+                    } else {
+                        ReleaseChannel::Stable.app_name()
+                    },
                     snapshot.current_version
                 ))
                 .font(NAME)
@@ -72,7 +67,7 @@ pub fn updates_section(body: El, state: &State, theme: &Theme) -> El {
     body = body.child(update_action(snapshot, theme));
     if let Some(blocker) = snapshot.install_blocker {
         body = body.child(
-            text(blocker_text(blocker))
+            text(blocker.message())
                 .key("updates-blocker")
                 .font(CAPTION)
                 .color(theme.muted),
@@ -96,7 +91,7 @@ pub fn updates_section(body: El, state: &State, theme: &Theme) -> El {
         },
         snapshot.check_automatically,
         theme,
-        |s| {
+        |s: &mut State| {
             let snapshot = s.updates.snapshot();
             s.configure_updates(
                 !snapshot.check_automatically,
@@ -114,7 +109,7 @@ pub fn updates_section(body: El, state: &State, theme: &Theme) -> El {
         },
         install_on,
         theme,
-        |s| {
+        |s: &mut State| {
             let snapshot = s.updates.snapshot();
             if snapshot.check_automatically {
                 s.configure_updates(true, !snapshot.install_automatically);
@@ -235,11 +230,6 @@ pub fn restart_dialog(state: &State, theme: &Theme) -> Option<El> {
         ),
         theme,
         vec![
-            text(format!(
-                "Restarting interrupts {count} active {noun}. You can also choose Later; the update finishes the next time you open Opul."
-            ))
-            .font(BODY)
-            .color(theme.text),
             row()
                 .gap(8.0)
                 .child(button(
@@ -273,10 +263,8 @@ fn status_line(snapshot: &AppUpdatesSnapshot) -> String {
             total,
             ..
         } => format!(
-            "Downloading {version}…{}",
+            "Downloading {version}… ({})",
             download_progress(*downloaded, *total)
-                .strip_prefix("Downloading")
-                .unwrap_or("")
         ),
         Phase::Ready { version } => format!("Opul Rune {version} is ready. Restart to finish."),
         Phase::CheckFailed { message } | Phase::DownloadFailed { message, .. } => message.clone(),
@@ -290,29 +278,4 @@ fn download_progress(downloaded: u64, total: Option<u64>) -> String {
         }
         _ => format!("{downloaded} bytes"),
     }
-}
-
-fn blocker_text(blocker: InstallBlocker) -> &'static str {
-    match blocker {
-        InstallBlocker::Development => "Development builds can't install updates.",
-        InstallBlocker::Translocated | InstallBlocker::DiskImage => {
-            "Move Opul to your Applications folder to install updates."
-        }
-    }
-}
-
-fn choice(
-    key: &str,
-    label: &str,
-    selected: bool,
-    theme: &Theme,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    button(key, label, true, theme, move |s, _| action(s))
-        .focus_selected(selected)
-        .fill(if selected {
-            theme.control
-        } else {
-            theme.surface
-        })
 }

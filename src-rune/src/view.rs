@@ -364,7 +364,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let Some(dialog) = crate::tools_view::consent_dialog(state, &theme) {
         app = app.child(dialog);
     }
-    if let Some(dialog) = crate::tools_view::setup_dialog(state, &theme) {
+    if let Some(dialog) = crate::tools_view::setup_dialog(state, &theme, reduced) {
         app = app.child(dialog);
     }
     if let Some(dialog) = crate::tools_view::removal_dialog(state, &theme) {

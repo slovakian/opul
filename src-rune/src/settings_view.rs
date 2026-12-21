@@ -1,5 +1,5 @@
 //! Settings dialog matching the current Appearance/Downloads/Torrents/Workspaces organization.
-use crate::components::{button, field};
+use crate::components::{button, choice, field};
 use crate::model::State;
 use crate::preferences::{AggregateDestination, Startup};
 use crate::settings::{Appearance, SettingsSection};
@@ -55,7 +55,10 @@ pub fn settings_dialog(state: &State, theme: &Theme, system_reduced_motion: bool
         SettingsSection::Downloads => downloads_section(body, state, draft, theme),
         SettingsSection::Torrents => torrents_section(body, draft, theme),
         SettingsSection::Workspaces => workspaces_section(body, draft, theme),
-        SettingsSection::Tools => body.child(crate::tools_view::tools_section(state, theme)),
+        SettingsSection::Tools => {
+            let reduced = state.reduced_motion || system_reduced_motion;
+            body.child(crate::tools_view::tools_section(state, theme, reduced))
+        }
         SettingsSection::Updates => crate::updates_view::updates_section(body, state, theme),
         SettingsSection::About => body
             .child(text("Opul").font(NAME).color(theme.text))
@@ -183,21 +186,21 @@ fn appearance_section(
                 "Soft Edge",
                 draft.settings.look == Look::SoftEdge,
                 theme,
-                |s| set_draft_look(s, Look::SoftEdge),
+                |s: &mut State| set_draft_look(s, Look::SoftEdge),
             ))
             .child(choice(
                 "settings-look-quiet-line",
                 "Quiet Line",
                 draft.settings.look == Look::QuietLine,
                 theme,
-                |s| set_draft_look(s, Look::QuietLine),
+                |s: &mut State| set_draft_look(s, Look::QuietLine),
             ))
             .child(choice(
                 "settings-look-inset-panel",
                 "Inset Panel",
                 draft.settings.look == Look::InsetPanel,
                 theme,
-                |s| set_draft_look(s, Look::InsetPanel),
+                |s: &mut State| set_draft_look(s, Look::InsetPanel),
             )),
     );
     body = body.child(text("Theme").font(BODY).color(theme.text));
@@ -209,21 +212,21 @@ fn appearance_section(
                 "System",
                 draft.settings.theme == Appearance::System,
                 theme,
-                |s| set_draft_theme(s, Appearance::System),
+                |s: &mut State| set_draft_theme(s, Appearance::System),
             ))
             .child(choice(
                 "settings-theme-light",
                 "Light",
                 draft.settings.theme == Appearance::Light,
                 theme,
-                |s| set_draft_theme(s, Appearance::Light),
+                |s: &mut State| set_draft_theme(s, Appearance::Light),
             ))
             .child(choice(
                 "settings-theme-dark",
                 "Dark",
                 draft.settings.theme == Appearance::Dark,
                 theme,
-                |s| set_draft_theme(s, Appearance::Dark),
+                |s: &mut State| set_draft_theme(s, Appearance::Dark),
             )),
     );
     body = body.child(text("Download list style").font(BODY).color(theme.text));
@@ -235,14 +238,14 @@ fn appearance_section(
                 "Cards",
                 draft.settings.list_style == crate::library::ListStyle::Cards,
                 theme,
-                |s| set_draft_list_style(s, crate::library::ListStyle::Cards),
+                |s: &mut State| set_draft_list_style(s, crate::library::ListStyle::Cards),
             ))
             .child(choice(
                 "settings-list-minimal",
                 "Minimal",
                 draft.settings.list_style == crate::library::ListStyle::Minimal,
                 theme,
-                |s| set_draft_list_style(s, crate::library::ListStyle::Minimal),
+                |s: &mut State| set_draft_list_style(s, crate::library::ListStyle::Minimal),
             )),
     );
     body = body.child(
@@ -264,7 +267,7 @@ fn appearance_section(
         },
         draft.settings.reduced_motion,
         theme,
-        |s| {
+        |s: &mut State| {
             if let Some(draft) = &mut s.settings_draft {
                 draft.settings.reduced_motion = !draft.settings.reduced_motion;
             }
@@ -298,7 +301,7 @@ fn downloads_section(
                 "Ask each time",
                 prompt,
                 theme,
-                |s| {
+                |s: &mut State| {
                     if let Some(draft) = &mut s.settings_draft {
                         draft.destination = AggregateDestination::Prompt;
                         draft.destination_edited = true;
@@ -310,7 +313,7 @@ fn downloads_section(
                 "Use a default workspace",
                 !prompt,
                 theme,
-                |s| {
+                |s: &mut State| {
                     let workspace_id = s
                         .snapshot
                         .as_ref()
@@ -341,7 +344,7 @@ fn downloads_section(
                 &workspace.name,
                 workspace.id == *workspace_id,
                 theme,
-                move |s| {
+                move |s: &mut State| {
                     if let Some(draft) = &mut s.settings_draft {
                         draft.destination = AggregateDestination::Workspace {
                             workspace_id: id.clone(),
@@ -365,7 +368,7 @@ fn downloads_section(
             &format!("{value} at a time"),
             draft.settings.concurrent_downloads == value,
             theme,
-            move |s| {
+            move |s: &mut State| {
                 if let Some(draft) = &mut s.settings_draft {
                     draft.settings.concurrent_downloads = value;
                 }
@@ -384,7 +387,7 @@ fn downloads_section(
         "Max download speed (KB/s, 0 for unlimited)",
         &draft.download_kbps,
         theme,
-        |s| {
+        |s: &mut State| {
             &mut s
                 .settings_draft
                 .as_mut()
@@ -398,7 +401,7 @@ fn downloads_section(
         "Max upload speed (KB/s, 0 for unlimited)",
         &draft.upload_kbps,
         theme,
-        |s| {
+        |s: &mut State| {
             &mut s
                 .settings_draft
                 .as_mut()
@@ -423,7 +426,7 @@ fn torrents_section(mut body: El, draft: &crate::settings::SettingsDraft, theme:
         },
         draft.settings.enable_dht,
         theme,
-        |s| {
+        |s: &mut State| {
             if let Some(draft) = &mut s.settings_draft {
                 draft.settings.enable_dht = !draft.settings.enable_dht;
             }
@@ -443,7 +446,7 @@ fn torrents_section(mut body: El, draft: &crate::settings::SettingsDraft, theme:
         },
         draft.settings.randomize_port,
         theme,
-        |s| {
+        |s: &mut State| {
             if let Some(draft) = &mut s.settings_draft {
                 draft.settings.randomize_port = !draft.settings.randomize_port;
             }
@@ -456,7 +459,7 @@ fn torrents_section(mut body: El, draft: &crate::settings::SettingsDraft, theme:
             "Listen port",
             &draft.listen_port,
             theme,
-            |s| {
+            |s: &mut State| {
                 &mut s
                     .settings_draft
                     .as_mut()
@@ -471,7 +474,7 @@ fn torrents_section(mut body: El, draft: &crate::settings::SettingsDraft, theme:
         "Maximum connections",
         &draft.max_connections,
         theme,
-        |s| {
+        |s: &mut State| {
             &mut s
                 .settings_draft
                 .as_mut()
@@ -500,7 +503,7 @@ fn workspaces_section(mut body: El, draft: &crate::settings::SettingsDraft, them
                 "Remember previous state",
                 draft.startup == Startup::Remember,
                 theme,
-                |s| {
+                |s: &mut State| {
                     if let Some(draft) = &mut s.settings_draft {
                         draft.startup = Startup::Remember;
                         draft.startup_edited = true;
@@ -512,7 +515,7 @@ fn workspaces_section(mut body: El, draft: &crate::settings::SettingsDraft, them
                 "Start collapsed",
                 draft.startup == Startup::Collapsed,
                 theme,
-                |s| {
+                |s: &mut State| {
                     if let Some(draft) = &mut s.settings_draft {
                         draft.startup = Startup::Collapsed;
                         draft.startup_edited = true;
@@ -525,22 +528,6 @@ fn workspaces_section(mut body: El, draft: &crate::settings::SettingsDraft, them
             .font(CAPTION)
             .color(theme.muted),
     )
-}
-
-fn choice(
-    key: &str,
-    label: &str,
-    selected: bool,
-    theme: &Theme,
-    action: impl Fn(&mut State) + 'static,
-) -> El {
-    button(key, label, true, theme, move |s, _| action(s))
-        .focus_selected(selected)
-        .fill(if selected {
-            theme.control
-        } else {
-            theme.surface
-        })
 }
 
 fn number_field(

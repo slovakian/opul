@@ -173,15 +173,17 @@ pub fn disclosure(key: &str, label: &str, open: bool, theme: &Theme, id: String)
         if key.mods != rune::Mods::default() {
             return false;
         }
+        let activate = matches!(key.key, rune::Key::Enter)
+            || matches!(&key.key, rune::Key::Text(text) if text == " ");
+        if activate {
+            if !tx.key_repeat() {
+                s.toggle_expansion(keyboard_id.clone());
+            }
+            return true;
+        }
         let expanded = match key.key {
             rune::Key::Left => false,
             rune::Key::Right => true,
-            rune::Key::Enter => {
-                if !tx.key_repeat() {
-                    s.toggle_expansion(keyboard_id.clone());
-                }
-                return true;
-            }
             _ => return false,
         };
         if s.expansion.expanded(&keyboard_id) != expanded {
@@ -189,6 +191,23 @@ pub fn disclosure(key: &str, label: &str, open: bool, theme: &Theme, id: String)
         }
         true
     })
+}
+
+/// Selected/unselected choice control used by Settings and Updates.
+pub fn choice<S: 'static>(
+    key: &str,
+    label: &str,
+    selected: bool,
+    theme: &Theme,
+    action: impl Fn(&mut S) + 'static,
+) -> El {
+    button(key, label, true, theme, move |s, _| action(s))
+        .focus_selected(selected)
+        .fill(if selected {
+            theme.control
+        } else {
+            theme.surface
+        })
 }
 
 /// Named overlay chrome shared by the owned sheet primitive.
