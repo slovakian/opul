@@ -26,6 +26,6 @@ Linux headless Rune checks are the coverage for this ticket. Native macOS tracke
 
 ## Validation record
 
-Verified on Linux x86_64 with rustc 1.99.0 after starting from `a13cd31`. `vp install`, `vp check`, `vp exec tsc --noEmit`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 59, including the four torrent-details journeys, the earlier torrent intake journeys, the five details-sheet journeys, and the navigation, recovery, library, Workspace, effects and direct-file journeys.
+Verified on Linux x86_64 with rustc 1.99.0 after rebasing onto #106 at `bb8c028`. `vp install`, `vp check`, `vp exec tsc --noEmit`, `vp test` (107 tests), `vp run build`, `vp run features:check`, `cargo fmt --all --check` and strict Rune Clippy (`-D warnings`) passed. Core tests passed 207. Rune tests passed 77, including the four torrent-details journeys, the earlier torrent intake journeys, the five details-sheet journeys, and the navigation, recovery, library, Workspace, effects, Settings, appearance and direct-file journeys.
 
 This host cannot establish native macOS tracker opening, VoiceOver, physical Intel or macOS 13. Those remain #118. Headless coverage does establish semantic sheet interaction, isolated torrent output, persisted ratio and seeding intent, and clearing a reached ratio limit.
