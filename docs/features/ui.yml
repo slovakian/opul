@@ -78,6 +78,19 @@ features:
     added: 2026-11-30
     updated: 2026-11-30
 
+  - id: multi-select-actions
+    title: Select several downloads and act on them together
+    category: ui
+    source: competitor:qbittorrent
+    status: planned
+    priority: p2
+    summary: Select several downloads at once and pause, resume, retry, or remove them together.
+    notes: "A row click selects one download. Pause, Resume, Retry, Remove, and Show in Finder each act on one. No Command-click, Shift-click, or Command-A. Remove accepts a list of ids; the confirmation sends one. Cover torrents, media, and direct downloads. Select with Command-click, Shift-click, and Command-A, then pause, resume, retry failed, remove (following trash-on-remove), and Show in Finder where sensible. Pause all / resume all is global; this acts on a selection. ADR 0004 applies: quitting stops transfers. qBittorrent, Transmission, Motrix, Folx, Free Download Manager, and Firelink offer this."
+    reason: null
+    issue: null
+    added: 2026-12-28
+    updated: 2026-12-28
+
   - id: appearance
     title: Appearance
     category: ui

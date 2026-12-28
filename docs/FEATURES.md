@@ -26,10 +26,10 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `shipped`     |     32 |
 | `partial`     |     14 |
 | `in-progress` |      0 |
-| `planned`     |      3 |
+| `planned`     |      4 |
 | `idea`        |     18 |
 | `wont-do`     |      4 |
-| **Total**     | **71** |
+| **Total**     | **72** |
 
 ## Torrent
 
@@ -192,6 +192,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 | `show-in-finder` | Show in Finder | `shipped` | — | `opul-original` | Reveal a finished download's file in Finder. |
 | `guided-browser` | Guided browser | `partial` | — | `competitor:downie` | Open a page, sign in, and pick a media file Opul saw while you browsed. |
 | `pause-all-resume-all` | Pause all and resume all | `planned` | p2 | `competitor:transmission` | Pause every running download at once and resume them all later with one command. |
+| `multi-select-actions` | Select several downloads and act on them together | `planned` | p2 | `competitor:qbittorrent` | Select several downloads at once and pause, resume, retry, or remove them together. |
 
 ### Details
 
@@ -204,6 +205,7 @@ Priority is `p0` through `p3`. A dash means no priority is set.
 - **Show in Finder** (`show-in-finder`) — The action is offered when the download has output Opul can reveal.
 - **Guided browser** (`guided-browser`) — The Rust core can classify observations and download a chosen candidate with scoped cookies. ADR 0022 describes a WebKit browser. The Tauri app has no guided-browser window and does not call that API.
 - **Pause all and resume all** (`pause-all-resume-all`) — Per-item pause and resume exist for torrents, media, and direct files. The app menu, the keyboard shortcuts (Command-N, Command-comma, Command-F), and the Rust commands (Pause and Resume, each for one download) have no global pause or resume. This should cover torrents, media, and direct downloads, and live in the app menu with a keyboard shortcut. ADR 0004 still applies: quitting stops transfers. This is not a background or menu-bar feature. Transmission, qBittorrent, Motrix, Folx, Free Download Manager and Convoy all offer a global Pause All / Resume All.
+- **Select several downloads and act on them together** (`multi-select-actions`) — A row click selects one download. Pause, Resume, Retry, Remove, and Show in Finder each act on one. No Command-click, Shift-click, or Command-A. Remove accepts a list of ids; the confirmation sends one. Cover torrents, media, and direct downloads. Select with Command-click, Shift-click, and Command-A, then pause, resume, retry failed, remove (following trash-on-remove), and Show in Finder where sensible. Pause all / resume all is global; this acts on a selection. ADR 0004 applies: quitting stops transfers. qBittorrent, Transmission, Motrix, Folx, Free Download Manager, and Firelink offer this.
 
 ## System
 
