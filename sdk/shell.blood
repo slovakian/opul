@@ -11,10 +11,13 @@ namespace opul_sdk.shell
 pub struct ShellEnv {
     pub core_sock: str
     pub shell_sock: str
+    pub state_dir: str
     pub look_id: str
     pub look_name: str
     pub look_dir: str
     pub look_data_dir: str
+    pub builtin_looks_dir: str
+    pub user_looks_dir: str
     pub resources_dir: str
     pub managed: bool
 }
@@ -103,19 +106,25 @@ pub fn empty_shell_status() -> ShellStatus {
 pub fn ShellEnv.from_env() -> ShellEnv needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let core_sock = opul_sdk.ipc.default_core_sock()
     let shell_sock = opul_sdk.ipc.default_shell_sock()
+    let state_dir = opul_sdk.ipc.opul_state_dir()
     let lid = std.sys.Env.var("OPUL_LOOK_ID") ?? opul_sdk.looks.DEFAULT_LOOK_ID
     let lname = std.sys.Env.var("OPUL_LOOK_NAME") ?? opul_sdk.looks.id_to_display_name(lid)
     let ldir = std.sys.Env.var("OPUL_LOOK_DIR") ?? ""
-    let ddir = std.sys.Env.var("OPUL_LOOK_DATA_DIR") ?? "${opul_sdk.ipc.opul_state_dir()}/looks/$lid"
+    let ddir = std.sys.Env.var("OPUL_LOOK_DATA_DIR") ?? "$state_dir/looks/$lid"
+    let bdir = opul_sdk.looks.resolve_builtin_looks_dir()
+    let udir = opul_sdk.looks.resolve_user_looks_dir()
     let rdir = opul_sdk.looks.resolve_resources_dir()
     let managed = (std.sys.Env.var("OPUL_MANAGED") ?? "") == "1"
     ShellEnv {
         core_sock: move core_sock,
         shell_sock: move shell_sock,
+        state_dir: move state_dir,
         look_id: move lid,
         look_name: move lname,
         look_dir: move ldir,
         look_data_dir: move ddir,
+        builtin_looks_dir: move bdir,
+        user_looks_dir: move udir,
         resources_dir: move rdir,
         managed,
     }
@@ -258,21 +267,21 @@ pub fn ShellClient.new(sock_path: str) -> ShellClient {
     ShellClient { sock_path: sock_path.clone() }
 }
 
-pub fn ShellClient.is_running(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.is_running(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/shell/v1/status", .None, 800i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.status(c: ShellClient) -> Option<(ShellStatus, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.status(c: ShellClient) -> Option<(ShellStatus, str)> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/shell/v1/status", .None, 1500i32) is .Some((code, body)) {
         if code == 200u16 { return .Some((parse_shell_status(body), body)) }
     }
     .None
 }
 
-pub fn ShellClient.switch_look(c: ShellClient, id: str) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.switch_look(c: ShellClient, id: str) -> (bool, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let out = std.bytes.Bytes.with_capacity(64u64)
     out.push_str("{\"id\":")
     opul_sdk.ipc.push_json_str(mut out, id)
@@ -287,7 +296,7 @@ pub fn ShellClient.switch_look(c: ShellClient, id: str) -> (bool, str) needs { s
     }
 }
 
-pub fn ShellClient.reload_look(c: ShellClient) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.reload_look(c: ShellClient) -> (bool, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/looks/reload", .Some("{}"), 120000i32) {
         .Some((code, body)) => {
             if code == 200u16 { (true, "Reloaded Look") }
@@ -297,7 +306,7 @@ pub fn ShellClient.reload_look(c: ShellClient) -> (bool, str) needs { std.sys.Ne
     }
 }
 
-pub fn ShellClient.reset_to_default(c: ShellClient) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.reset_to_default(c: ShellClient) -> (bool, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/looks/reset", .Some("{}"), 30000i32) {
         .Some((code, body)) => {
             if code == 200u16 { (true, "Switched to Default Look") }
@@ -307,21 +316,21 @@ pub fn ShellClient.reset_to_default(c: ShellClient) -> (bool, str) needs { std.s
     }
 }
 
-pub fn ShellClient.poll_commands(c: ShellClient) -> Vec<ShellCommand> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.poll_commands(c: ShellClient) -> Vec<ShellCommand> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/events/poll", .Some("{}"), 1500i32) is .Some((code, body)) {
         if code == 200u16 { return parse_shell_commands(body) }
     }
     []
 }
 
-pub fn ShellClient.set_target(c: ShellClient, t: PlaybackTarget) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.set_target(c: ShellClient, t: PlaybackTarget) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/target", .Some(render_target_json(t)), 2000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.airplay_play(c: ShellClient, url: str, start_secs: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.airplay_play(c: ShellClient, url: str, start_secs: f64) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let out = std.bytes.Bytes.with_capacity(256u64)
     out.push_str("{\"url\":")
     opul_sdk.ipc.push_json_str(mut out, url)
@@ -335,7 +344,7 @@ pub fn ShellClient.airplay_play(c: ShellClient, url: str, start_secs: f64) -> bo
 }
 
 /// Durable AirPlay control hosted by Shell (`cmd`: 1=pause, 2=resume, 3=seek, 4=volume, 5=mute, 6=stop).
-pub fn ShellClient.airplay_control(c: ShellClient, cmd: u64, val: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.airplay_control(c: ShellClient, cmd: u64, val: f64) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = "{\"cmd\":$cmd,\"val\":${opul_sdk.fmt.format_f64_2(val)}}"
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/control", .Some(move body), 3000i32) {
         .Some((code, _)) => code == 200u16,
@@ -343,7 +352,7 @@ pub fn ShellClient.airplay_control(c: ShellClient, cmd: u64, val: f64) -> bool n
     }
 }
 
-pub fn ShellClient.airplay_show_picker(c: ShellClient, win_x: f64, win_y: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.airplay_show_picker(c: ShellClient, win_x: f64, win_y: f64) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = "{\"x\":${opul_sdk.fmt.format_f64_1(win_x)},\"y\":${opul_sdk.fmt.format_f64_1(win_y)}}"
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/picker", .Some(move body), 2000i32) {
         .Some((code, _)) => code == 200u16,
@@ -351,21 +360,21 @@ pub fn ShellClient.airplay_show_picker(c: ShellClient, win_x: f64, win_y: f64) -
     }
 }
 
-pub fn ShellClient.dismiss_crash(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.dismiss_crash(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/crash/dismiss", .Some("{}"), 2000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.open_local_network_settings(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.open_local_network_settings(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/open-local-network-settings", .Some("{}"), 2000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.set_login_item(c: ShellClient, enable: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.set_login_item(c: ShellClient, enable: bool) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = if enable { "{\"enable\":true}" } else { "{\"enable\":false}" }
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/login-item", .Some(body), 2000i32) {
         .Some((code, _)) => code == 200u16,
@@ -373,21 +382,21 @@ pub fn ShellClient.set_login_item(c: ShellClient, enable: bool) -> bool needs { 
     }
 }
 
-pub fn ShellClient.reveal_looks_dir(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.reveal_looks_dir(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/reveal-looks", .Some("{}"), 2000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.relaunch_app(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.relaunch_app(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/relaunch", .Some("{}"), 3000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn ShellClient.quit_app(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn ShellClient.quit_app(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/quit", .Some("{}"), 2000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,

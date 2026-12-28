@@ -476,16 +476,16 @@ pub fn CoreClient.new(sock_path: str) -> CoreClient {
 }
 
 /// Raw escape hatch for any Core HTTP-over-Unix-socket endpoint.
-pub fn CoreClient.raw_call(c: CoreClient, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.raw_call(c: CoreClient, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     opul_sdk.ipc.call(c.sock_path, method, path, body)
 }
 
 /// Raw binary-safe escape hatch (e.g. thumbnails or binary endpoints).
-pub fn CoreClient.raw_call_bytes(c: CoreClient, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.raw_call_bytes(c: CoreClient, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     opul_sdk.ipc.call_bytes(c.sock_path, method, path)
 }
 
-pub fn CoreClient.health(c: CoreClient) -> Option<CoreHealth> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.health(c: CoreClient) -> Option<CoreHealth> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let .Some((code, body)) = opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/health", .None, 2000i32) else { return .None }
     if code != 200u16 { return .None }
     let raw: [u8] = body
@@ -507,13 +507,13 @@ pub fn CoreClient.health(c: CoreClient) -> Option<CoreHealth> needs { std.sys.Ne
     })
 }
 
-pub fn CoreClient.stats(c: CoreClient) -> Option<EngineStats> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.stats(c: CoreClient) -> Option<EngineStats> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let .Some((code, body)) = opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/stats", .None, 3000i32) else { return .None }
     if code != 200u16 { return .None }
     .Some(parse_stats(body))
 }
 
-pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let st_opt = c.stats()
     let .Some(stats) = st_opt else { return (false, empty_stats(), [], "") }
     let rows: Vec<Transfer> = []
@@ -528,14 +528,14 @@ pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>
     (true, move stats, move rows, move sig)
 }
 
-pub fn CoreClient.list_transfers(c: CoreClient) -> Vec<Transfer> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.list_transfers(c: CoreClient) -> Vec<Transfer> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 { return parse_transfers(body) }
     }
     []
 }
 
-pub fn CoreClient.get_transfer(c: CoreClient, id: str) -> Option<TransferDetail> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.get_transfer(c: CoreClient, id: str) -> Option<TransferDetail> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents/$id", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 { return .Some(parse_transfer_detail(body)) }
     }
@@ -549,7 +549,7 @@ pub fn CoreClient.add_source(
     paused: bool,
     private_flag: bool,
     wait_ms: u64,
-) -> AddSourceResult needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) -> AddSourceResult needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(256u64)
     p.push_str("{\"source\":")
     opul_sdk.ipc.push_json_str(mut p, source)
@@ -587,7 +587,7 @@ pub fn CoreClient.open_transfer(
     file_index: Option<u64>,
     player: Option<str>,
     launch: bool,
-) -> OpenResult needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) -> OpenResult needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(128u64)
     p.push_str("{\"launch\":")
     p.push_str(if launch { "true" } else { "false" })
@@ -620,42 +620,42 @@ pub fn CoreClient.open_transfer(
     }
 }
 
-pub fn CoreClient.pause(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.pause(c: CoreClient, id: str) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/pause", .None) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn CoreClient.resume(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.resume(c: CoreClient, id: str) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/resume", .None) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn CoreClient.pause_all(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.pause_all(c: CoreClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/pause-all", .None) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn CoreClient.resume_all(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.resume_all(c: CoreClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/resume-all", .None) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn CoreClient.recheck(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.recheck(c: CoreClient, id: str) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/recheck", .None) {
         .Some((code, _)) => code == 200u16,
         .None => false,
     }
 }
 
-pub fn CoreClient.remove(c: CoreClient, id: str, delete_files: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.remove(c: CoreClient, id: str, delete_files: bool) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let del = if delete_files { "true" } else { "false" }
     match opul_sdk.ipc.call(c.sock_path, "DELETE", "/api/v1/torrents/$id?delete_files=$del", .None) {
         .Some((code, _)) => code == 200u16,
@@ -663,14 +663,14 @@ pub fn CoreClient.remove(c: CoreClient, id: str, delete_files: bool) -> bool nee
     }
 }
 
-pub fn CoreClient.get_catalog(c: CoreClient) -> (str, Vec<LibraryItem>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.get_catalog(c: CoreClient) -> (str, Vec<LibraryItem>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call(c.sock_path, "GET", "/api/v1/catalog", .None) is .Some((code, body)) {
         if code == 200u16 { return parse_catalog(body) }
     }
     ("", [], "")
 }
 
-pub fn CoreClient.set_pinned(c: CoreClient, dir: str, pinned: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.set_pinned(c: CoreClient, dir: str, pinned: bool) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(256u64)
     p.push_str("{\"dir\":")
     opul_sdk.ipc.push_json_str(mut p, dir)
@@ -683,21 +683,21 @@ pub fn CoreClient.set_pinned(c: CoreClient, dir: str, pinned: bool) -> bool need
     }
 }
 
-pub fn CoreClient.discover_devices(c: CoreClient) -> Vec<CastDevice> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.discover_devices(c: CoreClient) -> Vec<CastDevice> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call(c.sock_path, "GET", "/api/v1/cast/devices", .None) is .Some((code, body)) {
         if code == 200u16 { return parse_devices(body) }
     }
     []
 }
 
-pub fn CoreClient.cast_status(c: CoreClient) -> Option<(CastSnap, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_status(c: CoreClient) -> Option<(CastSnap, str)> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/cast/status", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 { return .Some((parse_cast_snap(body), body)) }
     }
     .None
 }
 
-pub fn CoreClient.last_cast(c: CoreClient) -> LastCastSnap needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.last_cast(c: CoreClient) -> LastCastSnap needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/cast/last", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 {
             let raw: [u8] = body
@@ -728,7 +728,7 @@ pub fn CoreClient.cast_play(
     device_ip: str,
     device_port: u64,
     protocol: str,
-) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(256u64)
     p.push_byte('{')
     if torrent_id is .Some(ih) {
@@ -772,7 +772,7 @@ pub fn CoreClient.cast_play(
     }
 }
 
-pub fn CoreClient.cast_resume(c: CoreClient) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_resume(c: CoreClient) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/resume", .Some("{}")) {
         .Some((code, body)) => {
             if code == 200u16 { (true, .Some(parse_cast_snap(body)), "") }
@@ -782,7 +782,7 @@ pub fn CoreClient.cast_resume(c: CoreClient) -> (bool, Option<CastSnap>, str) ne
     }
 }
 
-pub fn CoreClient.cast_control(c: CoreClient, action: str, val: f64) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_control(c: CoreClient, action: str, val: f64) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(128u64)
     p.push_str("{\"action\":")
     opul_sdk.ipc.push_json_str(mut p, action)
@@ -800,7 +800,7 @@ pub fn CoreClient.cast_control(c: CoreClient, action: str, val: f64) -> (bool, O
     }
 }
 
-pub fn CoreClient.cast_subtitle(c: CoreClient, track_id: u64) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_subtitle(c: CoreClient, track_id: u64) -> Option<CastSnap> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = if track_id == 0u64 { "{\"action\":\"subtitle\",\"value\":null}" } else { "{\"action\":\"subtitle\",\"value\":$track_id}" }
     if opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
         if code == 200u16 { return .Some(parse_cast_snap(resp)) }
@@ -808,7 +808,7 @@ pub fn CoreClient.cast_subtitle(c: CoreClient, track_id: u64) -> Option<CastSnap
     .None
 }
 
-pub fn CoreClient.cast_audio(c: CoreClient, ord: u64, passthrough: bool) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_audio(c: CoreClient, ord: u64, passthrough: bool) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let pt = if passthrough { "true" } else { "false" }
     let body = "{\"action\":\"audio\",\"value\":$ord,\"passthrough\":$pt}"
     match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) {
@@ -820,7 +820,7 @@ pub fn CoreClient.cast_audio(c: CoreClient, ord: u64, passthrough: bool) -> (boo
     }
 }
 
-pub fn CoreClient.cast_sub_offset(c: CoreClient, delta: f64, reset: bool) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_sub_offset(c: CoreClient, delta: f64, reset: bool) -> Option<CastSnap> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = if reset {
         "{\"action\":\"sub_offset\",\"value\":0.0}"
     } else {
@@ -832,7 +832,7 @@ pub fn CoreClient.cast_sub_offset(c: CoreClient, delta: f64, reset: bool) -> Opt
     .None
 }
 
-pub fn CoreClient.cast_sub_scale(c: CoreClient, scale: f64) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_sub_scale(c: CoreClient, scale: f64) -> Option<CastSnap> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let body = "{\"action\":\"sub_scale\",\"value\":${opul_sdk.fmt.format_f64_2(scale)}}"
     if opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
         if code == 200u16 { return .Some(parse_cast_snap(resp)) }
@@ -840,7 +840,7 @@ pub fn CoreClient.cast_sub_scale(c: CoreClient, scale: f64) -> Option<CastSnap> 
     .None
 }
 
-pub fn CoreClient.cast_airplay_sync(c: CoreClient, current_time: f64, duration: f64, state: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_airplay_sync(c: CoreClient, current_time: f64, duration: f64, state: str) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let p = std.bytes.Bytes.with_capacity(128u64)
     p.push_str("{\"action\":\"airplay_sync\",\"current_time\":")
     p.push_str(opul_sdk.fmt.format_f64_2(current_time))
@@ -855,7 +855,7 @@ pub fn CoreClient.cast_airplay_sync(c: CoreClient, current_time: f64, duration: 
     }
 }
 
-pub fn CoreClient.cast_thumb_rgba(c: CoreClient, bucket_secs: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.cast_thumb_rgba(c: CoreClient, bucket_secs: u64) -> Option<Vec<u8>> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_bytes(c.sock_path, "GET", "/api/v1/cast/thumb?t=$bucket_secs") is .Some((code, bytes)) {
         if code == 200u16 && bytes.len() == 240u64 * 135u64 * 4u64 {
             return .Some(move bytes)
@@ -864,7 +864,7 @@ pub fn CoreClient.cast_thumb_rgba(c: CoreClient, bucket_secs: u64) -> Option<Vec
     .None
 }
 
-pub fn CoreClient.local_network_denied(c: CoreClient, ip: str) -> Option<bool> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.local_network_denied(c: CoreClient, ip: str) -> Option<bool> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let path = if ip.is_empty() { "/api/v1/cast/permissions" } else { "/api/v1/cast/permissions?ip=$ip" }
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", path, .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 {
@@ -877,28 +877,28 @@ pub fn CoreClient.local_network_denied(c: CoreClient, ip: str) -> Option<bool> n
     .None
 }
 
-pub fn CoreClient.get_config_json(c: CoreClient) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.get_config_json(c: CoreClient) -> Option<str> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/config", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 { return .Some(move body) }
     }
     .None
 }
 
-pub fn CoreClient.patch_config_json(c: CoreClient, patch_json: str) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.patch_config_json(c: CoreClient, patch_json: str) -> Option<str> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call(c.sock_path, "PATCH", "/api/v1/config", .Some(patch_json.clone())) is .Some((code, body)) {
         if code == 200u16 { return .Some(move body) }
     }
     .None
 }
 
-pub fn CoreClient.diagnose_json(c: CoreClient) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.diagnose_json(c: CoreClient) -> Option<str> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/diagnose", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 { return .Some(move body) }
     }
     .None
 }
 
-pub fn CoreClient.shutdown(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.shutdown(c: CoreClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/api/v1/shutdown", .None, 2000i32).is_some()
 }
 
@@ -933,7 +933,7 @@ pub fn spawn_daemon(home: str) -> bool needs { std.sys.Fs, std.sys.Process } {
     } catch { _ => false }
 }
 
-pub fn CoreClient.is_bundled_daemon_stale(c: CoreClient) -> bool needs { std.sys.Fs, std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.is_bundled_daemon_stale(c: CoreClient) -> bool needs { std.sys.Fs, std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let bundled = "/Applications/Opul.app/Contents/MacOS/opul-cli"
     let disk_st = try { std.sys.Fs.stat(bundled)? } catch { _ => return false }
     if c.health() is .Some(h) {
@@ -943,7 +943,7 @@ pub fn CoreClient.is_bundled_daemon_stale(c: CoreClient) -> bool needs { std.sys
     false
 }
 
-pub fn CoreClient.wait_stopped(c: CoreClient) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.wait_stopped(c: CoreClient) needs { std.sys.Net, std.sys.Clock, opul_sdk.ipc.IpcBridge } {
     for _ in 0u64..45u64 {
         if c.health().is_none() {
             std.time.sleep(std.time.millis(60i64))
@@ -953,7 +953,7 @@ pub fn CoreClient.wait_stopped(c: CoreClient) needs { std.sys.Net, std.sys.Clock
     }
 }
 
-pub fn CoreClient.restart_bundled_daemon(c: CoreClient, home: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+pub fn CoreClient.restart_bundled_daemon(c: CoreClient, home: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let _ = c.shutdown()
     c.wait_stopped()
     spawn_daemon(home)

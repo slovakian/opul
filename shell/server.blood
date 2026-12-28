@@ -245,7 +245,7 @@ pub fn run_rpc_server(
     mailbox: std.sync.Shared<std.sync.Mutex<RpcMailbox>>,
     stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     wake_w: i32,
-) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Net, std.sys.Clock, opul_sdk.ipc.IpcBridge } {
     loop {
         if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
         let cfd_raw = opul_sdk.ipc.accept_unix_nb(listen_fd)

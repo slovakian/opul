@@ -168,7 +168,7 @@ pub fn call_timeout(
     path: str,
     body: Option<str>,
     timeout_ms: i32,
-) -> Option<(u16, str)> needs { std.sys.Net, std.os.Libc, IpcBridge } {
+) -> Option<(u16, str)> needs { std.sys.Net, IpcBridge } {
     if sock_path.is_empty() { return .None }
     let pbytes: [u8] = sock_path
     let raw_fd = IpcBridge.opul_sdk_unix_connect_timeout(pbytes, timeout_ms)
@@ -200,7 +200,7 @@ pub fn call_timeout(
     let reads: u64 = 0u64
     while reads < 1024u64 {
         reads += 1u64
-        let n = try { std.bytes.Bytes.read_from_borrowed_fd_upto(mut resp, fd.borrow(), 16384u64)? } catch { _ => 0u64 }
+        let n = try { std.sys.Net.recv_upto(fd, mut resp, 16384u64)? } catch { _ => 0u64 }
         if n == 0u64 { break }
         if hdr_end_opt.is_none() {
             if find_header_end(resp) is .Some(he) {
@@ -226,12 +226,12 @@ pub fn call_timeout(
 }
 
 /// Send an HTTP/1.1 request over a Unix socket (default 35s timeout to cover stream/cast waits).
-pub fn call(sock_path: str, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, std.os.Libc, IpcBridge } {
+pub fn call(sock_path: str, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, IpcBridge } {
     call_timeout(sock_path, method, path, body, 35000i32)
 }
 
 /// Binary-safe HTTP/1.1 GET over a Unix socket (e.g. 240x135 RGBA8 preview thumbnails).
-pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, std.os.Libc, IpcBridge } {
+pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, IpcBridge } {
     if sock_path.is_empty() { return .None }
     let pbytes: [u8] = sock_path
     let raw_fd = IpcBridge.opul_sdk_unix_connect_timeout(pbytes, 10000i32)
@@ -253,7 +253,7 @@ pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8
     let reads: u64 = 0u64
     while reads < 1024u64 {
         reads += 1u64
-        let n = try { std.bytes.Bytes.read_from_borrowed_fd_upto(mut resp, fd.borrow(), 65536u64)? } catch { _ => 0u64 }
+        let n = try { std.sys.Net.recv_upto(fd, mut resp, 65536u64)? } catch { _ => 0u64 }
         if n == 0u64 { break }
         if hdr_end_opt.is_none() {
             if find_header_end(resp) is .Some(he) {
@@ -281,14 +281,14 @@ pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8
 }
 
 /// Read one HTTP/1.1 request from an accepted Unix socket connection.
-pub fn read_http_request(fd: std.os.Fd) -> Option<HttpRequest> needs { std.os.Libc } {
+pub fn read_http_request(fd: std.os.Fd) -> Option<HttpRequest> needs { std.sys.Net } {
     let buf = std.bytes.Bytes.with_capacity(4096u64)
     let hdr_end_opt: Option<u64> = .None
     let cl_opt: Option<u64> = .None
     let reads: u64 = 0u64
     while reads < 256u64 {
         reads += 1u64
-        let n = try { std.bytes.Bytes.read_from_borrowed_fd_upto(mut buf, fd.borrow(), 8192u64)? } catch { _ => 0u64 }
+        let n = try { std.sys.Net.recv_upto(fd, mut buf, 8192u64)? } catch { _ => 0u64 }
         if n == 0u64 { break }
         if hdr_end_opt.is_none() {
             if find_header_end(buf) is .Some(he) {

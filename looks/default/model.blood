@@ -1,0 +1,241 @@
+/// Default Look UI state, navigation, and message protocol (`looks/default/model.blood`).
+/// Built on the exact same `opul_sdk` + `opul_desktop` footing as any custom Look.
+namespace opul_look_default
+
+/// Top-level sidebar navigation destinations.
+@derive(Copy, Eq)
+pub enum NavView {
+    Downloads   // All active transfers + quick-add bar
+    InProgress  // Only active/downloading/paused transfers
+    Library     // Downloaded catalog items
+}
+
+/// Content-kind filter selectable from the sidebar.
+@derive(Copy, Eq)
+pub enum KindFilter {
+    All
+    Video
+    Audio
+    Books
+    Files
+}
+
+pub struct ThumbCacheEntry {
+    pub bucket: u64
+    pub rgba: Vec<u8>
+}
+
+pub struct CmdKEntry {
+    pub icon: str
+    pub title: str
+    pub subtitle: str
+    pub kind: str       // "transfer" | "library" | "tv" | "mac" | "look" | "action"
+    pub arg1: str
+    pub arg2: str
+    pub arg3: str
+    pub port: u64
+    pub busy: bool
+    pub score: u64
+}
+
+pub struct AppState {
+    pub env: opul_sdk.shell.ShellEnv
+    pub daemon_online: bool
+    pub shell_online: bool
+    pub is_light: bool
+    pub sidebar_open: bool
+    pub nav: NavView
+    pub kind_filter: KindFilter
+    pub search_field: ui.TextField
+    pub show_add_bar: bool
+    pub app_icon_id: ui.ImageId
+    pub app_icon_rgba: Vec<u8>
+    pub app_icon_uploaded: bool
+
+    // Looks & crash recovery state synced from Shell
+    pub looks: Vec<opul_sdk.shell.LookSummary>
+    pub last_crash: Option<opul_sdk.looks.CrashReport>
+    pub switching_look: bool
+
+    pub local_net_denied: bool
+    pub perm_dismissed: bool
+    pub perm_deny_streak: u64
+    pub perm_opened_settings: bool
+    pub perm_denied_polls: u64
+    pub drop_hovering: bool
+    pub reduce_motion: bool
+    pub login_status: u64        // 0=off, 1=enabled, 2=requires_approval, 3=unavailable
+    pub want_quit: bool
+
+    pub cmdk_open: bool
+    pub cmdk_field: ui.TextField
+    pub cmdk_selected: u64
+    pub download_dir: str
+    pub input_field: ui.TextField
+    pub show_output_menu: bool
+    pub show_cc_menu: bool
+    pub scanning_tvs: bool
+    pub user_picked_output: bool
+    pub target_ip: str           // empty = This Mac; "airplay" = native macOS AirPlay
+    pub target_name: str
+    pub target_port: u64
+    pub target_proto: str        // "" | "chromecast" | "airplay"
+    pub target_busy: bool
+    pub target_status: str
+    pub allow_busy_tv: bool
+
+    pub stats: opul_sdk.core.EngineStats
+    pub transfers: Vec<opul_sdk.core.Transfer>
+    pub devices: Vec<opul_sdk.core.CastDevice>
+    pub library: Vec<opul_sdk.core.LibraryItem>
+    pub last_cast: opul_sdk.core.LastCastSnap
+
+    pub cast_active: bool
+    pub cast_device: str
+    pub cast_device_ip: str
+    pub cast_title: str
+    pub cast_state: str
+    pub cast_time: f64
+    pub cast_duration: f64
+    pub cast_hls_base: f64
+    pub cast_hls_end: f64
+    pub cast_streaming: bool
+    pub cast_sub_count: u64
+    pub cast_active_sub: u64
+    pub cast_sub_offset: f64
+    pub cast_sub_scale: f64
+    pub cast_subtitles: Vec<opul_sdk.core.CastSubTrack>
+    pub cast_audio_tracks: Vec<opul_sdk.core.CastAudioTrack>
+    pub cast_active_audio: u64
+    pub cast_audio_passthrough: bool
+    pub cast_chapters: Vec<opul_sdk.core.CastChapter>
+    pub cast_airplay: bool
+    pub cast_airplay_url: str
+    pub cast_airplay_ext: bool
+    pub cast_next_title: str
+    pub cast_next_path: str
+    pub cast_next_torrent: str
+    pub cast_next_file_idx: Option<u64>
+    pub last_pre_seek_secs: Option<f64>
+    pub cast_optimistic_until_ns: u64
+    pub pending_seek_secs: Option<f64>
+    pub seek_settle_ticks: u64
+
+    pub scrub_hovering: bool
+    pub scrub_dragging: bool
+    pub scrub_pre_drag_secs: f64
+    pub scrub_hover_secs: f64
+    pub scrub_hover_ratio: f32
+    pub scrub_track_x: f32
+    pub scrub_track_y: f32
+    pub scrub_track_w: f32
+    pub thumb_img_id: ui.ImageId
+    pub thumb_rgba: Vec<u8>
+    pub thumb_dirty: bool
+    pub thumb_release_needed: bool
+    pub thumb_has_frame: bool
+    pub thumb_unbuffered: bool
+    pub thumb_shown_bucket: u64
+    pub thumb_req_bucket: u64
+    pub thumb_cache_title: str
+    pub thumb_cache: Vec<ThumbCacheEntry>
+
+    pub busy_action: str
+    pub confirm_remove: str
+    pub toast_msg: str
+    pub toast_is_err: bool
+    pub toast_ticks: u64
+}
+
+pub enum Msg {
+    WorkerReady
+    UiTick
+    SeekDebounce
+    SelectNav { nav: NavView }
+    SelectKind { kind: KindFilter }
+    ToggleSidebar
+    SetTheme { is_light: bool }
+    ToggleTheme
+    ToggleAddBar
+    SearchEdit { change: ui.FieldChange }
+    ClearSearch
+    ToggleOutputMenu
+    CloseOutputMenu
+    ToggleCcMenu
+    CloseCcMenu
+    SelectMac
+    SelectAirPlay
+    SelectTv { ip: str, name: str, port: u64, proto: str, busy: bool, status: str }
+    OpenAirPlayPicker
+    ToggleAllowBusy
+    ScanDevices
+    FieldEdit { change: ui.FieldChange }
+    PasteAndWatch
+    OpenFilePicker
+    WatchInput
+    ResumeLastCast
+    WatchTransfer { hash: str, content_kind: str }
+    RevealPath { path: str, select_file: bool }
+    TogglePause { hash: str, paused: bool }
+    PauseAll
+    ResumeAll
+    AskRemove { hash: str }
+    ConfirmRemove { hash: str, delete_files: bool }
+    CancelRemove
+    WatchLibrary { hash: str, file_path: str, dir_path: str, content_kind: str }
+    TogglePinLibrary { dir: str, pinned: bool }
+    OpenDownloadsFolder
+    CastControl { action: str, val: f64 }
+    CastScrub { secs: f32 }
+    ScrubMove { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubLeave
+    ScrubDown { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubUp { secs: f64, ratio: f32 }
+    ScrubCancel
+    CastTogglePlayPause
+    CastSeekDelta { delta: f64 }
+    CastUndoSeek
+    CastJumpTenth { tenth: u64 }
+    CastChapterJump { dir: i64 }
+    CastPlayNext
+    CastSubtitleToggle
+    CastSubtitleSelect { track_id: u64 }
+    CastSubOffset { delta: f64, reset: bool }
+    CastSubScale { scale: f64 }
+    CastAudioSelect { ord: u64 }
+    CastAudioPassthroughToggle
+    OpenLocalNetSettings
+    DismissPermBanner
+    RelaunchApp
+    ToggleLoginItem
+    SwitchLook { id: str }
+    ReloadLook
+    RevealLooksFolder
+    ViewCrashLog { path: str }
+    DismissCrashBanner
+    ToggleCmdK
+    CloseCmdK
+    CmdKFieldEdit { change: ui.FieldChange }
+    CmdKMove { delta: i64 }
+    CmdKRunSelected
+    CmdKRunIdx { idx: u64 }
+    DismissAll
+    DismissToast
+}
+
+pub fn matches_kind_filter(filter: KindFilter, content_kind: str) -> bool {
+    match filter {
+        .All => true,
+        .Video => content_kind == "video",
+        .Audio => content_kind == "audio",
+        .Books => content_kind == "book" || content_kind == "comic",
+        .Files => content_kind != "video" && content_kind != "audio" && content_kind != "book" && content_kind != "comic",
+    }
+}
+
+pub fn is_our_cast_target(st: AppState) -> bool {
+    if st.cast_active && (st.cast_device == st.target_name || (!st.cast_device_ip.is_empty() && st.cast_device_ip == st.target_ip)) {
+        return true
+    }
+    st.target_status.starts_with("Casting:") || st.target_status == "Default Media Receiver"
+}

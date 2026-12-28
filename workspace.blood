@@ -4,5 +4,8 @@ Workspace {
         "sdk",
         "desktop",
         "shell",
+        "looks/default",
+        "looks/starter",
+        "looks/examples/orbit",
     ]
 }

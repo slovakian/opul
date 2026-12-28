@@ -15,7 +15,7 @@ priv fn run_core_poller(
     poll_events: std.sync.Shared<std.sync.Mutex<Vec<CorePollEvent>>>,
     stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     wake_w: i32,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let core = opul_sdk.core.CoreClient.new(core_sock)
     // Ensure Core daemon is running right on Shell startup
     if core.health().is_none() {
@@ -83,7 +83,7 @@ priv fn run_core_worker(
     rx: std.sync.Receiver<ShellCoreJob>,
     poll_events: std.sync.Shared<std.sync.Mutex<Vec<CorePollEvent>>>,
     wake_w: i32,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let core = opul_sdk.core.CoreClient.new(core_sock)
     loop {
         let job = try { rx.recv()? } catch { _ => break }
@@ -361,7 +361,7 @@ priv fn poll_airplay(mut st: ShellState, core_tx: std.sync.Sink<ShellCoreJob>) n
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
-    provide { std.tasks.PoolTasks, std.os.Libc, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, ShellBridge } {
         let args = std.os.args()
         let headless = false
         let forced_look = ""

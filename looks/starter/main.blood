@@ -1,0 +1,331 @@
+/// Opul Starter Look — minimal, self-contained Blood Look template.
+/// Scaffold your own with: `opul look new my-look`
+/// Edit freely: you have full access to Core (`opul_sdk.core` / `opul_sdk.live`),
+/// Shell (`opul_sdk.shell`), macOS conveniences (`opul_desktop`), and all Blood packages.
+namespace opul_look_starter
+
+pub struct State {
+    pub env: opul_sdk.shell.ShellEnv
+    pub online: bool
+    pub stats: opul_sdk.core.EngineStats
+    pub transfers: Vec<opul_sdk.core.Transfer>
+    pub cast: opul_sdk.core.CastSnap
+    pub input: ui.TextField
+    pub toast: str
+    pub want_quit: bool
+}
+
+pub enum Msg {
+    WorkerReady
+    InputEdit { change: ui.FieldChange }
+    AddInput
+    Paste
+    OpenFile
+    Watch { hash: str, kind: str }
+    TogglePause { hash: str, paused: bool }
+    Remove { hash: str }
+    CastToggle
+    CastStop
+    BackToDefault
+}
+
+priv fn draw(st: State, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x141418u32, 1.0)), pad: ui.Insets.all(24.0) })
+    let card = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x1e1e24u32, 1.0)),
+        border: .Some(ui.Color.from_rgb(0x32323du32, 1.0)),
+        border_w: 1.0, radius: 10.0, corners: .Rounded, pad: ui.Insets.xy(14.0, 11.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xf5f5f7u32, 1.0)), font: ui.Font { size_pt: 18.0, face: ui.FACE_SEMIBOLD } })
+    let body_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xeaeaf0u32, 1.0)), font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM } })
+    let sub_st = v.style(ui.Style { color: .Some(ui.Color.from_rgb(0x8e8e9au32, 1.0)), font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO } })
+    let input_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x101014u32, 1.0)),
+        border: .Some(ui.Color.from_rgb(0x32323du32, 1.0)),
+        border_w: 1.0, radius: 8.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 8.0),
+        color: .Some(ui.Color.from_rgb(0xf5f5f7u32, 1.0)),
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR },
+    })
+    let btn = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x282832u32, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x343442u32, 1.0)),
+        border: .Some(ui.Color.from_rgb(0x3e3e4du32, 1.0)), border_w: 1.0, radius: 7.0, corners: .Rounded,
+        pad: ui.Insets.xy(11.0, 6.0), color: .Some(ui.Color.from_rgb(0xf5f5f7u32, 1.0)),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM },
+    })
+    let btn_accent = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x0a84ffu32, 1.0)), hover_bg: .Some(ui.Color.from_rgb(0x339bffu32, 1.0)),
+        radius: 7.0, corners: .Rounded, pad: ui.Insets.xy(12.0, 6.0),
+        color: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+    })
+
+    v.col("root", ui.Box { style: bg, w: .Fill, h: .Fill, gap: 14.0 }, { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+            v.col("hl", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, { mut v =>
+                v.text("t", st.env.look_name, title_st)
+                let st_line = if !st.online {
+                    "Connecting to Opul Core..."
+                } else if st.stats.download_bps > 0u64 {
+                    "↓ ${opul_sdk.fmt.fmt_speed(st.stats.download_bps)} · ${st.transfers.len()} transfer(s)"
+                } else {
+                    "Core online · ${st.transfers.len()} transfer(s)"
+                }
+                v.text("s", st_line, sub_st)
+            })
+            v.row("hr", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }, { mut v =>
+                v.button_styled("paste", "Paste Magnet", btn, Msg.Paste)
+                v.button_styled("file", "Open File", btn, Msg.OpenFile)
+                if st.env.managed {
+                    v.button_styled("def", "Default Look", btn, Msg.BackToDefault)
+                }
+            })
+        })
+
+        v.row("add", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.text_field("in", "Paste magnet link or .torrent path...", st.input, ui.FieldSpec {
+                w: .Fill, h: .Fixed { pt: 34.0 }, style: input_st,
+            }, { move ch => Msg.InputEdit { change: move ch } })
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.AddInput)
+            v.button_styled("go", "Add", btn_accent, Msg.AddInput)
+        })
+
+        if !st.toast.is_empty() {
+            v.text("toast", st.toast, sub_st)
+        }
+
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }, { mut v =>
+            if st.transfers.is_empty() {
+                v.col("empty", ui.Box { style: card, w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.all(28.0), gap: 6.0 }, { mut v =>
+                    v.text("t", "No active transfers", body_st)
+                    v.text("s", "Paste a magnet link or drop a .torrent file to begin.", sub_st)
+                })
+            } else {
+                for i in 0u64..st.transfers.len() {
+                    let t = st.transfers[i]
+                    let meta = "${opul_sdk.fmt.format_f64_1(t.progress_pct)}% · ${opul_sdk.fmt.fmt_speed(t.download_bps)} · ${opul_sdk.fmt.fmt_size(t.total_bytes)}"
+                    v.row("tr-${t.info_hash}", ui.Box { style: card, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                        v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
+                            v.text("n", opul_sdk.fmt.trunc_label(t.name, 58u64), body_st)
+                            v.text("m", meta, sub_st)
+                        })
+                        v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }, { mut v =>
+                            v.button_styled("w", "Open", btn_accent, Msg.Watch { hash: t.info_hash.clone(), kind: t.content_kind.clone() })
+                            v.button_styled("p", if t.paused { "Resume" } else { "Pause" }, btn, Msg.TogglePause { hash: t.info_hash.clone(), paused: t.paused })
+                            v.button_styled("x", "Remove", btn, Msg.Remove { hash: t.info_hash.clone() })
+                        })
+                    })
+                }
+            }
+        })
+
+        if st.cast.active {
+            v.row("cast", ui.Box { style: card, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                    v.text("t", "Casting: ${opul_sdk.fmt.trunc_label(st.cast.title, 48u64)}", body_st)
+                    v.text("s", "${st.cast.device} · ${st.cast.state} · ${opul_sdk.fmt.fmt_clock(st.cast.current_time)}", sub_st)
+                })
+                v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }, { mut v =>
+                    v.button_styled("pp", if st.cast.state == "PAUSED" { "Play" } else { "Pause" }, btn_accent, Msg.CastToggle)
+                    v.button_styled("st", "Stop", btn, Msg.CastStop)
+                })
+            })
+        }
+    })
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridge, ui.WindowHost } {
+        let env = opul_sdk.shell.ShellEnv.from_env()
+        let home = opul_sdk.ipc.home_dir()
+        let (wake_r, wake_w) = opul_sdk.ipc.open_wake_pipe()
+        defer opul_sdk.ipc.close_wake_pipe(wake_r, wake_w)
+
+        let events = std.sync.Shared.new_mutex<Vec<opul_sdk.live.LiveEvent>>([])
+        defer std.sync.Shared.release_mutex(move events)
+        let stop_flag = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move stop_flag)
+        let perm_denied = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move perm_denied)
+        let seek_gen = std.sync.Shared.new_atomic<u64>(0u64)
+        defer std.sync.Shared.release_atomic(move seek_gen)
+
+        let job_ch = std.sync.Channel.unbounded<opul_sdk.live.LiveJob>()
+        defer std.sync.Channel.release(move job_ch)
+        let job_tx = job_ch.sink()
+        defer std.sync.Sink.release(move job_tx)
+        defer opul_desktop.detach_file_drop()
+
+        let st = State {
+            env: env.clone(),
+            online: false,
+            stats: opul_sdk.core.empty_stats(),
+            transfers: [],
+            cast: opul_sdk.core.empty_cast_snap(),
+            input: ui.TextField {},
+            toast: "",
+            want_quit: false,
+        }
+        let _ = job_tx.try_send(opul_sdk.live.LiveJob.Startup)
+
+        let exit_code: u8 = 0u8
+        job_ch.with_receiver { job_rx =>
+            scope {
+                let action_t = fork {
+                    let e = env.clone()
+                    let h = home.clone()
+                    let rx = job_rx.share()
+                    let ev = events.share()
+                    let sg = seek_gen.share()
+                    defer std.sync.Receiver.release(move rx)
+                    defer std.sync.Shared.release_mutex(move ev)
+                    defer std.sync.Shared.release_atomic(move sg)
+                    opul_sdk.live.run_action_worker(e, h, rx, ev, sg, wake_w)
+                }
+                let poller_t = fork {
+                    let e = env.clone()
+                    let ev = events.share()
+                    let sf = stop_flag.share()
+                    let pd = perm_denied.share()
+                    defer std.sync.Shared.release_mutex(move ev)
+                    defer std.sync.Shared.release_atomic(move sf)
+                    defer std.sync.Shared.release_atomic(move pd)
+                    opul_sdk.live.run_live_poller(e, ev, sf, pd, wake_w)
+                }
+
+                let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                defer r.close()
+                let opened = false
+                let clean = true
+                defer { if !clean { r.abort_turn() } }
+
+                while !r.should_exit() && !st.want_quit {
+                    clean = false
+                    let spec = ui.app.WindowSpec {
+                        kind: ui.app.WindowKind.Standard {
+                            initial_size: ui.app.Size { w: 860.0, h: 560.0 },
+                            min: .Some(ui.app.Size { w: 640.0, h: 420.0 }),
+                            toolbar: ui.app.Toolbar.Unified { sidebar_w: 0.0 },
+                        },
+                        theme: ui.tokens.Theme.Dark,
+                    }
+                    r.sh.clear()
+                    r.sh.window_with(ui.app.MAIN, "Opul Starter", spec)
+                    if wake_r >= 0i32 { r.sh.fd(wake_r, Msg.WorkerReady) }
+                    r.reconcile_windows()
+                    if !opened {
+                        if !r.is_open(ui.app.MAIN) { clean = true; exit_code = 2u8; break }
+                        opened = true
+                        let _ = opul_desktop.install_app_icon(env.resources_dir)
+                        let _ = opul_desktop.attach_file_drop("Opul Starter", wake_w)
+                    }
+                    let pump = r.begin_pre_shell()
+                    loop {
+                        match move pump {
+                            .Done => {
+                                if r.is_post_route() { break }
+                                if r.check_quit_after_step() || st.want_quit { clean = true; break }
+                                let qp = r.maybe_queue_quit()
+                                if !(qp is .Done) { pump = move qp; continue }
+                                r.reconcile_wakes()
+                                r.begin_post_route()
+                                pump = r.poll_and_begin_route()
+                            }
+                            .Draw { slot } => {
+                                let leased = r.take_slot(slot)
+                                if move leased is .Some(lw) {
+                                    defer r.restore_slot(slot, move lw)
+                                    draw(st, mut lw.session.scene.draft)
+                                }
+                                pump = r.after_draw()
+                            }
+                            .On { slot, msg } => {
+                                let sink = r.begin_on_any(slot)
+                                match move msg {
+                                    .WorkerReady => {
+                                        opul_sdk.ipc.drain_wake(wake_r)
+                                        let batch = opul_sdk.live.drain_events(events)
+                                        for i in 0u64..batch.len() {
+                                            match batch[i].clone() {
+                                                .FastSync { online, stats, transfers } => { st.online = online; st.stats = move stats; st.transfers = move transfers },
+                                                .CastSync { snap, .. } => { st.cast = move snap },
+                                                .ActionDone { msg, .. } => { st.toast = move msg },
+                                                .ShellCommands { commands } => {
+                                                    for k in 0u64..commands.len() {
+                                                        match commands[k].clone() {
+                                                            .Show => opul_desktop.activate_window(),
+                                                            .Shutdown => { st.want_quit = true },
+                                                            .OpenSource { source } => {
+                                                                let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move source, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                                            },
+                                                            _ => (),
+                                                        }
+                                                    }
+                                                },
+                                                _ => (),
+                                            }
+                                        }
+                                        loop {
+                                            let d = opul_desktop.poll_dropped_item()
+                                            if d.is_empty() { break }
+                                            let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move d, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                        }
+                                    },
+                                    .InputEdit { change } => { let _ = st.input.apply_change(change) },
+                                    .AddInput => {
+                                        let src = st.input.value.trim()
+                                        if !src.is_empty() {
+                                            st.input.set("")
+                                            let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move src, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                        }
+                                    },
+                                    .Paste => {
+                                        let clip = opul_desktop.read_clipboard()
+                                        if !clip.is_empty() {
+                                            let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move clip, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                        }
+                                    },
+                                    .OpenFile => {
+                                        let p = opul_desktop.pick_file()
+                                        if !p.is_empty() {
+                                            let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move p, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                        }
+                                    },
+                                    .Watch { hash, kind } => {
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.PlayTransfer { hash: move hash, content_kind: move kind, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
+                                    },
+                                    .TogglePause { hash, paused } => {
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.TogglePause { hash: move hash, paused })
+                                    },
+                                    .Remove { hash } => {
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.RemoveTransfer { hash: move hash, delete_files: false })
+                                    },
+                                    .CastToggle => {
+                                        let act = if st.cast.state == "PAUSED" { "resume" } else { "pause" }
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.CastControl { action: act, val: 0.0, seek_seq: 0u64 })
+                                    },
+                                    .CastStop => {
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.CastControl { action: "stop", val: 0.0, seek_seq: 0u64 })
+                                    },
+                                    .BackToDefault => {
+                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.ResetLook)
+                                    },
+                                }
+                                pump = r.end_on_any(slot, move sink)
+                            }
+                            .ShellChange { .. } => { pump = .Done }
+                        }
+                    }
+                    clean = true
+                    if r.should_exit() || st.want_quit { break }
+                }
+
+                stop_flag.with { a => a.store(true, std.sync.Ordering.Release) }
+                let _ = job_tx.try_send(opul_sdk.live.LiveJob.Shutdown)
+                job_tx.close()
+                std.tasks.Task.join_ok(move action_t)
+                std.tasks.Task.join_ok(move poller_t)
+            }
+        }
+        exit_code
+    }
+}

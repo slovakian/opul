@@ -1,0 +1,11 @@
+Package {
+    name: "opul_look_orbit"
+    entry: "opul_look_orbit.main"
+    deps: [
+        Dep { name: "opul_sdk", source: .Path { path: "../../../sdk" }, allow_ffi: true }
+        Dep { name: "opul_desktop", source: .Path { path: "../../../desktop" }, allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+    ]
+}

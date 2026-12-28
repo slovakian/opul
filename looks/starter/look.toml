@@ -1,0 +1,8 @@
+id = "starter"
+name = "Starter"
+version = "0.2.0"
+author = "Opul"
+description = "Minimal, self-contained Blood Look starter template."
+package = "opul_look_starter"
+entry = "opul_look_starter.main"
+binary = "build/look"

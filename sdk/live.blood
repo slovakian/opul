@@ -120,7 +120,7 @@ priv fn exec_play_target(
     target_proto: str,
     events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
     wake_w: i32,
-) needs { std.sys.Net, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Net, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let want_cast = (!target_ip.is_empty() || target_proto == "airplay") && opul_sdk.fmt.is_castable_kind(content_kind)
     if !want_cast {
         if hash_opt is .Some(ih) {
@@ -217,12 +217,12 @@ pub fn run_action_worker(
     events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
     seek_gen: std.sync.Shared<std.sync.Atomic<u64>>,
     wake_w: i32,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let core = opul_sdk.core.CoreClient.new(env.core_sock.clone())
     let shell = opul_sdk.shell.ShellClient.new(env.shell_sock.clone())
-    let builtin_dir = opul_sdk.looks.resolve_builtin_looks_dir()
-    let user_dir = opul_sdk.looks.resolve_user_looks_dir()
-    let state_dir = opul_sdk.ipc.opul_state_dir()
+    let builtin_dir = env.builtin_looks_dir.clone()
+    let user_dir = env.user_looks_dir.clone()
+    let state_dir = env.state_dir.clone()
 
     loop {
         let job = try { rx.recv()? } catch { _ => break }
@@ -552,7 +552,7 @@ pub fn run_live_poller(
     stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     perm_denied: std.sync.Shared<std.sync.Atomic<bool>>,
     wake_w: i32,
-) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Net, std.sys.Clock, opul_sdk.ipc.IpcBridge } {
     let core = opul_sdk.core.CoreClient.new(env.core_sock.clone())
     let shell = opul_sdk.shell.ShellClient.new(env.shell_sock.clone())
     std.time.sleep(std.time.millis(450i64))
@@ -648,7 +648,7 @@ pub fn run_thumb_worker(
     events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
     stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     wake_w: i32,
-) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let core = opul_sdk.core.CoreClient.new(core_sock)
     let last_seq: u64 = 0u64
     loop {

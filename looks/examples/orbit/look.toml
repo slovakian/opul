@@ -1,0 +1,8 @@
+id = "orbit"
+name = "Orbit"
+version = "0.2.0"
+author = "Opul"
+description = "Interactive live GPU-canvas star-system where transfers orbit as planets and TVs glow as outer beacons."
+package = "opul_look_orbit"
+entry = "opul_look_orbit.main"
+binary = "build/look"

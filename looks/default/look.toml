@@ -1,0 +1,8 @@
+id = "default"
+name = "Default"
+version = "0.2.0"
+author = "Opul"
+description = "Calm, native macOS interface for downloads, streaming, library, and TV casting."
+package = "opul_look_default"
+entry = "opul_look_default.main"
+binary = "build/look"
