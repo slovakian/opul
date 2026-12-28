@@ -1,8 +1,55 @@
 /// Optional macOS desktop window conveniences for Looks (`opul_desktop`).
 /// Provides file picker, instant clipboard read, window drag-and-drop, Finder reveal,
-/// Move to Trash, Dock/app icon loading, and Reduce Motion — without touching durable
-/// Shell responsibilities (Menu Bar, AirPlay, Media Keys, Launch at Login, Look supervision).
+/// Move to Trash, Dock/app icon loading, Reduce Motion, and macOS Window Chrome /
+/// traffic-light customization — without touching durable Shell responsibilities
+/// (Menu Bar, AirPlay, Media Keys, Launch at Login, Look supervision).
 namespace opul_desktop
+
+/// macOS window chrome mode for a Look window (`set_window_chrome`).
+///
+/// `ui.app.WindowKind.Standard` opens with `NSWindowStyleMaskFullSizeContentView` and a
+/// transparent titlebar (`Overlay`), so macOS composites the native red/yellow/green traffic
+/// lights directly on top of the top-left corner of your UI (even though `--headless-render`
+/// does not draw OS traffic lights).
+///
+/// Choose one of three explicit modes:
+/// - `Overlay`: Keep edge-to-edge full-size content with visible native traffic lights, and
+///   call `window_chrome_insets(...)` to keep top-left controls clear of them.
+/// - `StandardTitlebar`: Restore a dedicated native macOS titlebar above the content view so
+///   your Look's `(0, 0)` starts cleanly below the traffic lights with zero overlap possible.
+/// - `HiddenTrafficLights`: Keep edge-to-edge full-size content while hiding the native
+///   traffic light buttons (ideal for retro OS, game, or custom-chrome Looks paired with
+///   `window_close`, `window_minimize`, and `window_zoom`).
+@derive(Copy, Eq)
+pub enum WindowChrome {
+    Overlay
+    StandardTitlebar
+    HiddenTrafficLights
+}
+
+/// Live macOS window chrome and traffic-light safe-area geometry in logical points.
+/// Returns all zeros (`traffic_visible: false`) in `StandardTitlebar`, `HiddenTrafficLights`,
+/// native Full Screen, or on Linux. In `--headless-render` on macOS, returns realistic macOS
+/// safe-area defaults matching the active `WindowChrome` mode so headless previews match live
+/// window spacing.
+@derive(Copy)
+pub struct WindowChromeInsets {
+    pub titlebar_h: f32      // Recommended top bar height to center native traffic lights
+    pub traffic_left: f32    // Safe left inset (x) to clear the green zoom button + breathing room
+    pub traffic_bottom: f32  // Safe top inset (y) to place content cleanly below the traffic lights
+    pub traffic_visible: bool
+    pub fullscreen: bool
+}
+
+pub fn empty_chrome_insets() -> WindowChromeInsets {
+    WindowChromeInsets {
+        titlebar_h: 0.0,
+        traffic_left: 0.0,
+        traffic_bottom: 0.0,
+        traffic_visible: false,
+        fullscreen: false,
+    }
+}
 
 pub extern service DesktopBridge {
     fn opul_desk_pick_file(mut out_buf: [u8]) -> u64 = "opul_desk_pick_file"
@@ -19,6 +66,13 @@ pub extern service DesktopBridge {
     fn opul_desk_install_app_icon(res_dir: [u8]) -> u64 = "opul_desk_install_app_icon"
     fn opul_desk_load_app_icon_rgba(res_dir: [u8], mut out_buf: [u8], size_px: u64) -> u64 = "opul_desk_load_app_icon_rgba"
     fn opul_desk_relaunch_bundle() -> u64 = "opul_desk_relaunch_bundle"
+    fn opul_desk_set_window_chrome(title: [u8], mode: u64) -> u64 = "opul_desk_set_window_chrome"
+    fn opul_desk_window_chrome_insets(title: [u8], unified_toolbar: u64, mut out_vals: [f32]) -> u64 = "opul_desk_window_chrome_insets"
+    fn opul_desk_window_close(title: [u8]) -> u64 = "opul_desk_window_close"
+    fn opul_desk_window_minimize(title: [u8]) -> u64 = "opul_desk_window_minimize"
+    fn opul_desk_window_zoom(title: [u8]) -> u64 = "opul_desk_window_zoom"
+    fn opul_desk_window_set_movable_by_bg(title: [u8], enabled: u64) -> u64 = "opul_desk_window_set_movable_by_bg"
+    fn opul_desk_window_start_drag(title: [u8]) -> u64 = "opul_desk_window_start_drag"
 }
 
 priv fn bytes_to_str(raw: [u8], n: u64) -> str {
@@ -102,4 +156,64 @@ pub fn load_app_icon_rgba(resources_dir: str, size_px: u64) -> Vec<u8> needs { D
 
 pub fn relaunch_bundle() -> bool needs { DesktopBridge } {
     DesktopBridge.opul_desk_relaunch_bundle() == 1u64
+}
+
+/// Configures the Look's macOS window chrome mode (`Overlay`, `StandardTitlebar`, or `HiddenTrafficLights`).
+/// Safe to call right after opening the window and whenever the user changes preferences.
+pub fn set_window_chrome(title: str, mode: WindowChrome) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    let code: u64 = match mode {
+        .Overlay => 0u64,
+        .StandardTitlebar => 1u64,
+        .HiddenTrafficLights => 2u64,
+    }
+    DesktopBridge.opul_desk_set_window_chrome(raw, code) == 1u64
+}
+
+/// Returns the live macOS titlebar and traffic-light safe-area insets in logical points.
+/// Pass `unified_toolbar: true` if your window uses `ui.app.Toolbar.Unified`, or `false` for `Toolbar.None`.
+pub fn window_chrome_insets(title: str, unified_toolbar: bool) -> WindowChromeInsets needs { DesktopBridge } {
+    let raw: [u8] = title
+    let vals: Vec<f32> = Vec.filled<f32>(5u64, 0.0)
+    let n = DesktopBridge.opul_desk_window_chrome_insets(raw, if unified_toolbar { 1u64 } else { 0u64 }, mut vals)
+    if n < 5u64 { return empty_chrome_insets() }
+    WindowChromeInsets {
+        titlebar_h: vals[0],
+        traffic_left: vals[1],
+        traffic_bottom: vals[2],
+        traffic_visible: vals[3] > 0.5,
+        fullscreen: vals[4] > 0.5,
+    }
+}
+
+/// Performs a native macOS window close (`[NSWindow performClose:]`).
+pub fn window_close(title: str) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_window_close(raw) == 1u64
+}
+
+/// Minimizes the Look window to the Dock (`[NSWindow miniaturize:]`).
+pub fn window_minimize(title: str) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_window_minimize(raw) == 1u64
+}
+
+/// Toggles native macOS window zoom (`[NSWindow zoom:]`).
+pub fn window_zoom(title: str) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_window_zoom(raw) == 1u64
+}
+
+/// Enables/disables dragging the window by its background (`NSWindow.movableByWindowBackground`).
+/// Note: avoid enabling globally if your Look has custom mouse-dragged canvases or scrubbers;
+/// the top titlebar strip drags the window natively, or call `start_window_drag` on a custom bar.
+pub fn set_movable_by_background(title: str, enabled: bool) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_window_set_movable_by_bg(raw, if enabled { 1u64 } else { 0u64 }) == 1u64
+}
+
+/// Starts a native macOS window drag from a left-mouse-down/drag event (for custom titlebars).
+pub fn start_window_drag(title: str) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_window_start_drag(raw) == 1u64
 }

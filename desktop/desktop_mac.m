@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <spawn.h>
 #include <stdatomic.h>
@@ -551,5 +552,360 @@ uint64_t opul_desk_relaunch_bundle(void) {
         posix_spawn_file_actions_destroy(&fa);
         posix_spawnattr_destroy(&attr);
         return rc == 0 ? 1u : 0u;
+    }
+}
+
+// ============================================================================
+// 4. macOS Window Chrome, Traffic-Light Insets & Window Control Helpers
+// ============================================================================
+
+// Desired chrome mode (0 = Overlay, 1 = StandardTitlebar, 2 = HiddenTrafficLights).
+// Tracked atomically so --headless-render previews and fullscreen exits stay consistent.
+static atomic_uint_fast64_t g_chrome_mode = 0u;
+static __weak NSWindow *g_chrome_win = nil;
+static NSToolbar *g_chrome_stashed_toolbar = nil;
+static id g_chrome_obs_enter_fs = nil;
+static id g_chrome_obs_exit_fs = nil;
+static id g_chrome_obs_key = nil;
+static id g_chrome_obs_demini = nil;
+
+static NSWindow * _Nullable desk_find_window(const uint8_t *title, uint64_t title_len) {
+    if (!NSApp) return nil;
+    NSString *want = nil;
+    if (title && title_len > 0u && title_len <= 256u && !memchr(title, 0, (size_t)title_len)) {
+        want = [[NSString alloc] initWithBytes:title length:(NSUInteger)title_len encoding:NSUTF8StringEncoding];
+    }
+    NSWindow *exact_vis = nil;
+    NSWindow *exact_any = nil;
+    NSWindow *first_vis = nil;
+    NSWindow *first_any = nil;
+    for (NSWindow *w in [NSApp windows]) {
+        if (!w || [w isKindOfClass:[NSPanel class]]) continue;
+        if (!first_any) first_any = w;
+        if (w.isVisible && !first_vis) first_vis = w;
+        if (want.length > 0 && [w.title isEqualToString:want]) {
+            if (w.isVisible) { exact_vis = w; break; }
+            if (!exact_any) exact_any = w;
+        }
+    }
+    if (exact_vis) return exact_vis;
+    if (exact_any) return exact_any;
+    NSWindow *mainW = NSApp.mainWindow;
+    if (mainW && ![mainW isKindOfClass:[NSPanel class]]) return mainW;
+    return first_vis ?: first_any;
+}
+
+static void desk_apply_traffic_hidden(NSWindow *win, BOOL hidden) {
+    if (!win) return;
+    NSWindowButton btns[3] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
+    for (int i = 0; i < 3; i++) {
+        NSButton *b = [win standardWindowButton:btns[i]];
+        if (b) {
+            b.hidden = hidden;
+            if (!hidden) b.alphaValue = 1.0;
+        }
+    }
+}
+
+static void desk_remove_chrome_observers(void) {
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (g_chrome_obs_enter_fs) { [nc removeObserver:g_chrome_obs_enter_fs]; g_chrome_obs_enter_fs = nil; }
+    if (g_chrome_obs_exit_fs)  { [nc removeObserver:g_chrome_obs_exit_fs];  g_chrome_obs_exit_fs = nil; }
+    if (g_chrome_obs_key)      { [nc removeObserver:g_chrome_obs_key];      g_chrome_obs_key = nil; }
+    if (g_chrome_obs_demini)   { [nc removeObserver:g_chrome_obs_demini];   g_chrome_obs_demini = nil; }
+}
+
+static void desk_apply_chrome_main(NSWindow *win, uint64_t mode);
+
+static void desk_ensure_chrome_observers(NSWindow *win) {
+    if (!win || g_chrome_win == win) return;
+    desk_remove_chrome_observers();
+    g_chrome_win = win;
+    __weak NSWindow *weakWin = win;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+
+    g_chrome_obs_enter_fs = [nc addObserverForName:NSWindowDidEnterFullScreenNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        drop_wake();
+    }];
+    g_chrome_obs_exit_fs = [nc addObserverForName:NSWindowDidExitFullScreenNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        NSWindow *w = weakWin;
+        if (!w) return;
+        uint64_t m = atomic_load_explicit(&g_chrome_mode, memory_order_acquire);
+        desk_apply_chrome_main(w, m);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSWindow *w2 = weakWin;
+            if (!w2) return;
+            uint64_t m2 = atomic_load_explicit(&g_chrome_mode, memory_order_acquire);
+            if (m2 == 2u && (w2.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+                desk_apply_traffic_hidden(w2, YES);
+            }
+            drop_wake();
+        });
+        drop_wake();
+    }];
+    g_chrome_obs_key = [nc addObserverForName:NSWindowDidBecomeKeyNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        NSWindow *w = weakWin;
+        if (!w) return;
+        if (atomic_load_explicit(&g_chrome_mode, memory_order_acquire) == 2u && (w.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+            desk_apply_traffic_hidden(w, YES);
+        }
+    }];
+    g_chrome_obs_demini = [nc addObserverForName:NSWindowDidDeminiaturizeNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        NSWindow *w = weakWin;
+        if (!w) return;
+        if (atomic_load_explicit(&g_chrome_mode, memory_order_acquire) == 2u && (w.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+            desk_apply_traffic_hidden(w, YES);
+        }
+    }];
+}
+
+static void desk_apply_chrome_main(NSWindow *win, uint64_t mode) {
+    if (!win) return;
+    desk_ensure_chrome_observers(win);
+    if ((win.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        // Style mask transitions wait until exiting fullscreen; notification observer re-applies.
+        return;
+    }
+
+    NSRect curFrame = win.frame;
+    if (mode == 1u) {
+        // StandardTitlebar: dedicated native macOS titlebar above the content view.
+        if (win.toolbar && [win.toolbar.identifier isEqualToString:@"blood.unified"]) {
+            g_chrome_stashed_toolbar = win.toolbar;
+            win.toolbar = nil;
+        }
+        BOOL maskChanged = NO;
+        if ((win.styleMask & NSWindowStyleMaskFullSizeContentView) != 0) {
+            win.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+            maskChanged = YES;
+        }
+        win.titlebarAppearsTransparent = NO;
+        win.titleVisibility = NSWindowTitleVisible;
+        desk_apply_traffic_hidden(win, NO);
+        if (maskChanged) {
+            [win setFrame:curFrame display:YES];
+        }
+    } else if (mode == 2u) {
+        // HiddenTrafficLights: full-size edge-to-edge content with native traffic lights hidden.
+        BOOL maskChanged = NO;
+        if ((win.styleMask & NSWindowStyleMaskFullSizeContentView) == 0) {
+            win.styleMask |= NSWindowStyleMaskFullSizeContentView;
+            maskChanged = YES;
+        }
+        if (g_chrome_stashed_toolbar && !win.toolbar) {
+            win.toolbar = g_chrome_stashed_toolbar;
+            g_chrome_stashed_toolbar = nil;
+            maskChanged = YES;
+        }
+        win.titlebarAppearsTransparent = YES;
+        win.titleVisibility = NSWindowTitleHidden;
+        desk_apply_traffic_hidden(win, YES);
+        if (maskChanged) {
+            [win setFrame:curFrame display:YES];
+        }
+    } else {
+        // Overlay (0): full-size content with transparent titlebar and visible native traffic lights.
+        BOOL maskChanged = NO;
+        if ((win.styleMask & NSWindowStyleMaskFullSizeContentView) == 0) {
+            win.styleMask |= NSWindowStyleMaskFullSizeContentView;
+            maskChanged = YES;
+        }
+        if (g_chrome_stashed_toolbar && !win.toolbar) {
+            win.toolbar = g_chrome_stashed_toolbar;
+            g_chrome_stashed_toolbar = nil;
+            maskChanged = YES;
+        }
+        win.titlebarAppearsTransparent = YES;
+        win.titleVisibility = NSWindowTitleHidden;
+        desk_apply_traffic_hidden(win, NO);
+        if (maskChanged) {
+            [win setFrame:curFrame display:YES];
+        }
+    }
+    drop_wake();
+}
+
+uint64_t opul_desk_set_window_chrome(const uint8_t *title, uint64_t title_len, uint64_t mode) {
+    if (mode > 2u) mode = 0u;
+    atomic_store_explicit(&g_chrome_mode, mode, memory_order_release);
+    if (![NSThread isMainThread]) {
+        NSString *tcopy = (title && title_len > 0u && title_len <= 256u && !memchr(title, 0, (size_t)title_len))
+            ? [[NSString alloc] initWithBytes:title length:(NSUInteger)title_len encoding:NSUTF8StringEncoding]
+            : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                const char *utf8 = tcopy.UTF8String;
+                NSWindow *win = desk_find_window((const uint8_t *)utf8, utf8 ? (uint64_t)strlen(utf8) : 0u);
+                if (win) desk_apply_chrome_main(win, mode);
+            }
+        });
+        return 1u;
+    }
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 1u; // Headless mode: mode recorded for window_chrome_insets fallback
+        desk_apply_chrome_main(win, mode);
+        return 1u;
+    }
+}
+
+uint64_t opul_desk_window_chrome_insets(
+    const uint8_t *title,
+    uint64_t title_len,
+    uint64_t unified_toolbar,
+    float *out_vals,
+    uint64_t out_len
+) {
+    if (!out_vals || out_len < 5u) return 0u;
+    out_vals[0] = 0.0f;
+    out_vals[1] = 0.0f;
+    out_vals[2] = 0.0f;
+    out_vals[3] = 0.0f;
+    out_vals[4] = 0.0f;
+
+    uint64_t mode = atomic_load_explicit(&g_chrome_mode, memory_order_acquire);
+    if (![NSThread isMainThread]) {
+        if (mode == 0u) {
+            out_vals[0] = unified_toolbar ? 52.0f : 32.0f;
+            out_vals[1] = unified_toolbar ? 91.0f : 81.0f;
+            out_vals[2] = unified_toolbar ? 41.0f : 31.0f;
+            out_vals[3] = 1.0f;
+        }
+        return 5u;
+    }
+
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) {
+            // Headless mode (--headless-render): reflect active WindowChrome mode so
+            // offscreen previews reserve the exact macOS traffic-light clearance.
+            if (mode == 0u) {
+                out_vals[0] = unified_toolbar ? 52.0f : 32.0f;
+                out_vals[1] = unified_toolbar ? 91.0f : 81.0f;
+                out_vals[2] = unified_toolbar ? 41.0f : 31.0f;
+                out_vals[3] = 1.0f;
+            }
+            return 5u;
+        }
+
+        desk_ensure_chrome_observers(win);
+        BOOL isFS = (win.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        out_vals[4] = isFS ? 1.0f : 0.0f;
+        BOOL fullSize = (win.styleMask & NSWindowStyleMaskFullSizeContentView) != 0;
+        if (isFS || !fullSize || mode == 1u) {
+            return 5u;
+        }
+
+        NSButton *btns[3] = {
+            [win standardWindowButton:NSWindowCloseButton],
+            [win standardWindowButton:NSWindowMiniaturizeButton],
+            [win standardWindowButton:NSWindowZoomButton],
+        };
+        NSView *cv = win.contentView;
+        CGFloat cvH = cv ? cv.bounds.size.height : win.frame.size.height;
+        if (cvH < 1.0) cvH = win.frame.size.height;
+
+        CGFloat minTopY = 1e9;
+        CGFloat maxBotY = 0.0;
+        CGFloat maxX = 0.0;
+        BOOL anyVisible = NO;
+
+        for (int i = 0; i < 3; i++) {
+            NSButton *b = btns[i];
+            if (!b || b.isHidden || b.alphaValue <= 0.01) continue;
+            anyVisible = YES;
+            NSRect rWin = [b convertRect:b.bounds toView:nil];
+            NSRect rCv = cv ? [cv convertRect:rWin fromView:nil] : rWin;
+            if (NSIsEmptyRect(rCv)) continue;
+            CGFloat topY = cvH - NSMaxY(rCv);
+            CGFloat botY = cvH - NSMinY(rCv);
+            if (topY < 0.0) topY = 0.0;
+            if (botY < 0.0) botY = 0.0;
+            if (NSMaxX(rCv) > maxX) maxX = NSMaxX(rCv);
+            if (topY < minTopY) minTopY = topY;
+            if (botY > maxBotY) maxBotY = botY;
+        }
+
+        if (!anyVisible) {
+            return 5u;
+        }
+
+        NSRect lrCv = cv ? [cv convertRect:win.contentLayoutRect fromView:nil] : win.contentLayoutRect;
+        CGFloat layoutTitleH = cvH - NSMaxY(lrCv);
+        if (layoutTitleH < 0.0) layoutTitleH = 0.0;
+
+        // Symmetric top/bottom margin centers traffic lights vertically on every macOS release.
+        CGFloat centeredH = (minTopY < 1e8 && maxBotY > 0.0) ? (minTopY + maxBotY) : 0.0;
+        CGFloat titleH = layoutTitleH > centeredH ? layoutTitleH : centeredH;
+        CGFloat minBarH = unified_toolbar ? 52.0 : 28.0;
+        if (titleH < minBarH) titleH = minBarH;
+
+        CGFloat leftClear = maxX > 1.0 ? ceil(maxX + 12.0) : (unified_toolbar ? 91.0 : 81.0);
+        CGFloat botClear = maxBotY > 1.0 ? ceil(maxBotY + 8.0) : (unified_toolbar ? 41.0 : 31.0);
+
+        out_vals[0] = (float)ceil(titleH);
+        out_vals[1] = (float)leftClear;
+        out_vals[2] = (float)botClear;
+        out_vals[3] = 1.0f;
+        return 5u;
+    }
+}
+
+uint64_t opul_desk_window_close(const uint8_t *title, uint64_t title_len) {
+    if (![NSThread isMainThread]) return 0u;
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 0u;
+        [win performClose:nil];
+        return 1u;
+    }
+}
+
+uint64_t opul_desk_window_minimize(const uint8_t *title, uint64_t title_len) {
+    if (![NSThread isMainThread]) return 0u;
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 0u;
+        [win miniaturize:nil];
+        return 1u;
+    }
+}
+
+uint64_t opul_desk_window_zoom(const uint8_t *title, uint64_t title_len) {
+    if (![NSThread isMainThread]) return 0u;
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 0u;
+        [win zoom:nil];
+        return 1u;
+    }
+}
+
+uint64_t opul_desk_window_set_movable_by_bg(const uint8_t *title, uint64_t title_len, uint64_t enabled) {
+    if (![NSThread isMainThread]) return 0u;
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 0u;
+        win.movableByWindowBackground = (enabled != 0u);
+        return 1u;
+    }
+}
+
+uint64_t opul_desk_window_start_drag(const uint8_t *title, uint64_t title_len) {
+    if (![NSThread isMainThread]) return 0u;
+    @autoreleasepool {
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 0u;
+        NSEvent *ev = [NSApp currentEvent];
+        if (!ev) return 0u;
+        if (ev.type == NSEventTypeLeftMouseDown || ev.type == NSEventTypeLeftMouseDragged) {
+            [win performWindowDragWithEvent:ev];
+            return 1u;
+        }
+        return 0u;
     }
 }

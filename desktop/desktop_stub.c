@@ -15,3 +15,21 @@ uint64_t opul_desk_reduce_motion(void) { return 0; }
 uint64_t opul_desk_install_app_icon(const uint8_t *res_dir, uint64_t res_len) { (void)res_dir; (void)res_len; return 0; }
 uint64_t opul_desk_load_app_icon_rgba(const uint8_t *res_dir, uint64_t res_len, uint8_t *out_buf, uint64_t out_cap, uint64_t size_px) { (void)res_dir; (void)res_len; (void)out_buf; (void)out_cap; (void)size_px; return 0; }
 uint64_t opul_desk_relaunch_bundle(void) { return 0; }
+uint64_t opul_desk_set_window_chrome(const uint8_t *title, uint64_t title_len, uint64_t mode) { (void)title; (void)title_len; (void)mode; return 0; }
+uint64_t opul_desk_window_chrome_insets(const uint8_t *title, uint64_t title_len, uint64_t unified_toolbar, float *out_vals, uint64_t out_len) {
+    (void)title; (void)title_len; (void)unified_toolbar;
+    if (out_vals && out_len >= 5u) {
+        out_vals[0] = 0.0f;
+        out_vals[1] = 0.0f;
+        out_vals[2] = 0.0f;
+        out_vals[3] = 0.0f;
+        out_vals[4] = 0.0f;
+        return 5u;
+    }
+    return 0;
+}
+uint64_t opul_desk_window_close(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
+uint64_t opul_desk_window_minimize(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
+uint64_t opul_desk_window_zoom(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
+uint64_t opul_desk_window_set_movable_by_bg(const uint8_t *title, uint64_t title_len, uint64_t enabled) { (void)title; (void)title_len; (void)enabled; return 0; }
+uint64_t opul_desk_window_start_drag(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
