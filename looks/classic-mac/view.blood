@@ -173,8 +173,7 @@ priv fn menubar_left_pad(insets: opul_desktop.WindowChromeInsets) -> f32 {
 
 priv fn draw_top_menubar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
     let bar_h = menubar_height(st.chrome_insets)
-    let has_tl = st.chrome_insets.traffic_visible && st.chrome_insets.traffic_left > 14.0
-    let outer_left: f32 = if has_tl { st.chrome_insets.traffic_left - 6.0 } else { 8.0 }
+    let outer_left = menubar_left_pad(st.chrome_insets)
 
     v.row("menubar", ui.Box {
         style: s.menubar,
@@ -185,13 +184,6 @@ priv fn draw_top_menubar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
         pad: ui.Insets { left: outer_left, top: 0.0, right: 8.0, bottom: 0.0 },
     }, { mut v =>
         v.row("mb-l", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0 }, { mut v =>
-            if has_tl {
-                // Crisp vertical hairline cleanly separating macOS traffic lights from the Classic Mac menu bar
-                v.row("mb-tl-sep", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 0.0 } }, { mut v =>
-                    v.rect("ln", ui.Box { style: s.rule_soft, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 } })
-                })
-            }
-
             let a_open = st.open_menu == OpenMenu.Apple
             v.row("m-apple", ui.Box { style: if a_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
                 draw_sprite(mut v, "ap", st.art.apple, 15.0)
