@@ -1,0 +1,20 @@
+Package {
+    name: "opul_shell"
+    entry: "opul_shell.main"
+    deps: [
+        Dep { name: "opul_sdk", source: .Path { path: "../sdk" }, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "opul_sh_*",
+        ]
+        macos: Link {
+            c_sources: ["shell_mac.m"]
+            c_flags: ["-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Foundation", "ServiceManagement", "AVFoundation", "AVKit", "MediaPlayer", "CoreMedia"]
+        }
+        linux: Link {
+            c_sources: ["shell_stub.c"]
+        }
+    }
+}

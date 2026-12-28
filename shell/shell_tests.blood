@@ -1,0 +1,116 @@
+/// Unit tests for `opul_shell`: Look crash recovery policy, intentional switch handling,
+/// Default Look crash-loop guard, Menu Bar TSV generation, and Shell status JSON roundtrip.
+namespace opul_shell
+
+priv fn test_shell_state() -> ShellState {
+    let st = initial_state("/home/u", "/tmp/torr.sock", "/tmp/shell.sock", "/state", "/builtin", "/user", "/res", true)
+    st.looks.push(opul_sdk.looks.LookManifest {
+        id: "default", name: "Default", version: "0.2.0", author: "Opul",
+        description: "Default macOS Look", package_name: "opul_look_default",
+        entry: "opul_look_default.main", binary: "build/look", build_mode: "release",
+        dir: "/builtin/default", builtin: true,
+    })
+    st.looks.push(opul_sdk.looks.LookManifest {
+        id: "orbit", name: "Orbit", version: "0.1.0", author: "Alex",
+        description: "Orbital GPU canvas", package_name: "opul_look_orbit",
+        entry: "opul_look_orbit.main", binary: "build/look", build_mode: "release",
+        dir: "/user/orbit", builtin: false,
+    })
+    st
+}
+
+test "custom look crash automatically falls back to default and saves report" {
+    provide { std.sys.MemFs } {
+        let st = test_shell_state()
+        st.active_look_id = "orbit"
+        st.active_look_name = "Orbit"
+        st.active_pid = 4242i32
+        st.active_log_path = "/state/logs/orbit.log"
+        st.active_started_ns = 1_000_000_000u64
+
+        let fb = decide_child_exit(mut st, 4242i32, false, 101i64, 0i64, "blood trap: bounds_check", 2_000_000_000u64)
+        assert fb is .Some("default")
+        assert st.active_look_id == "default"
+        assert st.active_pid == 0i32
+        assert st.last_crash.is_some()
+        if st.last_crash is .Some(cr) {
+            assert cr.look_id == "orbit"
+            assert cr.exit_code == 101i64
+            assert cr.stderr_tail == "blood trap: bounds_check"
+        }
+        assert opul_sdk.looks.load_active_look_id("/state") == "default"
+        assert opul_sdk.looks.load_crash_report("/state").is_some()
+    }
+}
+
+test "intentional look switch and clean exit do not trigger crash recovery" {
+    provide { std.sys.MemFs } {
+        let st = test_shell_state()
+        st.active_look_id = "orbit"
+        st.active_pid = 100i32
+        st.intentional_stop_pid = 100i32
+        let fb1 = decide_child_exit(mut st, 100i32, false, -1i64, 15i64, "", 5_000_000_000u64)
+        assert fb1.is_none()
+        assert st.last_crash.is_none()
+
+        st.active_pid = 200i32
+        let fb2 = decide_child_exit(mut st, 200i32, true, 0i64, 0i64, "", 6_000_000_000u64)
+        assert fb2.is_none()
+        assert st.last_crash.is_none()
+        assert st.active_look_id == "orbit"
+    }
+}
+
+test "default look rapid crash avoids infinite restart loop" {
+    provide { std.sys.MemFs } {
+        let st = test_shell_state()
+        st.active_look_id = "default"
+        st.active_look_name = "Default"
+        st.active_pid = 300i32
+        st.active_started_ns = 10_000_000_000u64
+
+        // Crash after 500ms (< 3s threshold) -> stay alive in Menu Bar without infinite loop
+        let fb = decide_child_exit(mut st, 300i32, false, 1i64, 0i64, "init error", 10_500_000_000u64)
+        assert fb.is_none()
+        assert st.default_crash_streak == 1u64
+        assert st.last_crash.is_some()
+    }
+}
+
+test "menubar tsv contains looks switcher, reset escape hatch, and crash recovery notice" {
+    let st = test_shell_state()
+    st.daemon_online = true
+    st.active_look_id = "orbit"
+    st.active_look_name = "Orbit"
+    st.last_crash = .Some(opul_sdk.looks.CrashReport {
+        look_id: "broken", look_name: "Broken", reason: "trap", exit_code: 101i64,
+        signal: 0i64, log_path: "/state/logs/broken.log", stderr_tail: "oops", timestamp_secs: 1u64,
+    })
+    let tsv = build_menubar_tsv(st)
+    assert tsv.contains("Recovered from 'Broken' crash")
+    assert tsv.contains("View Crash Log...")
+    assert tsv.contains("Look · Orbit")
+    assert tsv.contains("I\t200\t0\t1\t\t\tDefault\tmacwindow")
+    assert tsv.contains("I\t201\t1\t1\t\t\tOrbit\tpaintbrush")
+    assert tsv.contains("Reset to Default Look")
+    assert tsv.contains("Reveal Looks Folder...")
+}
+
+test "shell status json roundtrips through opul_sdk.shell.parse_shell_status" {
+    provide { std.sys.MemFs } {
+        let st = test_shell_state()
+        st.active_look_id = "orbit"
+        st.active_look_name = "Orbit"
+        st.local_net_denied = true
+        let j = render_shell_status_json(st)
+        let parsed = opul_sdk.shell.parse_shell_status(j)
+        assert parsed.online
+        assert parsed.active_look_id == "orbit"
+        assert parsed.active_look_name == "Orbit"
+        assert parsed.local_net_denied
+        assert parsed.looks.len() == 2u64
+        assert parsed.looks[0].id == "default"
+        assert parsed.looks[1].id == "orbit"
+        assert parsed.looks[1].active
+    }
+}

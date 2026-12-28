@@ -3,5 +3,6 @@ Workspace {
         "core",
         "sdk",
         "desktop",
+        "shell",
     ]
 }

@@ -1,0 +1,181 @@
+/// Declarative Menu Bar TSV builder for Opul Shell (`shell/menubar.blood`).
+/// Always alive even when a custom Look crashes or hangs — providing the unbreakable
+/// Looks switcher and "Reset to Default Look" escape hatch.
+namespace opul_shell
+
+// Menu Bar Action Tags:
+// 1 = Show Opul
+// 2 = Paste Magnet & Watch
+// 3 = Open File or Torrent...
+// 4 = Open Downloads Folder
+// 5 = Scan Wi-Fi for TVs
+// 6 = Open Local Network Settings
+// 7 = Relaunch Opul
+// 10 = Cast Play/Pause
+// 11 = Stop Casting
+// 12 = Cast Back 30s
+// 13 = Cast Forward 30s
+// 20 = Toggle Launch at Login
+// 21 = Toggle Theme (forwards to active Look)
+// 30 = Output: This Mac
+// 31 = Output: AirPlay
+// 40 = Reload Current Look
+// 41 = Reset to Default Look
+// 42 = Reveal Looks Folder...
+// 43 = View Crash / Build Log...
+// 44 = Dismiss Crash Notice
+// 99 = Quit Opul
+// 100..119 = Select TV index (tag - 100)
+// 200..249 = Select Look index (tag - 200)
+
+pub fn build_menubar_tsv(st: ShellState) -> str {
+    let out = std.bytes.Bytes.with_capacity(1536u64)
+
+    // 1. Live Core Header + Cast Quick Controls
+    if st.cast_snap.active {
+        let state_lbl = if st.cast_snap.state == "PAUSED" { "Paused" } else if st.cast_snap.state == "PREPARING" { "Connecting" } else { "Playing" }
+        let hdr = "Casting · ${opul_sdk.fmt.sanitize_tsv_cell(opul_sdk.fmt.trunc_label(st.cast_snap.title, 34u64))} ($state_lbl)"
+        out.push_str("H\t$hdr\n")
+        let paused = st.cast_snap.state == "PAUSED"
+        out.push_str(if paused {
+            "I\t10\t0\t1\t\t\tResume on ${opul_sdk.fmt.sanitize_tsv_cell(st.cast_snap.device)}\tplay.fill\n"
+        } else {
+            "I\t10\t0\t1\t\t\tPause on ${opul_sdk.fmt.sanitize_tsv_cell(st.cast_snap.device)}\tpause.fill\n"
+        })
+        out.push_str("I\t12\t0\t1\t\t\tBack 30s\tgobackward.30\n")
+        out.push_str("I\t13\t0\t1\t\t\tForward 30s\tgoforward.30\n")
+        out.push_str("I\t11\t0\t1\t\t\tStop Casting\tstop.fill\tred\n")
+        out.push_str("S\n")
+    } else if st.active_transfers > 0u64 {
+        let spd = if st.dl_bps > 0u64 { " · ${opul_sdk.fmt.fmt_speed(st.dl_bps)}" } else { "" }
+        out.push_str("H\t${st.active_transfers} active download(s)$spd\n")
+        out.push_str("S\n")
+    } else if st.daemon_online {
+        out.push_str("H\tOpul · Ready (${opul_sdk.fmt.sanitize_tsv_cell(st.active_look_name)})\n")
+        out.push_str("S\n")
+    } else {
+        out.push_str("H\tOpul · Starting Core...\n")
+        out.push_str("S\n")
+    }
+
+    // 2. Crash / Build Recovery Escape Hatch (surfaced right at the top when needed!)
+    if st.last_crash is .Some(cr) {
+        out.push_str("H\tRecovered from '${opul_sdk.fmt.sanitize_tsv_cell(cr.look_name)}' crash\n")
+        if !cr.log_path.is_empty() {
+            out.push_str("I\t43\t0\t1\t\t\tView Crash Log...\tdoc.text.magnifyingglass\tamber\n")
+        }
+        out.push_str("I\t44\t0\t1\t\t\tDismiss Recovery Notice\txmark.circle\n")
+        out.push_str("S\n")
+    } else if !st.last_build_error.is_empty() {
+        out.push_str("H\tLook build error\n")
+        out.push_str("I\t43\t0\t1\t\t\tView Build Log...\texclamationmark.triangle.fill\tamber\n")
+        out.push_str("S\n")
+    }
+
+    if st.local_net_denied && !st.cast_snap.active {
+        out.push_str("I\t6\t0\t1\t\t\tLocal Network Access Needed...\texclamationmark.triangle.fill\tamber\n")
+        out.push_str("I\t7\t0\t1\t\t\tRelaunch Opul\tarrow.clockwise\n")
+        out.push_str("S\n")
+    }
+
+    // 3. Looks Switcher & Unbreakable Recovery Submenu
+    let look_hdr = if !st.building_look.is_empty() { "Look (Building...)" } else { "Look · ${opul_sdk.fmt.sanitize_tsv_cell(st.active_look_name)}" }
+    out.push_str("B\t$look_hdr\tsparkles\n")
+    let max_looks = if st.looks.len() > 50u64 { 50u64 } else { st.looks.len() }
+    for i in 0u64..max_looks {
+        let m = st.looks[i]
+        let sel = if m.id == st.active_look_id { "1" } else { "0" }
+        let tag = 200u64 + i
+        let ic = if m.builtin { "macwindow" } else { "paintbrush" }
+        out.push_str("I\t$tag\t$sel\t1\t\t\t${opul_sdk.fmt.sanitize_tsv_cell(m.name)}\t$ic\n")
+    }
+    out.push_str("S\n")
+    out.push_str("I\t40\t0\t1\t\t\tReload Current Look\tarrow.clockwise\n")
+    out.push_str("I\t41\t0\t1\t\t\tReset to Default Look\tarrow.uturn.backward\n")
+    out.push_str("I\t42\t0\t1\t\t\tReveal Looks Folder...\tfolder\n")
+    out.push_str("E\n")
+
+    // 4. Play On (Playback Target) Submenu
+    let is_tv = !st.target.ip.is_empty() || st.target.proto == "airplay"
+    out.push_str("B\tPlay On\t${if st.target.proto == "airplay" { "airplayvideo" } else if is_tv { "tv" } else { "laptopcomputer" }}\n")
+    out.push_str("I\t30\t${if !is_tv { "1" } else { "0" }}\t1\t\t\tThis Mac\tlaptopcomputer\n")
+    for i in 0u64..st.devices.len() {
+        if i >= 20u64 { break }
+        let d = st.devices[i]
+        let sel = if d.ip == st.target.ip { "1" } else { "0" }
+        let tag = 100u64 + i
+        let ic = if d.protocol == "airplay" { "airplayvideo" } else { "tv" }
+        out.push_str("I\t$tag\t$sel\t1\t\t\t${opul_sdk.fmt.sanitize_tsv_cell(d.name)}\t$ic\n")
+    }
+    let ap_ck = if st.target.proto == "airplay" && st.target.ip == "airplay" { "1" } else { "0" }
+    out.push_str("I\t31\t$ap_ck\t1\t\t\tAirPlay / Apple TV\tairplayvideo\n")
+    out.push_str("S\n")
+    out.push_str("I\t5\t0\t1\t\t\tScan Wi-Fi for TVs\tarrow.clockwise\n")
+    out.push_str("E\n")
+
+    // 5. Window & Quick Actions
+    out.push_str("S\n")
+    out.push_str("I\t1\t0\t1\t\t\tShow Opul\tmacwindow\n")
+    out.push_str("I\t2\t0\t1\t\t\tPaste Magnet & Watch\tdoc.on.clipboard\n")
+    out.push_str("I\t3\t0\t1\t\t\tOpen File or Torrent...\tfolder\n")
+    out.push_str("I\t4\t0\t1\t\t\tOpen Downloads Folder\tfolder.fill\n")
+    out.push_str("S\n")
+    out.push_str("I\t21\t0\t1\t\t\tToggle Appearance\tcircle.lefthalf.filled\n")
+    if st.login_status != 3u64 {
+        let ck = if st.login_status == 1u64 { "1" } else { "0" }
+        out.push_str("I\t20\t$ck\t1\t\t\tLaunch at Login\tpower\n")
+    }
+    out.push_str("S\n")
+    out.push_str("I\t99\t0\t1\tq\tc\tQuit Opul\n")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn sync_menubar(mut st: ShellState) needs { ShellBridge } {
+    // Keep hardware Media Keys & Control Center Now Playing synced across ALL Looks
+    let mk_artist = if st.cast_snap.airplay {
+        "AirPlay · ${st.cast_snap.device}"
+    } else if !st.cast_snap.device.is_empty() {
+        "Chromecast · ${st.cast_snap.device}"
+    } else {
+        "TV Cast"
+    }
+    let tb: [u8] = st.cast_snap.title
+    let ab: [u8] = mk_artist
+    let _ = ShellBridge.opul_sh_media_keys_update(
+        tb,
+        ab,
+        st.cast_snap.duration,
+        st.cast_snap.current_time,
+        if st.cast_snap.state == "PLAYING" { 1u64 } else { 0u64 },
+        if st.cast_snap.active { 1u64 } else { 0u64 },
+        if !st.cast_snap.next_episode_title.is_empty() { 1u64 } else { 0u64 },
+    )
+
+    if st.status_handle == 0u64 { return }
+    let mode: u64 = if st.cast_snap.active {
+        2u64
+    } else if st.local_net_denied || st.last_crash.is_some() || !st.last_build_error.is_empty() {
+        3u64
+    } else if st.dl_bps > 0u64 {
+        1u64
+    } else {
+        0u64
+    }
+    let title = if st.dl_bps > 0u64 {
+        opul_sdk.fmt.fmt_speed(st.dl_bps)
+    } else if st.cast_snap.active {
+        "TV"
+    } else {
+        ""
+    }
+    let _ = ShellBridge.opul_sh_status_set_mode(st.status_handle, mode)
+    let title_b: [u8] = title
+    let _ = ShellBridge.opul_sh_status_set_title(st.status_handle, title_b)
+
+    let spec = build_menubar_tsv(st)
+    if spec != st.last_menu_sig {
+        st.last_menu_sig = spec.clone()
+        let spec_b: [u8] = spec
+        let _ = ShellBridge.opul_sh_status_set_menu(st.status_handle, spec_b)
+    }
+}

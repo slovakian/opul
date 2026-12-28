@@ -1,0 +1,307 @@
+/// Look Supervisor: discovery, non-destructive build-on-demand, process-group lifecycle,
+/// clean switching, and automatic crash recovery back to the Default Look (`shell/supervisor.blood`).
+namespace opul_shell
+
+pub const SIGTERM_NUM: i32 = 15i32
+pub const SIGKILL_NUM: i32 = 9i32
+
+/// Re-scans built-in and user Looks directories (so newly created agent Looks appear immediately).
+pub fn refresh_looks(mut st: ShellState) needs { std.sys.Fs } {
+    st.looks = opul_sdk.looks.discover_looks(st.builtin_looks_dir, st.user_looks_dir)
+    if opul_sdk.looks.find_look(st.looks, st.active_look_id) is .Some(m) {
+        st.active_look_name = m.name.clone()
+    }
+}
+
+/// Locates the `blood` compiler binary cleanly even under minimal macOS GUI `PATH`.
+pub fn find_blood_compiler(home_dir: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let env_bin = std.sys.Env.var("BLOOD_BIN") ?? ""
+    if !env_bin.is_empty() && (std.sys.Fs.exists(env_bin) ?? false) {
+        return env_bin
+    }
+    let cands: Vec<str> = []
+    if !home_dir.is_empty() {
+        cands.push("$home_dir/.blood/bin/blood")
+        cands.push("$home_dir/.local/bin/blood")
+    }
+    cands.push("/opt/homebrew/bin/blood")
+    cands.push("/usr/local/bin/blood")
+    for i in 0u64..cands.len() {
+        if std.sys.Fs.exists(cands[i]) ?? false {
+            return cands[i].clone()
+        }
+    }
+    "blood"
+}
+
+/// Reads the last `max_bytes` of a UTF-8 log file (trimming to clean UTF-8 boundary).
+pub fn read_log_tail(log_path: str, max_bytes: u64) -> str needs { std.sys.Fs } {
+    if log_path.is_empty() || !(std.sys.Fs.exists(log_path) ?? false) { return "" }
+    let bytes = try { std.sys.Fs.read(log_path)? } catch { _ => return "" }
+    if bytes.is_empty() { return "" }
+    let start = if bytes.len() > max_bytes { bytes.len() - max_bytes } else { 0u64 }
+    let raw: [u8] = bytes
+    let cut = start
+    while cut < raw.len() && (raw[cut] & 0xC0u8) == 0x80u8 {
+        cut += 1u64
+    }
+    opul_sdk.ipc.slice_to_str(raw[cut..raw.len()]).trim()
+}
+
+/// Builds a Look if its executable is missing or stale (or `force == true`).
+/// Runs BEFORE stopping the currently active Look so a broken edit NEVER strands the user.
+pub fn ensure_look_built(
+    m: opul_sdk.looks.LookManifest,
+    home_dir: str,
+    state_dir: str,
+    force: bool,
+) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, opul_sdk.ipc.IpcBridge } {
+    let bin_path = opul_sdk.looks.binary_path_for(m)
+    if !force && !opul_sdk.looks.is_look_stale(m) {
+        return (true, "")
+    }
+    if !(std.sys.Fs.exists(std.path.join(m.dir, "package.blood")) ?? false) {
+        if std.sys.Fs.exists(bin_path) ?? false { return (true, "") }
+        return (false, "Look '${m.name}' has no executable and no package.blood source.")
+    }
+
+    let bin_dir = try { std.path.parent(bin_path)? } catch { _ => "" }
+    if !bin_dir.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { _ => false }
+    }
+    let logs_dir = std.path.join(state_dir, "logs")
+    let _ = try { std.sys.Fs.make_dir_all(logs_dir)?; true } catch { _ => false }
+    let build_log = std.path.join(logs_dir, "${m.id}.build.log")
+
+    let blood = find_blood_compiler(home_dir)
+    let args: Vec<str> = ["build", m.entry.clone()]
+    if m.build_mode == "dev" {
+        args.push("--dev")
+    } else {
+        args.push("--opt")
+        args.push("2")
+    }
+    args.push("-o")
+    args.push(bin_path.clone())
+
+    let cmd = std.sys.Command {
+        program: move blood,
+        args: move args,
+        cwd: m.dir.clone(),
+        stdout: std.sys.Stream.File { path: build_log.clone(), append: false },
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 120_000_000_000u64,
+    }
+    let ok = try {
+        std.sys.Process.run_status(cmd)?.status is std.sys.Exit.Code(0u8)
+    } catch { _ => false }
+    if ok && (std.sys.Fs.exists(bin_path) ?? false) {
+        (true, "")
+    } else {
+        let tail = read_log_tail(build_log, 900u64)
+        let msg = if tail.is_empty() {
+            "Failed to build Look '${m.name}'. Check $build_log"
+        } else {
+            "Build failed for '${m.name}': $tail"
+        }
+        (false, move msg)
+    }
+}
+
+/// Cleanly stops the active Look process group (`Shutdown` command -> `SIGTERM` -> `SIGKILL` fallback).
+pub fn stop_active_look(mut st: ShellState) needs { std.sys.Clock, ShellBridge } {
+    if st.active_pid <= 0i32 { return }
+    let pid = st.active_pid
+    st.intentional_stop_pid = pid
+    push_look_cmd(mut st, opul_sdk.shell.ShellCommand.Shutdown)
+    let _ = ShellBridge.opul_sh_signal_pgroup(pid, SIGTERM_NUM)
+
+    let info: Vec<i64> = [0i64, 0i64, 0i64]
+    let reaped = false
+    for _ in 0u64..48u64 {
+        let rc = ShellBridge.opul_sh_wait_child_nb(pid, mut info)
+        if rc != 0u64 {
+            reaped = true
+            break
+        }
+        std.time.sleep(std.time.millis(25i64))
+    }
+    if !reaped {
+        let _ = ShellBridge.opul_sh_signal_pgroup(pid, SIGKILL_NUM)
+        for _ in 0u64..20u64 {
+            if ShellBridge.opul_sh_wait_child_nb(pid, mut info) != 0u64 { break }
+            std.time.sleep(std.time.millis(20i64))
+        }
+    }
+    st.active_pid = 0i32
+    st.pending_cmds.clear()
+}
+
+priv fn build_look_env_block(st: ShellState, m: opul_sdk.looks.LookManifest) -> str {
+    let data_dir = std.path.join(std.path.join(st.state_dir, "looks"), m.id)
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("OPUL_MANAGED=1\n")
+    out.push_str("OPUL_CORE_SOCK=${st.core_sock}\n")
+    out.push_str("OPUL_SHELL_SOCK=${st.shell_sock}\n")
+    out.push_str("OPUL_STATE_DIR=${st.state_dir}\n")
+    out.push_str("OPUL_LOOK_ID=${m.id}\n")
+    out.push_str("OPUL_LOOK_NAME=${m.name}\n")
+    out.push_str("OPUL_LOOK_DIR=${m.dir}\n")
+    out.push_str("OPUL_LOOK_DATA_DIR=$data_dir\n")
+    out.push_str("OPUL_LOOKS_DIR=${st.user_looks_dir}\n")
+    out.push_str("OPUL_BUILTIN_LOOKS_DIR=${st.builtin_looks_dir}\n")
+    if !st.resources_dir.is_empty() {
+        out.push_str("OPUL_APP_RESOURCES=${st.resources_dir}\n")
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Switches to (or starts) the Look identified by `id`.
+/// Non-destructive: validates and builds the target Look BEFORE stopping the currently running Look.
+pub fn switch_to_look(mut st: ShellState, id: str, force_build: bool) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    refresh_looks(mut st)
+    let .Some(m) = opul_sdk.looks.find_look(st.looks, id) else {
+        return (false, "Look '$id' was not found.")
+    }
+
+    st.switching = true
+    st.building_look = m.id.clone()
+    let (built_ok, build_err) = ensure_look_built(m, st.home_dir, st.state_dir, force_build)
+    st.building_look = ""
+    if !built_ok {
+        st.switching = false
+        st.last_build_error = build_err.clone()
+        return (false, move build_err)
+    }
+
+    // Stop previous Look cleanly now that the target binary is ready
+    stop_active_look(mut st)
+
+    let logs_dir = std.path.join(st.state_dir, "logs")
+    let data_dir = std.path.join(std.path.join(st.state_dir, "looks"), m.id)
+    let _ = try { std.sys.Fs.make_dir_all(logs_dir)?; true } catch { _ => false }
+    let _ = try { std.sys.Fs.make_dir_all(data_dir)?; true } catch { _ => false }
+    let log_path = std.path.join(logs_dir, "${m.id}.log")
+    let bin_path = opul_sdk.looks.binary_path_for(m)
+    let env_block = build_look_env_block(st, m)
+
+    let bin_b: [u8] = bin_path
+    let cwd_b: [u8] = m.dir
+    let log_b: [u8] = log_path
+    let env_b: [u8] = env_block
+    let pid = ShellBridge.opul_sh_spawn_look(bin_b, cwd_b, log_b, env_b)
+    st.switching = false
+    if pid <= 0i32 {
+        let msg = "Could not launch Look '${m.name}' ($bin_path)."
+        st.last_build_error = msg.clone()
+        return (false, move msg)
+    }
+
+    st.active_look_id = m.id.clone()
+    st.active_look_name = m.name.clone()
+    st.active_pid = pid
+    st.active_log_path = move log_path
+    st.active_started_ns = std.perf.now_ns()
+    st.intentional_stop_pid = 0i32
+    st.last_build_error = ""
+    if m.id == opul_sdk.looks.DEFAULT_LOOK_ID {
+        st.default_crash_streak = 0u64
+    }
+    let _ = opul_sdk.looks.save_active_look_id(st.state_dir, m.id)
+    (true, "Switched to ${m.name}")
+}
+
+/// Pure, testable crash-handling & recovery decision policy.
+/// Returns `Some(fallback_look_id)` when Shell should automatically launch a recovery Look.
+pub fn decide_child_exit(
+    mut st: ShellState,
+    pid: i32,
+    clean_exit: bool,
+    exit_code: i64,
+    signal: i64,
+    stderr_tail: str,
+    now_ns: u64,
+) -> Option<str> needs { std.sys.Fs } {
+    if pid <= 0i32 { return .None }
+    if pid == st.intentional_stop_pid {
+        st.intentional_stop_pid = 0i32
+        return .None
+    }
+    if pid != st.active_pid { return .None }
+
+    let crashed_id = st.active_look_id.clone()
+    let crashed_name = st.active_look_name.clone()
+    let log_path = st.active_log_path.clone()
+    st.active_pid = 0i32
+
+    // Clean exit 0 (user closed window) -> stay ready in Menu Bar, no crash report
+    if clean_exit && exit_code == 0i64 && signal == 0i64 {
+        return .None
+    }
+
+    let reason = if signal > 0i64 {
+        "Terminated by signal $signal"
+    } else if exit_code == 101i64 {
+        "Runtime trap (exit 101)"
+    } else {
+        "Exited unexpectedly (code $exit_code)"
+    }
+    let report = opul_sdk.looks.CrashReport {
+        look_id: crashed_id.clone(),
+        look_name: move crashed_name,
+        reason: move reason,
+        exit_code,
+        signal,
+        log_path: move log_path,
+        stderr_tail: stderr_tail.clone(),
+        timestamp_secs: now_ns / 1_000_000_000u64,
+    }
+    opul_sdk.looks.save_crash_report(st.state_dir, report.clone())
+    st.last_crash = .Some(move report)
+
+    // Custom Look crashed -> immediately recover to the built-in Default Look!
+    if crashed_id != opul_sdk.looks.DEFAULT_LOOK_ID {
+        st.active_look_id = opul_sdk.looks.DEFAULT_LOOK_ID
+        st.active_look_name = "Default"
+        let _ = opul_sdk.looks.save_active_look_id(st.state_dir, opul_sdk.looks.DEFAULT_LOOK_ID)
+        return .Some(opul_sdk.looks.DEFAULT_LOOK_ID)
+    }
+
+    // Built-in Default Look crashed: avoid infinite crash-restart loops
+    let ran_ms = if now_ns >= st.active_started_ns { (now_ns - st.active_started_ns) / 1_000_000u64 } else { 0u64 }
+    st.default_crash_streak += 1u64
+    if ran_ms >= 3000u64 && st.default_crash_streak <= 1u64 {
+        return .Some(opul_sdk.looks.DEFAULT_LOOK_ID)
+    }
+    .None
+}
+
+/// Checks if the supervised Look child exited and executes automatic recovery if needed.
+pub fn poll_active_look(mut st: ShellState) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    if st.active_pid <= 0i32 { return }
+    let info: Vec<i64> = [0i64, 0i64, 0i64]
+    let rc = ShellBridge.opul_sh_wait_child_nb(st.active_pid, mut info)
+    if rc == 0u64 { return }
+    let pid = st.active_pid
+    let clean = rc == 1u64 && info[0] != 0i64
+    let exit_code = if rc == 1u64 { info[1] } else { -1i64 }
+    let sig = if rc == 1u64 { info[2] } else { 0i64 }
+    let tail = if clean { "" } else { read_log_tail(st.active_log_path, 900u64) }
+    if decide_child_exit(mut st, pid, clean, exit_code, sig, tail, std.perf.now_ns()) is .Some(fallback_id) {
+        let _ = switch_to_look(mut st, fallback_id, false)
+    }
+}
+
+/// Shows or relaunches the active Look window (when user clicks Dock, Spotlight, or Menu Bar "Show Opul").
+pub fn show_or_relaunch_active_look(mut st: ShellState) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    if st.active_pid > 0i32 && ShellBridge.opul_sh_pid_alive(st.active_pid) != 0u64 {
+        let _ = ShellBridge.opul_sh_activate_pid(st.active_pid)
+        push_look_cmd(mut st, opul_sdk.shell.ShellCommand.Show)
+        return
+    }
+    let id = if opul_sdk.looks.is_valid_look_id(st.active_look_id) { st.active_look_id.clone() } else { opul_sdk.looks.DEFAULT_LOOK_ID }
+    let (ok, _) = switch_to_look(mut st, id, false)
+    if !ok && id != opul_sdk.looks.DEFAULT_LOOK_ID {
+        let _ = switch_to_look(mut st, opul_sdk.looks.DEFAULT_LOOK_ID, false)
+    }
+}

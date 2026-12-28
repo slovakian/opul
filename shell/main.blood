@@ -1,0 +1,569 @@
+/// Opul Shell (`Opul.app/Contents/MacOS/Opul`) — thin, dependable macOS host bridging Core,
+/// macOS OS integrations, and whichever Blood Look is currently active.
+///
+/// Design invariants:
+/// - Zero `pkg/ui` / Metal GPU dependencies: tiny, instant-boot, immune to rendering bugs.
+/// - Opening, closing, switching, editing, or crashing a Look NEVER interrupts Core transfers,
+///   streams, Chromecast casting, or Shell-hosted AirPlay 2 playback.
+/// - Always keeps the resident Menu Bar extra and `shell.sock` alive so the user can switch
+///   Looks or recover back to the built-in Default Look from any state.
+namespace opul_shell
+
+priv fn run_core_poller(
+    core_sock: str,
+    home_dir: str,
+    poll_events: std.sync.Shared<std.sync.Mutex<Vec<CorePollEvent>>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let core = opul_sdk.core.CoreClient.new(core_sock)
+    // Ensure Core daemon is running right on Shell startup
+    if core.health().is_none() {
+        let _ = opul_sdk.core.spawn_daemon(home_dir)
+    }
+    let cycle: u64 = 0u64
+    let last_sig = ""
+    let ddir = ""
+    let local_net_denied = false
+
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        cycle += 1u64
+
+        let (online, stats, transfers, fast_sig) = core.fetch_fast()
+        let cast_snap = match core.cast_status() {
+            .Some((cs, _)) => move cs,
+            .None => opul_sdk.core.empty_cast_snap(),
+        }
+        if online && (cycle == 1u64 || cycle % 20u64 == 0u64) {
+            if core.health() is .Some(h) {
+                if !h.download_dir.is_empty() { ddir = h.download_dir }
+            }
+            let devs = core.discover_devices()
+            let probe_ip = if devs.is_empty() { "" } else { devs[0].ip.clone() }
+            std.sync.Shared.with_mutex(poll_events, { mut q => q.push(CorePollEvent.Devices { devices: move devs }) })
+            opul_sdk.ipc.signal_wake(wake_w)
+            if !cast_snap.active {
+                if core.local_network_denied(probe_ip) is .Some(den) {
+                    local_net_denied = den
+                }
+            } else {
+                local_net_denied = false
+            }
+        }
+
+        let cast_active = cast_snap.active
+        let sig = "$online|${stats.download_bps}|${transfers.len()}|$cast_active|${cast_snap.state}|${cast_snap.title}|$local_net_denied|$fast_sig"
+        if sig != last_sig {
+            last_sig = move sig
+            std.sync.Shared.with_mutex(poll_events, { mut q =>
+                q.push(CorePollEvent.Status {
+                    online,
+                    dl_bps: stats.download_bps,
+                    active_transfers: transfers.len(),
+                    download_dir: ddir.clone(),
+                    cast_snap: move cast_snap,
+                    local_net_denied,
+                })
+            })
+            opul_sdk.ipc.signal_wake(wake_w)
+        }
+
+        let sleep_steps: u64 = if !transfers.is_empty() || cast_active { 20u64 } else { 40u64 }
+        for _ in 0u64..sleep_steps {
+            if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            std.time.sleep(std.time.millis(50i64))
+        }
+    }
+}
+
+priv fn run_core_worker(
+    core_sock: str,
+    home_dir: str,
+    rx: std.sync.Receiver<ShellCoreJob>,
+    poll_events: std.sync.Shared<std.sync.Mutex<Vec<CorePollEvent>>>,
+    wake_w: i32,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let core = opul_sdk.core.CoreClient.new(core_sock)
+    loop {
+        let job = try { rx.recv()? } catch { _ => break }
+        match move job {
+            .Shutdown => break,
+            .EnsureCore => {
+                if core.health().is_none() {
+                    let _ = opul_sdk.core.spawn_daemon(home_dir)
+                }
+            },
+            .ScanDevices => {
+                let devs = core.discover_devices()
+                std.sync.Shared.with_mutex(poll_events, { mut q => q.push(CorePollEvent.Devices { devices: move devs }) })
+                opul_sdk.ipc.signal_wake(wake_w)
+            },
+            .CastControl { action, val } => {
+                let _ = core.cast_control(action, val)
+            },
+            .AirPlaySync { current_time, duration, state } => {
+                let _ = core.cast_airplay_sync(current_time, duration, state)
+            },
+            .CastPlayNext { torrent_id, file_index, file_path, device_name, device_ip, device_port, proto } => {
+                if !torrent_id.is_empty() && file_index.is_some() {
+                    let _ = core.cast_play(.Some(torrent_id), file_index, .None, device_name, device_ip, device_port, proto)
+                } else if !file_path.is_empty() {
+                    let _ = core.cast_play(.None, .None, .Some(file_path), device_name, device_ip, device_port, proto)
+                }
+            },
+            .LaunchSourceDirect { source, target } => {
+                if core.health().is_none() { let _ = opul_sdk.core.spawn_daemon(home_dir) }
+                let is_torrent = source.starts_with("magnet:") || source.ends_with(".torrent") || source.len() == 40u64
+                if is_torrent {
+                    let res = core.add_source(source, true, false, false, 8000u64)
+                    if res.ok && !res.info_hash.is_empty() {
+                        let is_tv = !target.ip.is_empty() || target.proto == "airplay"
+                        if is_tv && opul_sdk.fmt.is_castable_kind(res.content_kind) {
+                            let _ = core.cast_play(.Some(res.info_hash), .None, .None, target.name, target.ip, target.port, target.proto)
+                        } else if res.content_kind == "video" {
+                            let _ = core.open_transfer(res.info_hash, .None, .None, true)
+                        }
+                    }
+                } else {
+                    let is_tv = !target.ip.is_empty() || target.proto == "airplay"
+                    let kind = opul_sdk.fmt.infer_local_kind(source)
+                    if is_tv && opul_sdk.fmt.is_castable_kind(kind) {
+                        let _ = core.cast_play(.None, .None, .Some(source), target.name, target.ip, target.port, target.proto)
+                    }
+                }
+            },
+            .StopCoreForRelaunch => {
+                let _ = core.shutdown()
+                core.wait_stopped()
+            },
+        }
+    }
+}
+
+priv fn read_clipboard_shell() -> str needs { ShellBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+    let n = ShellBridge.opul_sh_read_clipboard(mut buf)
+    if n == 0u64 { return "" }
+    let raw: [u8] = buf
+    opul_sdk.ipc.slice_to_str(raw[0..n]).trim()
+}
+
+priv fn pick_file_shell() -> str needs { ShellBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = ShellBridge.opul_sh_pick_file(mut buf)
+    if n == 0u64 { return "" }
+    let raw: [u8] = buf
+    opul_sdk.ipc.slice_to_str(raw[0..n])
+}
+
+priv fn poll_open_url_shell() -> str needs { ShellBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = ShellBridge.opul_sh_poll_open_url(mut buf)
+    if n == 0u64 { return "" }
+    let raw: [u8] = buf
+    opul_sdk.ipc.slice_to_str(raw[0..n])
+}
+
+priv fn route_source_to_look_or_core(
+    mut st: ShellState,
+    source: str,
+    core_tx: std.sync.Sink<ShellCoreJob>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    if source.is_empty() { return }
+    show_or_relaunch_active_look(mut st)
+    if st.active_pid > 0i32 {
+        push_look_cmd(mut st, opul_sdk.shell.ShellCommand.OpenSource { source: source.clone() })
+    } else {
+        let _ = core_tx.try_send(ShellCoreJob.LaunchSourceDirect { source: source.clone(), target: st.target.clone() })
+    }
+}
+
+priv fn handle_menubar_actions(
+    mut st: ShellState,
+    core_tx: std.sync.Sink<ShellCoreJob>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    if st.status_handle == 0u64 { return }
+    loop {
+        let cmd = ShellBridge.opul_sh_status_poll(st.status_handle)
+        if cmd == 0u64 { break }
+
+        if cmd == 1u64 {
+            show_or_relaunch_active_look(mut st)
+        } else if cmd == 2u64 {
+            let clip = read_clipboard_shell()
+            if !clip.is_empty() { route_source_to_look_or_core(mut st, clip, core_tx) }
+        } else if cmd == 3u64 {
+            let chosen = pick_file_shell()
+            if !chosen.is_empty() { route_source_to_look_or_core(mut st, chosen, core_tx) }
+        } else if cmd == 4u64 {
+            let dir = if st.download_dir.is_empty() { "${st.home_dir}/Downloads/torr" } else { st.download_dir.clone() }
+            let pb: [u8] = dir
+            let _ = ShellBridge.opul_sh_reveal_path(pb, 0u64)
+        } else if cmd == 5u64 {
+            let _ = core_tx.try_send(ShellCoreJob.ScanDevices)
+        } else if cmd == 6u64 {
+            let _ = ShellBridge.opul_sh_open_local_net_settings()
+        } else if cmd == 7u64 {
+            let _ = core_tx.try_send(ShellCoreJob.StopCoreForRelaunch)
+            stop_active_look(mut st)
+            let _ = ShellBridge.opul_sh_relaunch_bundle()
+            st.want_quit = true
+        } else if cmd == 10u64 && st.cast_snap.active {
+            let is_paused = st.cast_snap.state == "PAUSED"
+            if st.cast_snap.airplay {
+                let _ = ShellBridge.opul_sh_airplay_control(if is_paused { 2u64 } else { 1u64 }, 0.0)
+            }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0 })
+        } else if cmd == 11u64 && st.cast_snap.active {
+            if st.cast_snap.airplay {
+                let _ = ShellBridge.opul_sh_airplay_control(6u64, 0.0)
+                st.airplay_url = ""
+            }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "stop", val: 0.0 })
+        } else if (cmd == 12u64 || cmd == 13u64) && st.cast_snap.active {
+            let delta = if cmd == 12u64 { -30.0 } else { 30.0 }
+            let next_t = if st.cast_snap.current_time + delta > 0.0 { st.cast_snap.current_time + delta } else { 0.0 }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "seek", val: next_t })
+        } else if cmd == 20u64 && st.login_status != 3u64 {
+            let want = st.login_status != 1u64
+            if ShellBridge.opul_sh_login_item_set(if want { 1u64 } else { 0u64 }) == 1u64 {
+                st.login_status = if want { 1u64 } else { 0u64 }
+            }
+        } else if cmd == 21u64 {
+            push_look_cmd(mut st, opul_sdk.shell.ShellCommand.ToggleTheme)
+        } else if cmd == 30u64 {
+            st.target = opul_sdk.shell.default_target()
+            push_look_cmd(mut st, opul_sdk.shell.ShellCommand.TargetChanged { target: st.target.clone() })
+        } else if cmd == 31u64 {
+            st.target = opul_sdk.shell.PlaybackTarget { ip: "airplay", name: "AirPlay", port: 7000u64, proto: "airplay", busy: false, status: "" }
+            push_look_cmd(mut st, opul_sdk.shell.ShellCommand.TargetChanged { target: st.target.clone() })
+            if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_show_picker(880.0, 48.0) }
+        } else if cmd >= 100u64 && cmd < 120u64 {
+            let idx = cmd - 100u64
+            if idx < st.devices.len() {
+                let d = st.devices[idx]
+                st.target = opul_sdk.shell.PlaybackTarget { ip: d.ip.clone(), name: d.name.clone(), port: d.port, proto: d.protocol.clone(), busy: d.busy, status: d.status.clone() }
+                push_look_cmd(mut st, opul_sdk.shell.ShellCommand.TargetChanged { target: st.target.clone() })
+            }
+        } else if cmd == 40u64 {
+            let cur = st.active_look_id.clone()
+            let _ = switch_to_look(mut st, cur, true)
+        } else if cmd == 41u64 {
+            let _ = switch_to_look(mut st, opul_sdk.looks.DEFAULT_LOOK_ID, false)
+        } else if cmd == 42u64 {
+            let _ = try { std.sys.Fs.make_dir_all(st.user_looks_dir)?; true } catch { _ => false }
+            let pb: [u8] = st.user_looks_dir
+            let _ = ShellBridge.opul_sh_reveal_path(pb, 0u64)
+        } else if cmd == 43u64 {
+            let log_p = match st.last_crash {
+                .Some(cr) => cr.log_path.clone(),
+                .None => std.path.join(st.state_dir, "logs"),
+            }
+            if !log_p.is_empty() {
+                let pb: [u8] = log_p
+                let _ = ShellBridge.opul_sh_reveal_path(pb, 1u64)
+            }
+        } else if cmd == 44u64 {
+            st.last_crash = .None
+            st.last_build_error = ""
+            opul_sdk.looks.clear_crash_report(st.state_dir)
+        } else if cmd >= 200u64 && cmd < 250u64 {
+            let idx = cmd - 200u64
+            if idx < st.looks.len() {
+                let target_id = st.looks[idx].id.clone()
+                let _ = switch_to_look(mut st, target_id, false)
+            }
+        } else if cmd == 99u64 {
+            stop_active_look(mut st)
+            st.want_quit = true
+        }
+    }
+}
+
+priv fn handle_media_keys(mut st: ShellState, core_tx: std.sync.Sink<ShellCoreJob>) needs { ShellBridge } {
+    let val_buf: Vec<f64> = [0.0]
+    loop {
+        let cmd = ShellBridge.opul_sh_media_keys_poll(mut val_buf)
+        if cmd == 0u64 { break }
+        if !st.cast_snap.active { continue }
+        let mk_val = val_buf[0]
+        if cmd == 1u64 {
+            let is_paused = st.cast_snap.state == "PAUSED"
+            if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_control(if is_paused { 2u64 } else { 1u64 }, 0.0) }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0 })
+        } else if cmd == 2u64 {
+            if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_control(2u64, 0.0) }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "resume", val: 0.0 })
+        } else if cmd == 3u64 {
+            if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_control(1u64, 0.0) }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "pause", val: 0.0 })
+        } else if cmd == 4u64 || cmd == 5u64 {
+            let iv = if mk_val > 0.0 { mk_val } else { 15.0 }
+            let next_t = if cmd == 4u64 {
+                if st.cast_snap.current_time > iv { st.cast_snap.current_time - iv } else { 0.0 }
+            } else {
+                st.cast_snap.current_time + iv
+            }
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "seek", val: next_t })
+        } else if cmd == 6u64 {
+            let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "seek", val: mk_val })
+        } else if cmd == 7u64 && !st.cast_snap.next_episode_title.is_empty() {
+            let _ = core_tx.try_send(ShellCoreJob.CastPlayNext {
+                torrent_id: st.cast_snap.next_episode_torrent.clone(),
+                file_index: st.cast_snap.next_episode_file_index,
+                file_path: st.cast_snap.next_episode_path.clone(),
+                device_name: st.cast_snap.device.clone(),
+                device_ip: st.cast_snap.device_ip.clone(),
+                device_port: 8009u64,
+                proto: if st.cast_snap.airplay { "airplay" } else { "chromecast" },
+            })
+        }
+    }
+}
+
+priv fn poll_airplay(mut st: ShellState, core_tx: std.sync.Sink<ShellCoreJob>) needs { ShellBridge } {
+    if !st.cast_snap.airplay {
+        if !st.airplay_url.is_empty() {
+            let _ = ShellBridge.opul_sh_airplay_control(6u64, 0.0)
+            st.airplay_url = ""
+            st.airplay = opul_sdk.shell.empty_airplay()
+        }
+        return
+    }
+    if !st.cast_snap.media_url.is_empty() && st.cast_snap.media_url != st.airplay_url {
+        st.airplay_url = st.cast_snap.media_url.clone()
+        let rel = if st.cast_snap.current_time > st.cast_snap.hls_base { st.cast_snap.current_time - st.cast_snap.hls_base } else { 0.0 }
+        let ub: [u8] = st.cast_snap.media_url
+        let _ = ShellBridge.opul_sh_airplay_play(ub, rel)
+    }
+    let stats: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 1.0]
+    let ok = ShellBridge.opul_sh_airplay_poll(mut stats) == 1u64
+    if ok {
+        let s_lbl = if stats[2].to_u64() == 1u64 { "PLAYING" } else if stats[2].to_u64() == 3u64 { "BUFFERING" } else { "PAUSED" }
+        st.airplay = opul_sdk.shell.AirPlayState {
+            active: true,
+            current_time: st.cast_snap.hls_base + stats[0],
+            duration: if stats[1] > st.cast_snap.duration { stats[1] } else { st.cast_snap.duration },
+            state: s_lbl.clone(),
+            external_active: stats[3] > 0.5,
+            volume: stats[4],
+        }
+        st.airplay_sync_tick += 1u64
+        if st.airplay_sync_tick % 4u64 == 0u64 {
+            let _ = core_tx.try_send(ShellCoreJob.AirPlaySync {
+                current_time: stats[0],
+                duration: st.airplay.duration,
+                state: move s_lbl,
+            })
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks, std.os.Libc, opul_sdk.ipc.IpcBridge, ShellBridge } {
+        let args = std.os.args()
+        let headless = false
+        let forced_look = ""
+        let i: u64 = 0u64
+        while i < args.len() {
+            if args[i] == "--headless" { headless = true }
+            else if args[i] == "--look" && i + 1u64 < args.len() {
+                forced_look = args[i + 1u64].clone()
+                i += 1u64
+            }
+            i += 1u64
+        }
+
+        let home = opul_sdk.ipc.home_dir()
+        let core_sock = opul_sdk.ipc.default_core_sock()
+        let state_dir = opul_sdk.ipc.opul_state_dir()
+        let shell_sock = opul_sdk.ipc.default_shell_sock()
+        let builtin_dir = opul_sdk.looks.resolve_builtin_looks_dir()
+        let user_dir = opul_sdk.looks.resolve_user_looks_dir()
+        let res_dir = opul_sdk.looks.resolve_resources_dir()
+
+        // Single-instance check: if Opul Shell is already running, tell it to show the active Look and exit!
+        let existing_shell = opul_sdk.shell.ShellClient.new(shell_sock.clone())
+        if existing_shell.is_running() {
+            if !forced_look.is_empty() {
+                let _ = existing_shell.switch_look(forced_look)
+            } else {
+                let _ = opul_sdk.ipc.call_timeout(shell_sock, "POST", "/shell/v1/app/show", .Some("{}"), 1500i32)
+            }
+            return 0u8
+        }
+
+        let _ = try { std.sys.Fs.make_dir_all(state_dir)?; true } catch { _ => false }
+        let _ = try { std.sys.Fs.make_dir_all(user_dir)?; true } catch { _ => false }
+
+        let (wake_r, wake_w) = opul_sdk.ipc.open_wake_pipe()
+        defer opul_sdk.ipc.close_wake_pipe(wake_r, wake_w)
+
+        let listen_fd = opul_sdk.ipc.listen_unix(shell_sock)
+        if listen_fd < 0i32 {
+            std.sys.Stdio.eprintln("opul-shell: failed to bind control socket at $shell_sock")
+            return 1u8
+        }
+        defer {
+            let lfd = std.os.from_raw(listen_fd)
+            std.sys.Net.close_quiet(move lfd)
+            let _ = try { std.sys.Fs.remove(shell_sock)?; true } catch { _ => false }
+        }
+
+        if !headless {
+            let _ = ShellBridge.opul_sh_app_init(wake_r, wake_w)
+            let _ = ShellBridge.opul_sh_media_keys_init()
+        }
+
+        let st = initial_state(home.clone(), core_sock.clone(), shell_sock.clone(), state_dir.clone(), builtin_dir, user_dir, res_dir, headless)
+        st.last_crash = opul_sdk.looks.load_crash_report(state_dir)
+        st.login_status = if headless { 3u64 } else { ShellBridge.opul_sh_login_item_status() }
+        if !headless {
+            st.status_handle = ShellBridge.opul_sh_status_open(wake_w)
+        }
+        defer {
+            if st.status_handle != 0u64 {
+                let _ = ShellBridge.opul_sh_status_close(st.status_handle)
+            }
+        }
+
+        // Discover Looks and launch the active Look (with automatic Default fallback!)
+        refresh_looks(mut st)
+        let start_id = if !forced_look.is_empty() && opul_sdk.looks.is_valid_look_id(forced_look) {
+            forced_look
+        } else {
+            opul_sdk.looks.load_active_look_id(state_dir)
+        }
+        let (launched, _) = switch_to_look(mut st, start_id, false)
+        if !launched && start_id != opul_sdk.looks.DEFAULT_LOOK_ID {
+            let _ = switch_to_look(mut st, opul_sdk.looks.DEFAULT_LOOK_ID, false)
+        }
+        if !headless { sync_menubar(mut st) }
+
+        let stop_flag = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move stop_flag)
+        let poll_events = std.sync.Shared.new_mutex<Vec<CorePollEvent>>([])
+        defer std.sync.Shared.release_mutex(move poll_events)
+
+        let mailbox = std.sync.Shared.new_mutex<RpcMailbox>(RpcMailbox { req: .None, reply: .None })
+        defer std.sync.Shared.release_mutex(move mailbox)
+
+        let core_ch = std.sync.Channel.unbounded<ShellCoreJob>()
+        defer std.sync.Channel.release(move core_ch)
+        let core_tx = core_ch.sink()
+        defer std.sync.Sink.release(move core_tx)
+
+        core_ch.with_receiver { core_rx =>
+            scope {
+                let srv_t = fork {
+                    let mb = mailbox.share()
+                    let sf = stop_flag.share()
+                    defer std.sync.Shared.release_mutex(move mb)
+                    defer std.sync.Shared.release_atomic(move sf)
+                    run_rpc_server(listen_fd, mb, sf, wake_w)
+                }
+                let poller_t = fork {
+                    let cs = core_sock.clone()
+                    let hm = home.clone()
+                    let pe = poll_events.share()
+                    let sf = stop_flag.share()
+                    defer std.sync.Shared.release_mutex(move pe)
+                    defer std.sync.Shared.release_atomic(move sf)
+                    run_core_poller(cs, hm, pe, sf, wake_w)
+                }
+                let worker_t = fork {
+                    let cs = core_sock.clone()
+                    let hm = home.clone()
+                    let rx = core_rx.share()
+                    let pe = poll_events.share()
+                    defer std.sync.Receiver.release(move rx)
+                    defer std.sync.Shared.release_mutex(move pe)
+                    run_core_worker(cs, hm, rx, pe, wake_w)
+                }
+
+                let tick: u64 = 0u64
+                while !st.want_quit {
+                    if headless {
+                        std.time.sleep(std.time.millis(30i64))
+                    } else {
+                        ShellBridge.opul_sh_app_pump(250i32)
+                    }
+                    opul_sdk.ipc.drain_wake(wake_r)
+                    tick += 1u64
+
+                    // 1. Reap/supervise active Look (automatic fallback to Default on crash!)
+                    poll_active_look(mut st)
+
+                    // 2. Drain Core background poll updates
+                    let batch = std.sync.Shared.with_mutex(poll_events, { mut q =>
+                        let out: Vec<CorePollEvent> = []
+                        for k in 0u64..q.len() { out.push(q[k].clone()) }
+                        q.clear()
+                        out
+                    })
+                    for k in 0u64..batch.len() {
+                        match batch[k].clone() {
+                            .Status { online, dl_bps, active_transfers, download_dir, cast_snap, local_net_denied } => {
+                                st.daemon_online = online
+                                st.dl_bps = dl_bps
+                                st.active_transfers = active_transfers
+                                if !download_dir.is_empty() { st.download_dir = move download_dir }
+                                st.cast_snap = move cast_snap
+                                st.local_net_denied = local_net_denied
+                            },
+                            .Devices { devices } => {
+                                st.devices = move devices
+                            },
+                        }
+                    }
+
+                    // 3. Handle incoming Shell Unix socket RPCs (from active Look or `opul look` CLI)
+                    let pending_req = std.sync.Shared.with_mutex(mailbox, { mut mb =>
+                        match mb.req.clone() {
+                            .Some(r) => {
+                                mb.req = .None
+                                Option<opul_sdk.ipc.HttpRequest>.Some(move r)
+                            },
+                            .None => Option<opul_sdk.ipc.HttpRequest>.None,
+                        }
+                    })
+                    if move pending_req is .Some(req) {
+                        let (code, body) = handle_rpc(mut st, req, core_tx)
+                        std.sync.Shared.with_mutex(mailbox, { mut mb =>
+                            mb.reply = .Some((code, move body))
+                        })
+                    }
+
+                    // 4. Handle macOS native events (reopen, magnet:/torrent URL open, Menu Bar, Media Keys, AirPlay)
+                    if !headless {
+                        if ShellBridge.opul_sh_poll_reopen() > 0u64 {
+                            show_or_relaunch_active_look(mut st)
+                        }
+                        loop {
+                            let opened = poll_open_url_shell()
+                            if opened.is_empty() { break }
+                            route_source_to_look_or_core(mut st, opened, core_tx)
+                        }
+                        handle_menubar_actions(mut st, core_tx)
+                        handle_media_keys(mut st, core_tx)
+                        if tick % 2u64 == 0u64 {
+                            st.login_status = ShellBridge.opul_sh_login_item_status()
+                            poll_airplay(mut st, core_tx)
+                        }
+                        sync_menubar(mut st)
+                    }
+                }
+
+                stop_active_look(mut st)
+                stop_flag.with { a => a.store(true, std.sync.Ordering.Release) }
+                let _ = core_tx.try_send(ShellCoreJob.Shutdown)
+                core_tx.close()
+                std.tasks.Task.join_ok(move srv_t)
+                std.tasks.Task.join_ok(move poller_t)
+                std.tasks.Task.join_ok(move worker_t)
+            }
+        }
+        0u8
+    }
+}

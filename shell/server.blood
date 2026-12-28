@@ -1,0 +1,296 @@
+/// Shell Control Unix Socket HTTP/JSON Server (`shell/server.blood`).
+/// Listens on owner-only `~/.local/state/opul/shell.sock` (`0600`) so the active Look
+/// AND `opul look` CLI can inspect, switch, reload, and recover Looks cleanly.
+namespace opul_shell
+
+priv fn push_look_summary_json(mut out: std.bytes.Bytes, m: opul_sdk.looks.LookManifest, active_id: str, built: bool) {
+    out.push_str("{\"id\":")
+    opul_sdk.ipc.push_json_str(mut out, m.id)
+    out.push_str(",\"name\":")
+    opul_sdk.ipc.push_json_str(mut out, m.name)
+    out.push_str(",\"description\":")
+    opul_sdk.ipc.push_json_str(mut out, m.description)
+    out.push_str(",\"author\":")
+    opul_sdk.ipc.push_json_str(mut out, m.author)
+    out.push_str(",\"version\":")
+    opul_sdk.ipc.push_json_str(mut out, m.version)
+    out.push_str(",\"builtin\":")
+    out.push_str(if m.builtin { "true" } else { "false" })
+    out.push_str(",\"built\":")
+    out.push_str(if built { "true" } else { "false" })
+    out.push_str(",\"active\":")
+    out.push_str(if m.id == active_id { "true" } else { "false" })
+    out.push_str(",\"dir\":")
+    opul_sdk.ipc.push_json_str(mut out, m.dir)
+    out.push_byte('}')
+}
+
+pub fn render_shell_status_json(st: ShellState) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"online\":true,\"active_look_id\":")
+    opul_sdk.ipc.push_json_str(mut out, st.active_look_id)
+    out.push_str(",\"active_look_name\":")
+    opul_sdk.ipc.push_json_str(mut out, st.active_look_name)
+    out.push_str(",\"active_pid\":")
+    out.push_i64(st.active_pid.to_i64())
+    out.push_str(",\"switching\":")
+    out.push_str(if st.switching { "true" } else { "false" })
+    out.push_str(",\"building_look\":")
+    opul_sdk.ipc.push_json_str(mut out, st.building_look)
+    out.push_str(",\"last_build_error\":")
+    opul_sdk.ipc.push_json_str(mut out, st.last_build_error)
+    out.push_str(",\"looks\":[")
+    for i in 0u64..st.looks.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let m = st.looks[i]
+        push_look_summary_json(mut out, m, st.active_look_id, opul_sdk.looks.is_binary_built(m))
+    }
+    out.push_str("],\"last_crash\":")
+    match st.last_crash {
+        .Some(cr) => out.push_str(opul_sdk.looks.render_crash_json(cr)),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"target\":")
+    out.push_str(opul_sdk.shell.render_target_json(st.target))
+    out.push_str(",\"airplay\":{\"active\":")
+    out.push_str(if st.airplay.active { "true" } else { "false" })
+    out.push_str(",\"current_time\":")
+    out.push_str(opul_sdk.fmt.format_f64_2(st.airplay.current_time))
+    out.push_str(",\"duration\":")
+    out.push_str(opul_sdk.fmt.format_f64_2(st.airplay.duration))
+    out.push_str(",\"state\":")
+    opul_sdk.ipc.push_json_str(mut out, st.airplay.state)
+    out.push_str(",\"external_active\":")
+    out.push_str(if st.airplay.external_active { "true" } else { "false" })
+    out.push_str(",\"volume\":")
+    out.push_str(opul_sdk.fmt.format_f64_2(st.airplay.volume))
+    out.push_str("},\"login_status\":")
+    out.push_u64(st.login_status)
+    out.push_str(",\"local_net_denied\":")
+    out.push_str(if st.local_net_denied { "true" } else { "false" })
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn render_commands_json(cmds: [opul_sdk.shell.ShellCommand]) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"commands\":[")
+    for i in 0u64..cmds.len() {
+        if i > 0u64 { out.push_byte(',') }
+        match cmds[i] {
+            .Show => out.push_str("{\"kind\":\"show\"}"),
+            .Shutdown => out.push_str("{\"kind\":\"shutdown\"}"),
+            .ToggleTheme => out.push_str("{\"kind\":\"toggle_theme\"}"),
+            .OpenSource { source } => {
+                out.push_str("{\"kind\":\"open_source\",\"source\":")
+                opul_sdk.ipc.push_json_str(mut out, source)
+                out.push_byte('}')
+            },
+            .TargetChanged { target } => {
+                out.push_str("{\"kind\":\"target_changed\",\"target\":")
+                out.push_str(opul_sdk.shell.render_target_json(target))
+                out.push_byte('}')
+            },
+        }
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn json_err(msg: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(msg.len() + 32u64)
+    out.push_str("{\"ok\":false,\"error\":")
+    opul_sdk.ipc.push_json_str(mut out, msg)
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Handles one Shell control RPC on the main Shell thread.
+pub fn handle_rpc(
+    mut st: ShellState,
+    req: opul_sdk.ipc.HttpRequest,
+    core_tx: std.sync.Sink<ShellCoreJob>,
+) -> (u16, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    let m = req.method
+    let p = req.path
+
+    if m == "GET" && (p == "/shell/v1/status" || p == "/shell/v1/looks") {
+        refresh_looks(mut st)
+        return (200u16, render_shell_status_json(st))
+    }
+
+    if m == "POST" && p == "/shell/v1/events/poll" {
+        let j = render_commands_json(st.pending_cmds)
+        st.pending_cmds.clear()
+        return (200u16, move j)
+    }
+
+    if m == "POST" && p == "/shell/v1/looks/switch" {
+        let raw: [u8] = req.body
+        let id = try { std.json.Cursor.new(raw).field("id")?.as_str()? } catch { _ => "" }
+        if !opul_sdk.looks.is_valid_look_id(id) {
+            return (400u16, json_err("Invalid Look ID"))
+        }
+        let (ok, msg) = switch_to_look(mut st, id, false)
+        if ok { return (200u16, render_shell_status_json(st)) }
+        return (422u16, json_err(msg))
+    }
+
+    if m == "POST" && p == "/shell/v1/looks/reload" {
+        let cur = st.active_look_id.clone()
+        let (ok, msg) = switch_to_look(mut st, cur, true)
+        if ok { return (200u16, render_shell_status_json(st)) }
+        return (422u16, json_err(msg))
+    }
+
+    if m == "POST" && p == "/shell/v1/looks/reset" {
+        let (ok, msg) = switch_to_look(mut st, opul_sdk.looks.DEFAULT_LOOK_ID, false)
+        if ok { return (200u16, render_shell_status_json(st)) }
+        return (500u16, json_err(msg))
+    }
+
+    if m == "POST" && p == "/shell/v1/target" {
+        let raw: [u8] = req.body
+        st.target = opul_sdk.shell.parse_target_cursor(std.json.Cursor.new(raw))
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/airplay/play" {
+        let raw: [u8] = req.body
+        let c = std.json.Cursor.new(raw)
+        let url = try { c.field("url")?.as_str()? } catch { _ => "" }
+        let start_secs = try { c.field("start_secs")?.as_f64()? } catch { _ => 0.0 }
+        if url.is_empty() { return (400u16, json_err("Missing url")) }
+        st.airplay_url = url.clone()
+        let ub: [u8] = url
+        let ok = ShellBridge.opul_sh_airplay_play(ub, start_secs) == 1u64
+        if ok && !st.airplay.external_active {
+            let _ = ShellBridge.opul_sh_airplay_show_picker(880.0, 48.0)
+        }
+        return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
+    }
+
+    if m == "POST" && p == "/shell/v1/airplay/control" {
+        let raw: [u8] = req.body
+        let c = std.json.Cursor.new(raw)
+        let cmd = try { c.field("cmd")?.as_u64()? } catch { _ => 0u64 }
+        let val = try { c.field("val")?.as_f64()? } catch { _ => 0.0 }
+        if cmd == 6u64 { st.airplay_url = "" }
+        let ok = ShellBridge.opul_sh_airplay_control(cmd, val) == 1u64
+        return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
+    }
+
+    if m == "POST" && p == "/shell/v1/airplay/picker" {
+        let raw: [u8] = req.body
+        let c = std.json.Cursor.new(raw)
+        let x = try { c.field("x")?.as_f64()? } catch { _ => 880.0 }
+        let y = try { c.field("y")?.as_f64()? } catch { _ => 48.0 }
+        let ok = ShellBridge.opul_sh_airplay_show_picker(x, y) == 1u64
+        return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
+    }
+
+    if m == "POST" && p == "/shell/v1/crash/dismiss" {
+        st.last_crash = .None
+        st.last_build_error = ""
+        opul_sdk.looks.clear_crash_report(st.state_dir)
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/app/open-local-network-settings" {
+        let _ = ShellBridge.opul_sh_open_local_net_settings()
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/app/login-item" {
+        let raw: [u8] = req.body
+        let en = try { std.json.Cursor.new(raw).field("enable")?.as_bool()? } catch { _ => false }
+        let ok = ShellBridge.opul_sh_login_item_set(if en { 1u64 } else { 0u64 }) == 1u64
+        if ok { st.login_status = if en { 1u64 } else { 0u64 } }
+        return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
+    }
+
+    if m == "POST" && p == "/shell/v1/app/reveal-looks" {
+        let _ = try { std.sys.Fs.make_dir_all(st.user_looks_dir)?; true } catch { _ => false }
+        let pb: [u8] = st.user_looks_dir
+        let _ = ShellBridge.opul_sh_reveal_path(pb, 0u64)
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/app/show" {
+        show_or_relaunch_active_look(mut st)
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/app/relaunch" {
+        let _ = core_tx.try_send(ShellCoreJob.StopCoreForRelaunch)
+        stop_active_look(mut st)
+        let _ = ShellBridge.opul_sh_relaunch_bundle()
+        st.want_quit = true
+        return (200u16, "{\"ok\":true}")
+    }
+
+    if m == "POST" && p == "/shell/v1/app/quit" {
+        stop_active_look(mut st)
+        st.want_quit = true
+        return (200u16, "{\"ok\":true}")
+    }
+
+    (404u16, json_err("Unknown Shell route: $p"))
+}
+
+/// Dedicated background accept loop for `shell.sock`.
+/// Posts each parsed HTTP request into `mailbox`, wakes the Shell main thread, and replies.
+pub fn run_rpc_server(
+    listen_fd: i32,
+    mailbox: std.sync.Shared<std.sync.Mutex<RpcMailbox>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        let cfd_raw = opul_sdk.ipc.accept_unix_nb(listen_fd)
+        if cfd_raw < 0i32 {
+            std.time.sleep(std.time.millis(15i64))
+            continue
+        }
+        let cfd = std.os.from_raw(cfd_raw)
+        defer std.sys.Net.close_quiet(move cfd)
+
+        if opul_sdk.ipc.read_http_request(cfd) is .Some(req) {
+            std.sync.Shared.with_mutex(mailbox, { mut mb =>
+                mb.req = .Some(move req)
+                mb.reply = .None
+            })
+            opul_sdk.ipc.signal_wake(wake_w)
+
+            let reply_opt: Option<(u16, str)> = .None
+            // Wait up to 125s (allows `blood build` during live Look switch)
+            for _ in 0u64..25000u64 {
+                if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+                let got = std.sync.Shared.with_mutex(mailbox, { mut mb =>
+                    match mb.reply.clone() {
+                        .Some(r) => {
+                            mb.reply = .None
+                            Option<(u16, str)>.Some(move r)
+                        },
+                        .None => Option<(u16, str)>.None,
+                    }
+                })
+                if move got is .Some(r) {
+                    reply_opt = .Some(move r)
+                    break
+                }
+                std.time.sleep(std.time.millis(5i64))
+            }
+            match move reply_opt {
+                .Some((code, body)) => {
+                    let txt = if code == 200u16 { "OK" } else if code == 400u16 { "Bad Request" } else if code == 422u16 { "Unprocessable Entity" } else if code == 404u16 { "Not Found" } else { "Error" }
+                    let _ = opul_sdk.ipc.write_http_json(cfd, code, txt, body)
+                },
+                .None => {
+                    let _ = opul_sdk.ipc.write_http_json(cfd, 504u16, "Timeout", "{\"ok\":false,\"error\":\"Shell timed out\"}")
+                },
+            }
+        }
+    }
+}

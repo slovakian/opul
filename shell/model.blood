@@ -1,0 +1,181 @@
+/// Opul Shell state models, native macOS host FFI bindings, and internal messages (`shell/model.blood`).
+namespace opul_shell
+
+/// Native macOS Shell host bridge (AppKit accessory app, NSStatusItem, Media Keys,
+/// durable AirPlay 2, Launch at Login, and process-group Look supervision).
+pub extern service ShellBridge {
+    fn opul_sh_app_init(wake_rfd: i32, wake_wfd: i32) -> u64 = "opul_sh_app_init"
+    fn opul_sh_app_pump(timeout_ms: i32) = "opul_sh_app_pump"
+    fn opul_sh_poll_reopen() -> u64 = "opul_sh_poll_reopen"
+    fn opul_sh_poll_open_url(mut out_buf: [u8]) -> u64 = "opul_sh_poll_open_url"
+    fn opul_sh_spawn_look(bin: [u8], cwd: [u8], log_path: [u8], env_lines: [u8]) -> i32 = "opul_sh_spawn_look"
+    fn opul_sh_wait_child_nb(pid: i32, mut out_info: [i64]) -> u64 = "opul_sh_wait_child_nb"
+    fn opul_sh_signal_pgroup(pid: i32, sig: i32) -> i32 = "opul_sh_signal_pgroup"
+    fn opul_sh_pid_alive(pid: i32) -> u64 = "opul_sh_pid_alive"
+    fn opul_sh_activate_pid(pid: i32) -> u64 = "opul_sh_activate_pid"
+    fn opul_sh_status_open(wake_wfd: i32) -> u64 = "opul_sh_status_open"
+    fn opul_sh_status_set_mode(handle: u64, mode: u64) -> u64 = "opul_sh_status_set_mode"
+    fn opul_sh_status_set_title(handle: u64, title: [u8]) -> u64 = "opul_sh_status_set_title"
+    fn opul_sh_status_set_menu(handle: u64, spec: [u8]) -> u64 = "opul_sh_status_set_menu"
+    fn opul_sh_status_poll(handle: u64) -> u64 = "opul_sh_status_poll"
+    fn opul_sh_status_close(handle: u64) -> u64 = "opul_sh_status_close"
+    fn opul_sh_media_keys_init() -> u64 = "opul_sh_media_keys_init"
+    fn opul_sh_media_keys_update(title: [u8], artist: [u8], duration: f64, elapsed: f64, playing: u64, active: u64, has_next: u64) -> u64 = "opul_sh_media_keys_update"
+    fn opul_sh_media_keys_poll(mut out_val: [f64]) -> u64 = "opul_sh_media_keys_poll"
+    fn opul_sh_airplay_show_picker(x: f64, y: f64) -> u64 = "opul_sh_airplay_show_picker"
+    fn opul_sh_airplay_play(url: [u8], start_secs: f64) -> u64 = "opul_sh_airplay_play"
+    fn opul_sh_airplay_control(cmd: u64, val: f64) -> u64 = "opul_sh_airplay_control"
+    fn opul_sh_airplay_poll(mut out_stats: [f64]) -> u64 = "opul_sh_airplay_poll"
+    fn opul_sh_login_item_status() -> u64 = "opul_sh_login_item_status"
+    fn opul_sh_login_item_set(enable: u64) -> u64 = "opul_sh_login_item_set"
+    fn opul_sh_open_local_net_settings() -> u64 = "opul_sh_open_local_net_settings"
+    fn opul_sh_reveal_path(path: [u8], select_file: u64) -> u64 = "opul_sh_reveal_path"
+    fn opul_sh_read_clipboard(mut out_buf: [u8]) -> u64 = "opul_sh_read_clipboard"
+    fn opul_sh_pick_file(mut out_buf: [u8]) -> u64 = "opul_sh_pick_file"
+    fn opul_sh_relaunch_bundle() -> u64 = "opul_sh_relaunch_bundle"
+}
+
+pub struct ShellState {
+    pub home_dir: str
+    pub core_sock: str
+    pub shell_sock: str
+    pub state_dir: str
+    pub builtin_looks_dir: str
+    pub user_looks_dir: str
+    pub resources_dir: str
+    pub headless: bool
+
+    // Look supervision state
+    pub looks: Vec<opul_sdk.looks.LookManifest>
+    pub active_look_id: str
+    pub active_look_name: str
+    pub active_pid: i32
+    pub active_log_path: str
+    pub active_started_ns: u64
+    pub intentional_stop_pid: i32
+    pub default_crash_streak: u64
+    pub switching: bool
+    pub building_look: str
+    pub last_build_error: str
+    pub last_crash: Option<opul_sdk.looks.CrashReport>
+
+    // Core mirror (powers Menu Bar, Media Keys, AirPlay)
+    pub daemon_online: bool
+    pub dl_bps: u64
+    pub active_transfers: u64
+    pub download_dir: str
+    pub devices: Vec<opul_sdk.core.CastDevice>
+    pub cast_snap: opul_sdk.core.CastSnap
+    pub local_net_denied: bool
+    pub login_status: u64
+
+    // Shared playback target synced between Menu Bar and active Look
+    pub target: opul_sdk.shell.PlaybackTarget
+
+    // Durable AirPlay 2 state hosted by Shell (survives Look switches!)
+    pub airplay: opul_sdk.shell.AirPlayState
+    pub airplay_url: str
+    pub airplay_sync_tick: u64
+
+    // Queued commands for the active Look (`POST /shell/v1/events/poll`)
+    pub pending_cmds: Vec<opul_sdk.shell.ShellCommand>
+
+    // Menu bar handle & signature cache
+    pub status_handle: u64
+    pub last_menu_sig: str
+    pub want_quit: bool
+}
+
+/// Core status updates pushed from Shell's lightweight background poller thread.
+pub enum CorePollEvent {
+    Status {
+        online: bool
+        dl_bps: u64
+        active_transfers: u64
+        download_dir: str
+        cast_snap: opul_sdk.core.CastSnap
+        local_net_denied: bool
+    }
+    Devices { devices: Vec<opul_sdk.core.CastDevice> }
+}
+
+/// Background Core commands dispatched off the Shell main thread (media keys, menu bar cast actions).
+pub enum ShellCoreJob {
+    EnsureCore
+    ScanDevices
+    CastControl { action: str, val: f64 }
+    AirPlaySync { current_time: f64, duration: f64, state: str }
+    CastPlayNext { torrent_id: str, file_index: Option<u64>, file_path: str, device_name: str, device_ip: str, device_port: u64, proto: str }
+    LaunchSourceDirect { source: str, target: opul_sdk.shell.PlaybackTarget }
+    StopCoreForRelaunch
+    Shutdown
+}
+
+/// Synchronous request/reply mailbox between `shell.sock` accept thread and Shell main thread.
+pub struct RpcMailbox {
+    pub req: Option<opul_sdk.ipc.HttpRequest>
+    pub reply: Option<(u16, str)>
+}
+
+pub fn initial_state(
+    home_dir: str,
+    core_sock: str,
+    shell_sock: str,
+    state_dir: str,
+    builtin_looks_dir: str,
+    user_looks_dir: str,
+    resources_dir: str,
+    headless: bool,
+) -> ShellState {
+    ShellState {
+        home_dir: home_dir.clone(),
+        core_sock: core_sock.clone(),
+        shell_sock: shell_sock.clone(),
+        state_dir: state_dir.clone(),
+        builtin_looks_dir: builtin_looks_dir.clone(),
+        user_looks_dir: user_looks_dir.clone(),
+        resources_dir: resources_dir.clone(),
+        headless,
+
+        looks: [],
+        active_look_id: opul_sdk.looks.DEFAULT_LOOK_ID,
+        active_look_name: "Default",
+        active_pid: 0i32,
+        active_log_path: "",
+        active_started_ns: 0u64,
+        intentional_stop_pid: 0i32,
+        default_crash_streak: 0u64,
+        switching: false,
+        building_look: "",
+        last_build_error: "",
+        last_crash: .None,
+
+        daemon_online: false,
+        dl_bps: 0u64,
+        active_transfers: 0u64,
+        download_dir: "",
+        devices: [],
+        cast_snap: opul_sdk.core.empty_cast_snap(),
+        local_net_denied: false,
+        login_status: 3u64,
+
+        target: opul_sdk.shell.default_target(),
+        airplay: opul_sdk.shell.empty_airplay(),
+        airplay_url: "",
+        airplay_sync_tick: 0u64,
+
+        pending_cmds: [],
+        status_handle: 0u64,
+        last_menu_sig: "",
+        want_quit: false,
+    }
+}
+
+pub fn push_look_cmd(mut st: ShellState, move cmd: opul_sdk.shell.ShellCommand) {
+    if st.pending_cmds.len() >= 64u64 {
+        let kept: Vec<opul_sdk.shell.ShellCommand> = []
+        for i in 1u64..st.pending_cmds.len() { kept.push(st.pending_cmds[i].clone()) }
+        st.pending_cmds = move kept
+    }
+    st.pending_cmds.push(move cmd)
+}
