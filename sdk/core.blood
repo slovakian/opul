@@ -1,0 +1,960 @@
+/// Strongly-typed Core engine client (`opul_sdk.core`).
+/// Gives every Look first-class access to everything Opul Core can observe and do:
+/// BitTorrent transfers, streaming, files, library/catalog, Chromecast/AirPlay casting,
+/// thumbnails, device discovery, diagnostics, and configuration.
+namespace opul_sdk.core
+
+// ============================================================================
+// Core Domain Models
+// ============================================================================
+
+pub struct CoreHealth {
+    pub online: bool
+    pub version: str
+    pub engine: str
+    pub pid: u64
+    pub uptime_secs: u64
+    pub config_path: str
+    pub download_dir: str
+    pub url: str
+    pub socket: str
+    pub http_enabled: bool
+    pub remux_available: bool
+    pub exe_inode: u64
+    pub exe_size: u64
+}
+
+pub struct EngineStats {
+    pub download_bps: u64
+    pub upload_bps: u64
+    pub downloaded_bytes: u64
+    pub uploaded_bytes: u64
+    pub peers_live: u64
+    pub peers_connecting: u64
+    pub peers_seen: u64
+    pub torrents_total: u64
+    pub torrents_downloading: u64
+    pub torrents_seeding: u64
+    pub torrents_paused: u64
+    pub active_streams: u64
+    pub remux_available: bool
+    pub disk_free_bytes: u64
+    pub uptime_secs: u64
+}
+
+pub struct Transfer {
+    pub id: u64
+    pub info_hash: str
+    pub name: str
+    pub state: str
+    pub content_kind: str
+    pub format_label: str
+    pub output_folder: str
+    pub file_count: u64
+    pub paused: bool
+    pub finished: bool
+    pub progress_pct: f64
+    pub downloaded_bytes: u64
+    pub total_bytes: u64
+    pub uploaded_bytes: u64
+    pub download_bps: u64
+    pub upload_bps: u64
+    pub eta_secs: u64
+    pub peers_live: u64
+    pub peers_seeders: u64
+    pub elapsed_secs: u64
+    pub error: str
+    pub stream_url: str
+    pub playlist_url: str
+    pub has_media: bool
+}
+
+pub struct TorrentFile {
+    pub index: u64
+    pub name: str
+    pub rel_path: str
+    pub size: u64
+    pub downloaded_bytes: u64
+    pub is_video: bool
+    pub is_audio: bool
+    pub mime: str
+    pub stream_url: str
+}
+
+pub struct TransferDetail {
+    pub transfer: Transfer
+    pub files: Vec<TorrentFile>
+}
+
+pub struct LibraryItem {
+    pub info_hash: str
+    pub name: str
+    pub content_kind: str
+    pub format_label: str
+    pub file_count: u64
+    pub total_bytes: u64
+    pub downloaded_bytes: u64
+    pub completed: bool
+    pub pinned: bool
+    pub dir: str
+    pub main_file: str
+}
+
+pub struct CastDevice {
+    pub name: str
+    pub model: str
+    pub ip: str
+    pub port: u64
+    pub protocol: str
+    pub status: str
+    pub busy: bool
+}
+
+pub struct CastSubTrack {
+    pub id: u64
+    pub name: str
+    pub language: str
+}
+
+pub struct CastAudioTrack {
+    pub ord: u64
+    pub codec: str
+    pub channels: u64
+    pub language: str
+    pub title: str
+}
+
+pub struct CastChapter {
+    pub start: f64
+    pub end: f64
+    pub title: str
+}
+
+pub struct LastCastSnap {
+    pub available: bool
+    pub title: str
+    pub device_name: str
+    pub current_time: f64
+    pub duration: f64
+}
+
+pub struct CastSnap {
+    pub active: bool
+    pub device: str
+    pub device_ip: str
+    pub title: str
+    pub state: str
+    pub current_time: f64
+    pub duration: f64
+    pub hls_base: f64
+    pub hls_end: f64
+    pub streaming: bool
+    pub sub_count: u64
+    pub active_sub: u64
+    pub sub_offset: f64
+    pub sub_scale: f64
+    pub subtitles: Vec<CastSubTrack>
+    pub audio_tracks: Vec<CastAudioTrack>
+    pub active_audio: u64
+    pub audio_passthrough: bool
+    pub chapters: Vec<CastChapter>
+    pub airplay: bool
+    pub media_url: str
+    pub next_episode_title: str
+    pub next_episode_path: str
+    pub next_episode_torrent: str
+    pub next_episode_file_index: Option<u64>
+}
+
+pub struct AddSourceResult {
+    pub ok: bool
+    pub info_hash: str
+    pub state: str
+    pub content_kind: str
+    pub error: str
+}
+
+pub struct OpenResult {
+    pub ok: bool
+    pub player: str
+    pub stream_url: str
+    pub file_path: str
+    pub error: str
+}
+
+pub struct CoreClient {
+    pub sock_path: str
+}
+
+// ============================================================================
+// Pure Constructors & Domain Helpers
+// ============================================================================
+
+pub fn empty_stats() -> EngineStats {
+    EngineStats {
+        download_bps: 0u64, upload_bps: 0u64, downloaded_bytes: 0u64, uploaded_bytes: 0u64,
+        peers_live: 0u64, peers_connecting: 0u64, peers_seen: 0u64,
+        torrents_total: 0u64, torrents_downloading: 0u64, torrents_seeding: 0u64, torrents_paused: 0u64,
+        active_streams: 0u64, remux_available: false, disk_free_bytes: 0u64, uptime_secs: 0u64,
+    }
+}
+
+pub fn empty_cast_snap() -> CastSnap {
+    CastSnap {
+        active: false, device: "", device_ip: "", title: "", state: "IDLE",
+        current_time: 0.0, duration: 0.0, hls_base: 0.0, hls_end: 0.0, streaming: false,
+        sub_count: 0u64, active_sub: 0u64, sub_offset: 0.0, sub_scale: 1.15, subtitles: [],
+        audio_tracks: [], active_audio: 0u64, audio_passthrough: false, chapters: [],
+        airplay: false, media_url: "",
+        next_episode_title: "", next_episode_path: "", next_episode_torrent: "", next_episode_file_index: .None,
+    }
+}
+
+pub fn empty_last_cast() -> LastCastSnap {
+    LastCastSnap { available: false, title: "", device_name: "", current_time: 0.0, duration: 0.0 }
+}
+
+pub fn is_transfer_in_progress(t: Transfer) -> bool {
+    !(t.finished || t.state == "seeding" || t.progress_pct >= 99.9)
+}
+
+// ============================================================================
+// Pure JSON Decoders (testable without a live daemon)
+// ============================================================================
+
+pub fn parse_transfer_cursor(t: std.json.Cursor) -> Transfer {
+    let id = try { t.field("id")?.as_u64()? } catch { _ => 0u64 }
+    let ih = try { t.field("info_hash")?.as_str()? } catch { _ => "" }
+    let name = try { t.field("name")?.as_str()? } catch { _ => ih.clone() }
+    let state = try { t.field("state")?.as_str()? } catch { _ => "" }
+    let ckind = try { t.field("content_kind")?.as_str()? } catch { _ => if state == "resolving" { "resolving" } else { "video" } }
+    let flbl = try { t.field("format_label")?.as_str()? } catch { _ => "" }
+    let ofold = try { t.field("output_folder")?.as_str()? } catch { _ => "" }
+    let fcnt = try { t.field("file_count")?.as_u64()? } catch { _ => 0u64 }
+    let paused = try { t.field("paused")?.as_bool()? } catch { _ => false }
+    let finished = try { t.field("finished")?.as_bool()? } catch { _ => state == "seeding" }
+    let pct = try { t.field("progress_pct")?.as_f64()? } catch { _ => 0.0 }
+    let dl_bytes = try { t.field("downloaded_bytes")?.as_u64()? } catch { _ => 0u64 }
+    let tot = try { t.field("total_bytes")?.as_u64()? } catch { _ => 0u64 }
+    let up_bytes = try { t.field("uploaded_bytes")?.as_u64()? } catch { _ => 0u64 }
+    let dl = try { t.field("download_bps")?.as_u64()? } catch { _ => 0u64 }
+    let up = try { t.field("upload_bps")?.as_u64()? } catch { _ => 0u64 }
+    let eta = try { t.field("eta_secs")?.as_u64()? } catch { _ => 0u64 }
+    let plive = try { t.field("peers")?.field("live")?.as_u64()? } catch { _ => 0u64 }
+    let pseed = try { t.field("peers")?.field("seeders")?.as_u64()? } catch { _ => 0u64 }
+    let elapsed = try { t.field("elapsed_secs")?.as_u64()? } catch { _ => 0u64 }
+    let err = try { t.field("error")?.as_str()? } catch { _ => "" }
+    let surl = try { t.field("stream_url")?.as_str()? } catch { _ => "" }
+    let purl = try { t.field("playlist_url")?.as_str()? } catch { _ => "" }
+    let has_media = try { t.field("has_media")?.as_bool()? } catch { _ => ckind == "video" || ckind == "audio" }
+    Transfer {
+        id, info_hash: move ih, name: move name, state: move state,
+        content_kind: move ckind, format_label: move flbl,
+        output_folder: move ofold, file_count: fcnt, paused, finished,
+        progress_pct: pct, downloaded_bytes: dl_bytes, total_bytes: tot, uploaded_bytes: up_bytes,
+        download_bps: dl, upload_bps: up, eta_secs: eta,
+        peers_live: plive, peers_seeders: pseed, elapsed_secs: elapsed,
+        error: move err, stream_url: move surl, playlist_url: move purl, has_media,
+    }
+}
+
+pub fn parse_stats(body: str) -> EngineStats {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    EngineStats {
+        download_bps: try { c.field("download_bps")?.as_u64()? } catch { _ => 0u64 },
+        upload_bps: try { c.field("upload_bps")?.as_u64()? } catch { _ => 0u64 },
+        downloaded_bytes: try { c.field("downloaded_bytes")?.as_u64()? } catch { _ => 0u64 },
+        uploaded_bytes: try { c.field("uploaded_bytes")?.as_u64()? } catch { _ => 0u64 },
+        peers_live: try { c.field("peers")?.field("live")?.as_u64()? } catch { _ => 0u64 },
+        peers_connecting: try { c.field("peers")?.field("connecting")?.as_u64()? } catch { _ => 0u64 },
+        peers_seen: try { c.field("peers")?.field("seen")?.as_u64()? } catch { _ => 0u64 },
+        torrents_total: try { c.field("torrents")?.field("total")?.as_u64()? } catch { _ => 0u64 },
+        torrents_downloading: try { c.field("torrents")?.field("downloading")?.as_u64()? } catch { _ => 0u64 },
+        torrents_seeding: try { c.field("torrents")?.field("seeding")?.as_u64()? } catch { _ => 0u64 },
+        torrents_paused: try { c.field("torrents")?.field("paused")?.as_u64()? } catch { _ => 0u64 },
+        active_streams: try { c.field("active_streams")?.as_u64()? } catch { _ => 0u64 },
+        remux_available: try { c.field("remux_available")?.as_bool()? } catch { _ => false },
+        disk_free_bytes: try { c.field("disk_free_bytes")?.as_u64()? } catch { _ => 0u64 },
+        uptime_secs: try { c.field("uptime_secs")?.as_u64()? } catch { _ => 0u64 },
+    }
+}
+
+pub fn parse_transfers(body: str) -> Vec<Transfer> {
+    let rows: Vec<Transfer> = []
+    let raw: [u8] = body
+    if try { Option<std.json.Cursor>.Some(std.json.Cursor.new(raw).field("torrents")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let t = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            rows.push(parse_transfer_cursor(t))
+        }
+    }
+    rows
+}
+
+pub fn parse_transfer_detail(body: str) -> TransferDetail {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let tr = parse_transfer_cursor(c)
+    let files: Vec<TorrentFile> = []
+    if try { Option<std.json.Cursor>.Some(c.field("files")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let f = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            files.push(TorrentFile {
+                index: try { f.field("index")?.as_u64()? } catch { _ => i - 1u64 },
+                name: try { f.field("name")?.as_str()? } catch { _ => "" },
+                rel_path: try { f.field("rel_path")?.as_str()? } catch { _ => "" },
+                size: try { f.field("size")?.as_u64()? } catch { _ => 0u64 },
+                downloaded_bytes: try { f.field("downloaded_bytes")?.as_u64()? } catch { _ => 0u64 },
+                is_video: try { f.field("is_video")?.as_bool()? } catch { _ => false },
+                is_audio: try { f.field("is_audio")?.as_bool()? } catch { _ => false },
+                mime: try { f.field("mime")?.as_str()? } catch { _ => "" },
+                stream_url: try { f.field("stream_url")?.as_str()? } catch { _ => "" },
+            })
+        }
+    }
+    TransferDetail { transfer: move tr, files: move files }
+}
+
+pub fn parse_cast_snap(body: str) -> CastSnap {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let active = try { c.field("active")?.as_bool()? } catch { _ => false }
+    if !active { return empty_cast_snap() }
+
+    let device = try { c.field("device")?.as_str()? } catch { _ => "" }
+    let device_ip = try { c.field("device_ip")?.as_str()? } catch { _ => "" }
+    let title = try { c.field("title")?.as_str()? } catch { _ => "" }
+    let state = try { c.field("state")?.as_str()? } catch { _ => "" }
+    let current_time = try { c.field("current_time")?.as_f64()? } catch { _ => 0.0 }
+    let duration = try { c.field("duration")?.as_f64()? } catch { _ => 0.0 }
+    let hls_base = try { c.field("hls_base")?.as_f64()? } catch { _ => 0.0 }
+    let hls_end = try { c.field("hls_end")?.as_f64()? } catch { _ => duration }
+    let streaming = try { c.field("streaming")?.as_bool()? } catch { _ => false }
+    let active_sub = try { c.field("active_subtitle")?.as_u64()? } catch { _ => 0u64 }
+    let sub_offset = try { c.field("sub_offset")?.as_f64()? } catch { _ => 0.0 }
+    let raw_sc = try { c.field("sub_scale")?.as_f64()? } catch { _ => 1.15 }
+    let sub_scale = if raw_sc >= 0.6 && raw_sc <= 2.0 { raw_sc } else { 1.15 }
+
+    let subs: Vec<CastSubTrack> = []
+    if try { Option<std.json.Cursor>.Some(c.field("subtitles")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let sc: u64 = 0u64
+        loop {
+            let elem = try { arr.index(sc)? } catch { _ => break }
+            sc += 1u64
+            let sid = try { elem.field("id")?.as_u64()? } catch { _ => sc }
+            let sname = try { elem.field("name")?.as_str()? } catch { _ => "Track $sid" }
+            let slang = try { elem.field("language")?.as_str()? } catch { _ => "" }
+            subs.push(CastSubTrack { id: sid, name: move sname, language: move slang })
+        }
+    }
+    let atracks: Vec<CastAudioTrack> = []
+    if try { Option<std.json.Cursor>.Some(c.field("audio_tracks")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let ai: u64 = 0u64
+        loop {
+            let elem = try { arr.index(ai)? } catch { _ => break }
+            ai += 1u64
+            let ord = try { elem.field("ord")?.as_u64()? } catch { _ => ai - 1u64 }
+            let codec = try { elem.field("codec")?.as_str()? } catch { _ => "" }
+            let ch = try { elem.field("channels")?.as_u64()? } catch { _ => 2u64 }
+            let lang = try { elem.field("language")?.as_str()? } catch { _ => "" }
+            let atitle = try { elem.field("title")?.as_str()? } catch { _ => "" }
+            atracks.push(CastAudioTrack { ord, codec: move codec, channels: ch, language: move lang, title: move atitle })
+        }
+    }
+    let active_audio = try { c.field("active_audio")?.as_u64()? } catch { _ => 0u64 }
+    let audio_passthrough = try { c.field("audio_passthrough")?.as_bool()? } catch { _ => false }
+    let chaps: Vec<CastChapter> = []
+    if try { Option<std.json.Cursor>.Some(c.field("chapters")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let ci: u64 = 0u64
+        loop {
+            let elem = try { arr.index(ci)? } catch { _ => break }
+            ci += 1u64
+            let st_s = try { elem.field("start")?.as_f64()? } catch { _ => 0.0 }
+            let en_s = try { elem.field("end")?.as_f64()? } catch { _ => st_s }
+            let ctitle = try { elem.field("title")?.as_str()? } catch { _ => "Chapter $ci" }
+            chaps.push(CastChapter { start: st_s, end: en_s, title: move ctitle })
+        }
+    }
+    let airplay = try { c.field("airplay")?.as_bool()? } catch { _ => false }
+    let media_url = try { c.field("media_url")?.as_str()? } catch { _ => "" }
+    let next_title = ""
+    let next_path = ""
+    let next_torrent = ""
+    let next_fi: Option<u64> = .None
+    if try { Option<std.json.Cursor>.Some(c.field("next_episode")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(nc) {
+        next_title = try { nc.field("title")?.as_str()? } catch { _ => "" }
+        next_path = try { nc.field("file_path")?.as_str()? } catch { _ => "" }
+        next_torrent = try { nc.field("torrent_id")?.as_str()? } catch { _ => "" }
+        next_fi = try { Option<u64>.Some(nc.field("file_index")?.as_u64()?) } catch { _ => Option<u64>.None }
+    }
+    let sc = subs.len()
+    CastSnap {
+        active: true, device: move device, device_ip: move device_ip, title: move title,
+        state: move state, current_time, duration, hls_base, hls_end, streaming,
+        sub_count: sc, active_sub, sub_offset, sub_scale, subtitles: move subs,
+        audio_tracks: move atracks, active_audio, audio_passthrough, chapters: move chaps,
+        airplay, media_url: move media_url,
+        next_episode_title: move next_title, next_episode_path: move next_path,
+        next_episode_torrent: move next_torrent, next_episode_file_index: next_fi,
+    }
+}
+
+pub fn parse_catalog(body: str) -> (str, Vec<LibraryItem>, str) {
+    let raw: [u8] = body
+    let cur = std.json.Cursor.new(raw)
+    let ddir = try { cur.field("library")?.as_str()? } catch { _ => "" }
+    let rev = try { cur.field("catalog_revision")?.as_str()? } catch { _ => "" }
+    let items: Vec<LibraryItem> = []
+    let arr_opt: Option<std.json.Cursor> = try { Option<std.json.Cursor>.Some(cur.field("entries")?) } catch {
+        _ => try { Option<std.json.Cursor>.Some(cur.field("items")?) } catch { _ => Option<std.json.Cursor>.None },
+    }
+    if arr_opt is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let it = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            let ih = try { it.field("info_hash")?.as_str()? } catch { _ => "" }
+            let raw_name = try { it.field("name")?.as_str()? } catch { _ => ih.clone() }
+            let ckind = try { it.field("content_kind")?.as_str()? } catch { _ => "video" }
+            let flbl = try { it.field("format_label")?.as_str()? } catch { _ => "" }
+            let fcnt = try { it.field("file_count")?.as_u64()? } catch { _ => 0u64 }
+            let tot = try { it.field("total_bytes")?.as_u64()? } catch { _ => 0u64 }
+            let dl = try { it.field("downloaded_bytes")?.as_u64()? } catch { _ => tot }
+            let comp = try { it.field("completed")?.as_bool()? } catch { _ => true }
+            let pinned = try { it.field("pinned")?.as_bool()? } catch { _ => false }
+            let dir = try { it.field("dir")?.as_str()? } catch { _ => "" }
+            let mf = try { it.field("main_file_path")?.as_str()? } catch { _ => "" }
+            items.push(LibraryItem {
+                info_hash: move ih, name: opul_sdk.fmt.pretty_catalog_name(raw_name),
+                content_kind: move ckind, format_label: move flbl,
+                file_count: fcnt, total_bytes: tot, downloaded_bytes: dl, completed: comp, pinned,
+                dir: move dir, main_file: move mf,
+            })
+        }
+    }
+    (move ddir, move items, "$rev|${items.len()}")
+}
+
+pub fn parse_devices(body: str) -> Vec<CastDevice> {
+    let devs: Vec<CastDevice> = []
+    let raw: [u8] = body
+    if try { Option<std.json.Cursor>.Some(std.json.Cursor.new(raw).field("devices")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let d = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            let name = try { d.field("name")?.as_str()? } catch { _ => "" }
+            let model = try { d.field("model")?.as_str()? } catch { _ => "" }
+            let ip = try { d.field("ip")?.as_str()? } catch { _ => "" }
+            let port = try { d.field("port")?.as_u64()? } catch { _ => 8009u64 }
+            let proto = try { d.field("protocol")?.as_str()? } catch { _ => "chromecast" }
+            let status = try { d.field("status")?.as_str()? } catch { _ => "" }
+            let busy = try { d.field("busy")?.as_bool()? } catch { _ => false }
+            if !ip.is_empty() {
+                devs.push(CastDevice { name: move name, model: move model, ip: move ip, port, protocol: move proto, status: move status, busy })
+            }
+        }
+    }
+    devs
+}
+
+// ============================================================================
+// CoreClient Methods
+// ============================================================================
+
+pub fn CoreClient.default() -> CoreClient needs { std.sys.Env } {
+    CoreClient { sock_path: opul_sdk.ipc.default_core_sock() }
+}
+
+pub fn CoreClient.new(sock_path: str) -> CoreClient {
+    CoreClient { sock_path: sock_path.clone() }
+}
+
+/// Raw escape hatch for any Core HTTP-over-Unix-socket endpoint.
+pub fn CoreClient.raw_call(c: CoreClient, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    opul_sdk.ipc.call(c.sock_path, method, path, body)
+}
+
+/// Raw binary-safe escape hatch (e.g. thumbnails or binary endpoints).
+pub fn CoreClient.raw_call_bytes(c: CoreClient, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    opul_sdk.ipc.call_bytes(c.sock_path, method, path)
+}
+
+pub fn CoreClient.health(c: CoreClient) -> Option<CoreHealth> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let .Some((code, body)) = opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/health", .None, 2000i32) else { return .None }
+    if code != 200u16 { return .None }
+    let raw: [u8] = body
+    let cur = std.json.Cursor.new(raw)
+    .Some(CoreHealth {
+        online: true,
+        version: try { cur.field("version")?.as_str()? } catch { _ => "" },
+        engine: try { cur.field("engine")?.as_str()? } catch { _ => "blood" },
+        pid: try { cur.field("pid")?.as_u64()? } catch { _ => 0u64 },
+        uptime_secs: try { cur.field("uptime_secs")?.as_u64()? } catch { _ => 0u64 },
+        config_path: try { cur.field("config_path")?.as_str()? } catch { _ => "" },
+        download_dir: try { cur.field("download_dir")?.as_str()? } catch { _ => "" },
+        url: try { cur.field("url")?.as_str()? } catch { _ => "" },
+        socket: try { cur.field("socket")?.as_str()? } catch { _ => "" },
+        http_enabled: try { cur.field("http_enabled")?.as_bool()? } catch { _ => false },
+        remux_available: try { cur.field("remux_available")?.as_bool()? } catch { _ => false },
+        exe_inode: try { cur.field("exe_inode")?.as_u64()? } catch { _ => 0u64 },
+        exe_size: try { cur.field("exe_size")?.as_u64()? } catch { _ => 0u64 },
+    })
+}
+
+pub fn CoreClient.stats(c: CoreClient) -> Option<EngineStats> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let .Some((code, body)) = opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/stats", .None, 3000i32) else { return .None }
+    if code != 200u16 { return .None }
+    .Some(parse_stats(body))
+}
+
+pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let st_opt = c.stats()
+    let .Some(stats) = st_opt else { return (false, empty_stats(), [], "") }
+    let rows: Vec<Transfer> = []
+    let raw_sig = ""
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 {
+            raw_sig = body.clone()
+            rows = parse_transfers(body)
+        }
+    }
+    let sig = "${stats.download_bps}|${stats.upload_bps}|${stats.peers_live}|$raw_sig"
+    (true, move stats, move rows, move sig)
+}
+
+pub fn CoreClient.list_transfers(c: CoreClient) -> Vec<Transfer> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 { return parse_transfers(body) }
+    }
+    []
+}
+
+pub fn CoreClient.get_transfer(c: CoreClient, id: str) -> Option<TransferDetail> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents/$id", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 { return .Some(parse_transfer_detail(body)) }
+    }
+    .None
+}
+
+pub fn CoreClient.add_source(
+    c: CoreClient,
+    source: str,
+    stream_mode: bool,
+    paused: bool,
+    private_flag: bool,
+    wait_ms: u64,
+) -> AddSourceResult needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(256u64)
+    p.push_str("{\"source\":")
+    opul_sdk.ipc.push_json_str(mut p, source)
+    p.push_str(",\"stream_mode\":")
+    p.push_str(if stream_mode { "true" } else { "false" })
+    p.push_str(",\"paused\":")
+    p.push_str(if paused { "true" } else { "false" })
+    p.push_str(",\"private\":")
+    p.push_str(if private_flag { "true" } else { "false" })
+    if wait_ms > 0u64 {
+        p.push_str(",\"wait_ms\":")
+        p.push_u64(wait_ms)
+    }
+    p.push_byte('}')
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, body)) => {
+            if code == 200u16 || code == 201u16 || code == 202u16 {
+                let raw: [u8] = body
+                let cur = std.json.Cursor.new(raw)
+                let ih = try { cur.field("info_hash")?.as_str()? } catch { _ => "" }
+                let st_s = try { cur.field("state")?.as_str()? } catch { _ => "" }
+                let ckind = try { cur.field("content_kind")?.as_str()? } catch { _ => if st_s == "resolving" { "resolving" } else { "files" } }
+                AddSourceResult { ok: true, info_hash: move ih, state: move st_s, content_kind: move ckind, error: "" }
+            } else {
+                AddSourceResult { ok: false, info_hash: "", state: "", content_kind: "", error: opul_sdk.ipc.parse_error_msg(body, "Could not open that link") }
+            }
+        },
+        .None => AddSourceResult { ok: false, info_hash: "", state: "", content_kind: "", error: "Could not reach Opul Core" },
+    }
+}
+
+pub fn CoreClient.open_transfer(
+    c: CoreClient,
+    id: str,
+    file_index: Option<u64>,
+    player: Option<str>,
+    launch: bool,
+) -> OpenResult needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(128u64)
+    p.push_str("{\"launch\":")
+    p.push_str(if launch { "true" } else { "false" })
+    if file_index is .Some(fi) {
+        p.push_str(",\"file_index\":")
+        p.push_u64(fi)
+    }
+    if player is .Some(pl) {
+        p.push_str(",\"player\":")
+        opul_sdk.ipc.push_json_str(mut p, pl)
+    }
+    p.push_byte('}')
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/open", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, body)) => {
+            if code == 200u16 {
+                let raw: [u8] = body
+                let cur = std.json.Cursor.new(raw)
+                OpenResult {
+                    ok: true,
+                    player: try { cur.field("player")?.as_str()? } catch { _ => "" },
+                    stream_url: try { cur.field("stream_url")?.as_str()? } catch { _ => "" },
+                    file_path: try { cur.field("file_path")?.as_str()? } catch { _ => "" },
+                    error: "",
+                }
+            } else {
+                OpenResult { ok: false, player: "", stream_url: "", file_path: "", error: opul_sdk.ipc.parse_error_msg(body, "Could not open item") }
+            }
+        },
+        .None => OpenResult { ok: false, player: "", stream_url: "", file_path: "", error: "Could not reach Opul Core" },
+    }
+}
+
+pub fn CoreClient.pause(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/pause", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.resume(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/resume", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.pause_all(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/pause-all", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.resume_all(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/resume-all", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.recheck(c: CoreClient, id: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/torrents/$id/recheck", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.remove(c: CoreClient, id: str, delete_files: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let del = if delete_files { "true" } else { "false" }
+    match opul_sdk.ipc.call(c.sock_path, "DELETE", "/api/v1/torrents/$id?delete_files=$del", .None) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.get_catalog(c: CoreClient) -> (str, Vec<LibraryItem>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call(c.sock_path, "GET", "/api/v1/catalog", .None) is .Some((code, body)) {
+        if code == 200u16 { return parse_catalog(body) }
+    }
+    ("", [], "")
+}
+
+pub fn CoreClient.set_pinned(c: CoreClient, dir: str, pinned: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(256u64)
+    p.push_str("{\"dir\":")
+    opul_sdk.ipc.push_json_str(mut p, dir)
+    p.push_str(",\"pinned\":")
+    p.push_str(if pinned { "true" } else { "false" })
+    p.push_byte('}')
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/catalog/pin", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.discover_devices(c: CoreClient) -> Vec<CastDevice> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call(c.sock_path, "GET", "/api/v1/cast/devices", .None) is .Some((code, body)) {
+        if code == 200u16 { return parse_devices(body) }
+    }
+    []
+}
+
+pub fn CoreClient.cast_status(c: CoreClient) -> Option<(CastSnap, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/cast/status", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 { return .Some((parse_cast_snap(body), body)) }
+    }
+    .None
+}
+
+pub fn CoreClient.last_cast(c: CoreClient) -> LastCastSnap needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/cast/last", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let cur = std.json.Cursor.new(raw)
+            let avail = try { cur.field("available")?.as_bool()? } catch { _ => false }
+            if avail {
+                if try { Option<std.json.Cursor>.Some(cur.field("session")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(sc) {
+                    let t = try { sc.field("title")?.as_str()? } catch { _ => "" }
+                    let d = try { sc.field("device_name")?.as_str()? } catch { _ => "" }
+                    let ct = try { sc.field("current_time")?.as_f64()? } catch { _ => 0.0 }
+                    let dur = try { sc.field("duration")?.as_f64()? } catch { _ => 0.0 }
+                    if !t.is_empty() {
+                        return LastCastSnap { available: true, title: move t, device_name: move d, current_time: ct, duration: dur }
+                    }
+                }
+            }
+        }
+    }
+    empty_last_cast()
+}
+
+pub fn CoreClient.cast_play(
+    c: CoreClient,
+    torrent_id: Option<str>,
+    file_index: Option<u64>,
+    file_path: Option<str>,
+    device_name: str,
+    device_ip: str,
+    device_port: u64,
+    protocol: str,
+) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(256u64)
+    p.push_byte('{')
+    if torrent_id is .Some(ih) {
+        p.push_str("\"torrent_id\":")
+        opul_sdk.ipc.push_json_str(mut p, ih)
+        if file_index is .Some(fi) {
+            p.push_str(",\"file_index\":")
+            p.push_u64(fi)
+        }
+    } else if file_path is .Some(fp) {
+        p.push_str("\"file_path\":")
+        opul_sdk.ipc.push_json_str(mut p, fp)
+    } else {
+        return (false, .None, "Missing torrent or file to cast")
+    }
+    p.push_str(",\"device\":")
+    opul_sdk.ipc.push_json_str(mut p, device_name)
+    if protocol == "airplay" {
+        p.push_str(",\"protocol\":\"airplay\"")
+        if !device_ip.is_empty() && device_ip != "airplay" {
+            p.push_str(",\"device_ip\":")
+            opul_sdk.ipc.push_json_str(mut p, device_ip)
+        }
+    } else {
+        p.push_str(",\"device_ip\":")
+        opul_sdk.ipc.push_json_str(mut p, device_ip)
+        p.push_str(",\"device_port\":")
+        p.push_u64(device_port)
+    }
+    p.push_byte('}')
+
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/play", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, body)) => {
+            if code == 200u16 {
+                (true, .Some(parse_cast_snap(body)), "")
+            } else {
+                (false, .None, opul_sdk.ipc.parse_error_msg(body, "Could not cast to $device_name"))
+            }
+        },
+        .None => (false, .None, "Could not connect to $device_name"),
+    }
+}
+
+pub fn CoreClient.cast_resume(c: CoreClient) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/resume", .Some("{}")) {
+        .Some((code, body)) => {
+            if code == 200u16 { (true, .Some(parse_cast_snap(body)), "") }
+            else { (false, .None, opul_sdk.ipc.parse_error_msg(body, "Could not resume session")) }
+        },
+        .None => (false, .None, "Could not reach Opul Core"),
+    }
+}
+
+pub fn CoreClient.cast_control(c: CoreClient, action: str, val: f64) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(128u64)
+    p.push_str("{\"action\":")
+    opul_sdk.ipc.push_json_str(mut p, action)
+    if action == "seek" || action == "volume" {
+        p.push_str(",\"value\":")
+        p.push_str(opul_sdk.fmt.format_f64_2(val))
+    }
+    p.push_byte('}')
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, body)) => {
+            if code == 200u16 { (true, .Some(parse_cast_snap(body)), "") }
+            else { (false, .None, opul_sdk.ipc.parse_error_msg(body, "Cast command failed")) }
+        },
+        .None => (false, .None, "Could not reach Cast device"),
+    }
+}
+
+pub fn CoreClient.cast_subtitle(c: CoreClient, track_id: u64) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = if track_id == 0u64 { "{\"action\":\"subtitle\",\"value\":null}" } else { "{\"action\":\"subtitle\",\"value\":$track_id}" }
+    if opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+        if code == 200u16 { return .Some(parse_cast_snap(resp)) }
+    }
+    .None
+}
+
+pub fn CoreClient.cast_audio(c: CoreClient, ord: u64, passthrough: bool) -> (bool, Option<CastSnap>, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let pt = if passthrough { "true" } else { "false" }
+    let body = "{\"action\":\"audio\",\"value\":$ord,\"passthrough\":$pt}"
+    match opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) {
+        .Some((code, resp)) => {
+            if code == 200u16 { (true, .Some(parse_cast_snap(resp)), "") }
+            else { (false, .None, opul_sdk.ipc.parse_error_msg(resp, "Audio switch failed")) }
+        },
+        .None => (false, .None, "Could not switch audio track"),
+    }
+}
+
+pub fn CoreClient.cast_sub_offset(c: CoreClient, delta: f64, reset: bool) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = if reset {
+        "{\"action\":\"sub_offset\",\"value\":0.0}"
+    } else {
+        "{\"action\":\"sub_offset\",\"delta\":${opul_sdk.fmt.format_f64_2(delta)}}"
+    }
+    if opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+        if code == 200u16 { return .Some(parse_cast_snap(resp)) }
+    }
+    .None
+}
+
+pub fn CoreClient.cast_sub_scale(c: CoreClient, scale: f64) -> Option<CastSnap> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = "{\"action\":\"sub_scale\",\"value\":${opul_sdk.fmt.format_f64_2(scale)}}"
+    if opul_sdk.ipc.call(c.sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+        if code == 200u16 { return .Some(parse_cast_snap(resp)) }
+    }
+    .None
+}
+
+pub fn CoreClient.cast_airplay_sync(c: CoreClient, current_time: f64, duration: f64, state: str) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let p = std.bytes.Bytes.with_capacity(128u64)
+    p.push_str("{\"action\":\"airplay_sync\",\"current_time\":")
+    p.push_str(opul_sdk.fmt.format_f64_2(current_time))
+    p.push_str(",\"duration\":")
+    p.push_str(opul_sdk.fmt.format_f64_2(duration))
+    p.push_str(",\"state\":")
+    opul_sdk.ipc.push_json_str(mut p, state)
+    p.push_byte('}')
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/api/v1/cast/control", .Some(std.bytes.Bytes.into_str_lossy(move p)), 2500i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn CoreClient.cast_thumb_rgba(c: CoreClient, bucket_secs: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_bytes(c.sock_path, "GET", "/api/v1/cast/thumb?t=$bucket_secs") is .Some((code, bytes)) {
+        if code == 200u16 && bytes.len() == 240u64 * 135u64 * 4u64 {
+            return .Some(move bytes)
+        }
+    }
+    .None
+}
+
+pub fn CoreClient.local_network_denied(c: CoreClient, ip: str) -> Option<bool> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let path = if ip.is_empty() { "/api/v1/cast/permissions" } else { "/api/v1/cast/permissions?ip=$ip" }
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", path, .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let status = try { std.json.Cursor.new(raw).field("local_network")?.as_str()? } catch { _ => "" }
+            if status == "denied" { return .Some(true) }
+            if status == "allowed" { return .Some(false) }
+        }
+    }
+    .None
+}
+
+pub fn CoreClient.get_config_json(c: CoreClient) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/config", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 { return .Some(move body) }
+    }
+    .None
+}
+
+pub fn CoreClient.patch_config_json(c: CoreClient, patch_json: str) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call(c.sock_path, "PATCH", "/api/v1/config", .Some(patch_json.clone())) is .Some((code, body)) {
+        if code == 200u16 { return .Some(move body) }
+    }
+    .None
+}
+
+pub fn CoreClient.diagnose_json(c: CoreClient) -> Option<str> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/diagnose", .None, 3000i32) is .Some((code, body)) {
+        if code == 200u16 { return .Some(move body) }
+    }
+    .None
+}
+
+pub fn CoreClient.shutdown(c: CoreClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/api/v1/shutdown", .None, 2000i32).is_some()
+}
+
+pub fn spawn_daemon(home: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let cands: Vec<str> = []
+    cands.push("/Applications/Opul.app/Contents/MacOS/opul-cli")
+    if !home.is_empty() {
+        cands.push("$home/.local/bin/opul")
+        cands.push("$home/.local/bin/torr")
+    }
+    cands.push("/usr/local/bin/opul")
+    cands.push("/opt/homebrew/bin/opul")
+
+    let bin = ""
+    for i in 0u64..cands.len() {
+        if std.sys.Fs.exists(cands[i]) ?? false {
+            bin = cands[i].clone()
+            break
+        }
+    }
+    if bin.is_empty() { return false }
+    let cmd = std.sys.Command {
+        program: move bin,
+        args: ["daemon", "--json"],
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 6_000_000_000u64,
+    }
+    try {
+        std.sys.Process.run_status(cmd)?.status is std.sys.Exit.Code(0u8)
+    } catch { _ => false }
+}
+
+pub fn CoreClient.is_bundled_daemon_stale(c: CoreClient) -> bool needs { std.sys.Fs, std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let bundled = "/Applications/Opul.app/Contents/MacOS/opul-cli"
+    let disk_st = try { std.sys.Fs.stat(bundled)? } catch { _ => return false }
+    if c.health() is .Some(h) {
+        if h.exe_inode == 0u64 && h.exe_size == 0u64 { return true }
+        return h.exe_inode != disk_st.inode || h.exe_size != disk_st.len
+    }
+    false
+}
+
+pub fn CoreClient.wait_stopped(c: CoreClient) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    for _ in 0u64..45u64 {
+        if c.health().is_none() {
+            std.time.sleep(std.time.millis(60i64))
+            return
+        }
+        std.time.sleep(std.time.millis(60i64))
+    }
+}
+
+pub fn CoreClient.restart_bundled_daemon(c: CoreClient, home: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let _ = c.shutdown()
+    c.wait_stopped()
+    spawn_daemon(home)
+}

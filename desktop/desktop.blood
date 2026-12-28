@@ -1,0 +1,105 @@
+/// Optional macOS desktop window conveniences for Looks (`opul_desktop`).
+/// Provides file picker, instant clipboard read, window drag-and-drop, Finder reveal,
+/// Move to Trash, Dock/app icon loading, and Reduce Motion — without touching durable
+/// Shell responsibilities (Menu Bar, AirPlay, Media Keys, Launch at Login, Look supervision).
+namespace opul_desktop
+
+pub extern service DesktopBridge {
+    fn opul_desk_pick_file(mut out_buf: [u8]) -> u64 = "opul_desk_pick_file"
+    fn opul_desk_read_clipboard(mut out_buf: [u8]) -> u64 = "opul_desk_read_clipboard"
+    fn opul_desk_file_drop_attach(title: [u8], wake_wfd: i32) -> u64 = "opul_desk_file_drop_attach"
+    fn opul_desk_file_drop_detach() = "opul_desk_file_drop_detach"
+    fn opul_desk_file_drop_is_hovering() -> u64 = "opul_desk_file_drop_is_hovering"
+    fn opul_desk_file_drop_poll(mut out_buf: [u8]) -> u64 = "opul_desk_file_drop_poll"
+    fn opul_desk_activate_window() = "opul_desk_activate_window"
+    fn opul_desk_reveal_path(path: [u8], select_file: u64) -> u64 = "opul_desk_reveal_path"
+    fn opul_desk_trash_path(path: [u8]) -> u64 = "opul_desk_trash_path"
+    fn opul_desk_open_local_net_settings() -> u64 = "opul_desk_open_local_net_settings"
+    fn opul_desk_reduce_motion() -> u64 = "opul_desk_reduce_motion"
+    fn opul_desk_install_app_icon(res_dir: [u8]) -> u64 = "opul_desk_install_app_icon"
+    fn opul_desk_load_app_icon_rgba(res_dir: [u8], mut out_buf: [u8], size_px: u64) -> u64 = "opul_desk_load_app_icon_rgba"
+    fn opul_desk_relaunch_bundle() -> u64 = "opul_desk_relaunch_bundle"
+}
+
+priv fn bytes_to_str(raw: [u8], n: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0u64..n { b.push_byte(raw[i]) }
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+pub fn pick_file() -> str needs { DesktopBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = DesktopBridge.opul_desk_pick_file(mut buf)
+    if n == 0u64 { return "" }
+    bytes_to_str(buf, n)
+}
+
+pub fn read_clipboard() -> str needs { DesktopBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(8192u64, 0u8)
+    let n = DesktopBridge.opul_desk_read_clipboard(mut buf)
+    if n == 0u64 { return "" }
+    bytes_to_str(buf, n).trim()
+}
+
+pub fn attach_file_drop(title: str, wake_wfd: i32) -> bool needs { DesktopBridge } {
+    let raw: [u8] = title
+    DesktopBridge.opul_desk_file_drop_attach(raw, wake_wfd) == 1u64
+}
+
+pub fn detach_file_drop() needs { DesktopBridge } {
+    DesktopBridge.opul_desk_file_drop_detach()
+}
+
+pub fn file_drop_hovering() -> bool needs { DesktopBridge } {
+    DesktopBridge.opul_desk_file_drop_is_hovering() != 0u64
+}
+
+pub fn poll_dropped_item() -> str needs { DesktopBridge } {
+    let buf: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    let n = DesktopBridge.opul_desk_file_drop_poll(mut buf)
+    if n == 0u64 { return "" }
+    bytes_to_str(buf, n)
+}
+
+pub fn activate_window() needs { DesktopBridge } {
+    DesktopBridge.opul_desk_activate_window()
+}
+
+pub fn reveal_in_finder(path: str, select_file: bool) -> bool needs { DesktopBridge } {
+    if path.is_empty() { return false }
+    let raw: [u8] = path
+    DesktopBridge.opul_desk_reveal_path(raw, if select_file { 1u64 } else { 0u64 }) == 1u64
+}
+
+pub fn trash_path(path: str) -> bool needs { DesktopBridge } {
+    if path.is_empty() { return false }
+    let raw: [u8] = path
+    DesktopBridge.opul_desk_trash_path(raw) == 1u64
+}
+
+pub fn open_local_network_settings() -> bool needs { DesktopBridge } {
+    DesktopBridge.opul_desk_open_local_net_settings() == 1u64
+}
+
+pub fn reduce_motion() -> bool needs { DesktopBridge } {
+    DesktopBridge.opul_desk_reduce_motion() != 0u64
+}
+
+/// Sets the macOS Dock/Cmd+Tab icon for this Look process to Opul's app icon.
+pub fn install_app_icon(resources_dir: str) -> bool needs { DesktopBridge } {
+    let raw: [u8] = resources_dir
+    DesktopBridge.opul_desk_install_app_icon(raw) == 1u64
+}
+
+/// Rasterizes Opul's app icon into straight sRGB RGBA8 (`size_px * size_px * 4` bytes).
+pub fn load_app_icon_rgba(resources_dir: str, size_px: u64) -> Vec<u8> needs { DesktopBridge } {
+    let need = size_px * size_px * 4u64
+    let buf: Vec<u8> = Vec.filled<u8>(need, 0u8)
+    let raw: [u8] = resources_dir
+    let written = DesktopBridge.opul_desk_load_app_icon_rgba(raw, mut buf, size_px)
+    if written == need { buf } else { [] }
+}
+
+pub fn relaunch_bundle() -> bool needs { DesktopBridge } {
+    DesktopBridge.opul_desk_relaunch_bundle() == 1u64
+}

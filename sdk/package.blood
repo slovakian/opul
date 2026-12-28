@@ -1,0 +1,20 @@
+Package {
+    name: "opul_sdk"
+    ffi: Ffi {
+        symbols: [
+            "opul_sdk_unix_listen",
+            "opul_sdk_unix_accept_nb",
+            "opul_sdk_unix_connect",
+            "opul_sdk_unix_connect_timeout",
+            "opul_sdk_wake_pipe_open",
+            "opul_sdk_wake_pipe_signal",
+            "opul_sdk_wake_pipe_drain",
+            "opul_sdk_wake_pipe_close",
+            "opul_sdk_file_mtime_ns",
+            "opul_sdk_chmod_0600",
+        ]
+        common: Link {
+            c_sources: ["unix_ipc.c"]
+        }
+    }
+}

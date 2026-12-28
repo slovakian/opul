@@ -1,0 +1,412 @@
+/// Typed Shell host IPC client & Look runtime environment (`opul_sdk.shell`).
+/// Bridges Looks and `opul look` CLI with the thin resident Opul Shell process over
+/// owner-only `~/.local/state/opul/shell.sock`.
+namespace opul_sdk.shell
+
+// ============================================================================
+// Runtime Environment & Data Models
+// ============================================================================
+
+/// Environment variables passed by Opul Shell when supervising a Look (with clean standalone defaults).
+pub struct ShellEnv {
+    pub core_sock: str
+    pub shell_sock: str
+    pub look_id: str
+    pub look_name: str
+    pub look_dir: str
+    pub look_data_dir: str
+    pub resources_dir: str
+    pub managed: bool
+}
+
+pub struct LookSummary {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub author: str
+    pub version: str
+    pub builtin: bool
+    pub built: bool
+    pub active: bool
+    pub dir: str
+}
+
+pub struct PlaybackTarget {
+    pub ip: str         // "" = This Mac, "airplay" = AirPlay picker, or TV IP
+    pub name: str
+    pub port: u64
+    pub proto: str      // "" | "chromecast" | "airplay"
+    pub busy: bool
+    pub status: str
+}
+
+pub struct AirPlayState {
+    pub active: bool
+    pub current_time: f64
+    pub duration: f64
+    pub state: str      // "IDLE" | "PLAYING" | "PAUSED" | "BUFFERING"
+    pub external_active: bool
+    pub volume: f64
+}
+
+pub struct ShellStatus {
+    pub online: bool
+    pub active_look_id: str
+    pub active_look_name: str
+    pub switching: bool
+    pub building_look: str
+    pub looks: Vec<LookSummary>
+    pub last_crash: Option<opul_sdk.looks.CrashReport>
+    pub target: PlaybackTarget
+    pub airplay: AirPlayState
+    pub login_status: u64
+    pub local_net_denied: bool
+}
+
+/// Commands pushed from Shell to the active Look (e.g. menu bar actions, macOS open-URL, Look switch).
+pub enum ShellCommand {
+    Show
+    Shutdown
+    OpenSource { source: str }
+    TargetChanged { target: PlaybackTarget }
+    ToggleTheme
+}
+
+pub struct ShellClient {
+    pub sock_path: str
+}
+
+pub fn default_target() -> PlaybackTarget {
+    PlaybackTarget { ip: "", name: "This Mac", port: 0u64, proto: "", busy: false, status: "" }
+}
+
+pub fn empty_airplay() -> AirPlayState {
+    AirPlayState { active: false, current_time: 0.0, duration: 0.0, state: "IDLE", external_active: false, volume: 1.0 }
+}
+
+pub fn empty_shell_status() -> ShellStatus {
+    ShellStatus {
+        online: false,
+        active_look_id: opul_sdk.looks.DEFAULT_LOOK_ID,
+        active_look_name: "Default",
+        switching: false,
+        building_look: "",
+        looks: [],
+        last_crash: .None,
+        target: default_target(),
+        airplay: empty_airplay(),
+        login_status: 3u64,
+        local_net_denied: false,
+    }
+}
+
+pub fn ShellEnv.from_env() -> ShellEnv needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let core_sock = opul_sdk.ipc.default_core_sock()
+    let shell_sock = opul_sdk.ipc.default_shell_sock()
+    let lid = std.sys.Env.var("OPUL_LOOK_ID") ?? opul_sdk.looks.DEFAULT_LOOK_ID
+    let lname = std.sys.Env.var("OPUL_LOOK_NAME") ?? opul_sdk.looks.id_to_display_name(lid)
+    let ldir = std.sys.Env.var("OPUL_LOOK_DIR") ?? ""
+    let ddir = std.sys.Env.var("OPUL_LOOK_DATA_DIR") ?? "${opul_sdk.ipc.opul_state_dir()}/looks/$lid"
+    let rdir = opul_sdk.looks.resolve_resources_dir()
+    let managed = (std.sys.Env.var("OPUL_MANAGED") ?? "") == "1"
+    ShellEnv {
+        core_sock: move core_sock,
+        shell_sock: move shell_sock,
+        look_id: move lid,
+        look_name: move lname,
+        look_dir: move ldir,
+        look_data_dir: move ddir,
+        resources_dir: move rdir,
+        managed,
+    }
+}
+
+// ============================================================================
+// Pure JSON Parsers
+// ============================================================================
+
+pub fn parse_target_cursor(c: std.json.Cursor) -> PlaybackTarget {
+    let ip = try { c.field("ip")?.as_str()? } catch { _ => "" }
+    let name = try { c.field("name")?.as_str()? } catch { _ => if ip.is_empty() { "This Mac" } else { ip.clone() } }
+    let port = try { c.field("port")?.as_u64()? } catch { _ => 0u64 }
+    let proto = try { c.field("proto")?.as_str()? } catch { _ => "" }
+    let busy = try { c.field("busy")?.as_bool()? } catch { _ => false }
+    let status = try { c.field("status")?.as_str()? } catch { _ => "" }
+    PlaybackTarget { ip: move ip, name: move name, port, proto: move proto, busy, status: move status }
+}
+
+pub fn parse_look_summary_cursor(c: std.json.Cursor) -> LookSummary {
+    LookSummary {
+        id: try { c.field("id")?.as_str()? } catch { _ => "" },
+        name: try { c.field("name")?.as_str()? } catch { _ => "" },
+        description: try { c.field("description")?.as_str()? } catch { _ => "" },
+        author: try { c.field("author")?.as_str()? } catch { _ => "" },
+        version: try { c.field("version")?.as_str()? } catch { _ => "" },
+        builtin: try { c.field("builtin")?.as_bool()? } catch { _ => false },
+        built: try { c.field("built")?.as_bool()? } catch { _ => false },
+        active: try { c.field("active")?.as_bool()? } catch { _ => false },
+        dir: try { c.field("dir")?.as_str()? } catch { _ => "" },
+    }
+}
+
+pub fn parse_shell_status(body: str) -> ShellStatus {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let looks: Vec<LookSummary> = []
+    if try { Option<std.json.Cursor>.Some(c.field("looks")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let el = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            let s = parse_look_summary_cursor(el)
+            if !s.id.is_empty() { looks.push(move s) }
+        }
+    }
+    let crash_opt: Option<opul_sdk.looks.CrashReport> =
+        if try { Option<std.json.Cursor>.Some(c.field("last_crash")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(cc) {
+            opul_sdk.looks.parse_crash_cursor(cc)
+        } else {
+            .None
+        }
+    let target = if try { Option<std.json.Cursor>.Some(c.field("target")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(tc) {
+        parse_target_cursor(tc)
+    } else {
+        default_target()
+    }
+    let ap = if try { Option<std.json.Cursor>.Some(c.field("airplay")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(ac) {
+        AirPlayState {
+            active: try { ac.field("active")?.as_bool()? } catch { _ => false },
+            current_time: try { ac.field("current_time")?.as_f64()? } catch { _ => 0.0 },
+            duration: try { ac.field("duration")?.as_f64()? } catch { _ => 0.0 },
+            state: try { ac.field("state")?.as_str()? } catch { _ => "IDLE" },
+            external_active: try { ac.field("external_active")?.as_bool()? } catch { _ => false },
+            volume: try { ac.field("volume")?.as_f64()? } catch { _ => 1.0 },
+        }
+    } else {
+        empty_airplay()
+    }
+    ShellStatus {
+        online: true,
+        active_look_id: try { c.field("active_look_id")?.as_str()? } catch { _ => opul_sdk.looks.DEFAULT_LOOK_ID },
+        active_look_name: try { c.field("active_look_name")?.as_str()? } catch { _ => "Default" },
+        switching: try { c.field("switching")?.as_bool()? } catch { _ => false },
+        building_look: try { c.field("building_look")?.as_str()? } catch { _ => "" },
+        looks: move looks,
+        last_crash: move crash_opt,
+        target: move target,
+        airplay: move ap,
+        login_status: try { c.field("login_status")?.as_u64()? } catch { _ => 3u64 },
+        local_net_denied: try { c.field("local_net_denied")?.as_bool()? } catch { _ => false },
+    }
+}
+
+pub fn parse_shell_commands(body: str) -> Vec<ShellCommand> {
+    let out: Vec<ShellCommand> = []
+    let raw: [u8] = body
+    if try { Option<std.json.Cursor>.Some(std.json.Cursor.new(raw).field("commands")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        loop {
+            let el = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            let kind = try { el.field("kind")?.as_str()? } catch { _ => "" }
+            if kind == "show" {
+                out.push(ShellCommand.Show)
+            } else if kind == "shutdown" {
+                out.push(ShellCommand.Shutdown)
+            } else if kind == "toggle_theme" {
+                out.push(ShellCommand.ToggleTheme)
+            } else if kind == "open_source" {
+                let src = try { el.field("source")?.as_str()? } catch { _ => "" }
+                if !src.is_empty() { out.push(ShellCommand.OpenSource { source: move src }) }
+            } else if kind == "target_changed" {
+                if try { Option<std.json.Cursor>.Some(el.field("target")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(tc) {
+                    out.push(ShellCommand.TargetChanged { target: parse_target_cursor(tc) })
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn render_target_json(t: PlaybackTarget) -> str {
+    let out = std.bytes.Bytes.with_capacity(192u64)
+    out.push_str("{\"ip\":")
+    opul_sdk.ipc.push_json_str(mut out, t.ip)
+    out.push_str(",\"name\":")
+    opul_sdk.ipc.push_json_str(mut out, t.name)
+    out.push_str(",\"port\":")
+    out.push_u64(t.port)
+    out.push_str(",\"proto\":")
+    opul_sdk.ipc.push_json_str(mut out, t.proto)
+    out.push_str(",\"busy\":")
+    out.push_str(if t.busy { "true" } else { "false" })
+    out.push_str(",\"status\":")
+    opul_sdk.ipc.push_json_str(mut out, t.status)
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// ============================================================================
+// ShellClient Methods
+// ============================================================================
+
+pub fn ShellClient.default() -> ShellClient needs { std.sys.Env } {
+    ShellClient { sock_path: opul_sdk.ipc.default_shell_sock() }
+}
+
+pub fn ShellClient.new(sock_path: str) -> ShellClient {
+    ShellClient { sock_path: sock_path.clone() }
+}
+
+pub fn ShellClient.is_running(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/shell/v1/status", .None, 800i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.status(c: ShellClient) -> Option<(ShellStatus, str)> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/shell/v1/status", .None, 1500i32) is .Some((code, body)) {
+        if code == 200u16 { return .Some((parse_shell_status(body), body)) }
+    }
+    .None
+}
+
+pub fn ShellClient.switch_look(c: ShellClient, id: str) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    out.push_str("{\"id\":")
+    opul_sdk.ipc.push_json_str(mut out, id)
+    out.push_byte('}')
+    // Allow generous timeout if Shell builds a stale Look before switching
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/looks/switch", .Some(std.bytes.Bytes.into_str_lossy(move out)), 120000i32) {
+        .Some((code, body)) => {
+            if code == 200u16 { (true, "Switched to $id") }
+            else { (false, opul_sdk.ipc.parse_error_msg(body, "Could not switch to Look '$id'")) }
+        },
+        .None => (false, "Opul Shell is not running"),
+    }
+}
+
+pub fn ShellClient.reload_look(c: ShellClient) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/looks/reload", .Some("{}"), 120000i32) {
+        .Some((code, body)) => {
+            if code == 200u16 { (true, "Reloaded Look") }
+            else { (false, opul_sdk.ipc.parse_error_msg(body, "Could not reload Look")) }
+        },
+        .None => (false, "Opul Shell is not running"),
+    }
+}
+
+pub fn ShellClient.reset_to_default(c: ShellClient) -> (bool, str) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/looks/reset", .Some("{}"), 30000i32) {
+        .Some((code, body)) => {
+            if code == 200u16 { (true, "Switched to Default Look") }
+            else { (false, opul_sdk.ipc.parse_error_msg(body, "Could not reset to Default Look")) }
+        },
+        .None => (false, "Opul Shell is not running"),
+    }
+}
+
+pub fn ShellClient.poll_commands(c: ShellClient) -> Vec<ShellCommand> needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    if opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/events/poll", .Some("{}"), 1500i32) is .Some((code, body)) {
+        if code == 200u16 { return parse_shell_commands(body) }
+    }
+    []
+}
+
+pub fn ShellClient.set_target(c: ShellClient, t: PlaybackTarget) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/target", .Some(render_target_json(t)), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.airplay_play(c: ShellClient, url: str, start_secs: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"url\":")
+    opul_sdk.ipc.push_json_str(mut out, url)
+    out.push_str(",\"start_secs\":")
+    out.push_str(opul_sdk.fmt.format_f64_2(start_secs))
+    out.push_byte('}')
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/play", .Some(std.bytes.Bytes.into_str_lossy(move out)), 3000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+/// Durable AirPlay control hosted by Shell (`cmd`: 1=pause, 2=resume, 3=seek, 4=volume, 5=mute, 6=stop).
+pub fn ShellClient.airplay_control(c: ShellClient, cmd: u64, val: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = "{\"cmd\":$cmd,\"val\":${opul_sdk.fmt.format_f64_2(val)}}"
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/control", .Some(move body), 3000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.airplay_show_picker(c: ShellClient, win_x: f64, win_y: f64) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = "{\"x\":${opul_sdk.fmt.format_f64_1(win_x)},\"y\":${opul_sdk.fmt.format_f64_1(win_y)}}"
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/picker", .Some(move body), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.dismiss_crash(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/crash/dismiss", .Some("{}"), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.open_local_network_settings(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/open-local-network-settings", .Some("{}"), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.set_login_item(c: ShellClient, enable: bool) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let body = if enable { "{\"enable\":true}" } else { "{\"enable\":false}" }
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/login-item", .Some(body), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.reveal_looks_dir(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/reveal-looks", .Some("{}"), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.relaunch_app(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/relaunch", .Some("{}"), 3000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+pub fn ShellClient.quit_app(c: ShellClient) -> bool needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/quit", .Some("{}"), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
+// ============================================================================
+// Pure-Blood Per-Look Persistent Preferences (in `OPUL_LOOK_DATA_DIR`)
+// ============================================================================
+
+pub fn load_pref(data_dir: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    if data_dir.is_empty() || key.is_empty() || key.contains("/") || key.contains("..") { return .None }
+    let p = std.path.join(data_dir, "$key.pref")
+    try { Option<str>.Some(std.sys.Fs.read_text(p)?.trim()) } catch { _ => Option<str>.None }
+}
+
+pub fn save_pref(data_dir: str, key: str, val: str) -> bool needs { std.sys.Fs } {
+    if data_dir.is_empty() || key.is_empty() || key.contains("/") || key.contains("..") { return false }
+    let _ = try { std.sys.Fs.make_dir_all(data_dir)?; true } catch { _ => false }
+    let p = std.path.join(data_dir, "$key.pref")
+    try { std.sys.Fs.write_atomic(p, "$val\n")?; true } catch { _ => false }
+}

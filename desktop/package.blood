@@ -1,0 +1,16 @@
+Package {
+    name: "opul_desktop"
+    ffi: Ffi {
+        symbols: [
+            "opul_desk_*",
+        ]
+        macos: Link {
+            c_sources: ["desktop_mac.m"]
+            c_flags: ["-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Foundation"]
+        }
+        linux: Link {
+            c_sources: ["desktop_stub.c"]
+        }
+    }
+}

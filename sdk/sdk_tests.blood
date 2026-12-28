@@ -1,0 +1,118 @@
+/// Unit tests for `opul_sdk` (Look manifests, ID safety, Default protection, crash reports,
+/// Core/Shell JSON parsing, and self-contained Look scaffolding).
+namespace opul_sdk
+
+test "look id validation blocks traversal and invalid names" {
+    assert opul_sdk.looks.is_valid_look_id("default")
+    assert opul_sdk.looks.is_valid_look_id("orbit")
+    assert opul_sdk.looks.is_valid_look_id("retro-deck_2")
+    assert !opul_sdk.looks.is_valid_look_id("")
+    assert !opul_sdk.looks.is_valid_look_id("../escape")
+    assert !opul_sdk.looks.is_valid_look_id("a/b")
+    assert !opul_sdk.looks.is_valid_look_id("MyLook")
+    assert !opul_sdk.looks.is_valid_look_id("-leading")
+    assert !opul_sdk.looks.is_valid_look_id("has space")
+    assert opul_sdk.looks.id_to_package_name("retro-deck") == "opul_look_retro_deck"
+    assert opul_sdk.looks.id_to_display_name("retro-deck") == "Retro Deck"
+}
+
+test "look.toml roundtrip and defaults" {
+    let toml = "# comment\nid = \"cyber-3d\"\nname = \"Cyber 3D\"\ndescription = \"Live 3D torrent world\"\nauthor = \"Alex\"\n"
+    let parsed = opul_sdk.looks.parse_look_toml(toml, "/tmp/cyber-3d", false)
+    assert parsed.is_some()
+    if parsed is .Some(m) {
+        assert m.id == "cyber-3d"
+        assert m.name == "Cyber 3D"
+        assert m.package_name == "opul_look_cyber_3d"
+        assert m.entry == "opul_look_cyber_3d.main"
+        assert m.binary == "build/look"
+        assert m.build_mode == "release"
+        let rendered = opul_sdk.looks.render_look_toml(m)
+        let reparsed = opul_sdk.looks.parse_look_toml(rendered, "/tmp/cyber-3d", false)
+        assert reparsed.is_some()
+        if reparsed is .Some(m2) {
+            assert m2.id == m.id
+            assert m2.name == m.name
+            assert m2.description == m.description
+        }
+    }
+}
+
+test "discovery protects built-in default look from user overwrite" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/builtin/default")?
+        std.sys.Fs.write_atomic("/builtin/default/look.toml", "id = \"default\"\nname = \"Default\"\n")?
+        std.sys.Fs.make_dir_all("/user/default")?
+        std.sys.Fs.write_atomic("/user/default/look.toml", "id = \"default\"\nname = \"Evil Hijack\"\n")?
+        std.sys.Fs.make_dir_all("/user/neon")?
+        std.sys.Fs.write_atomic("/user/neon/look.toml", "id = \"neon\"\nname = \"Neon Deck\"\n")?
+
+        let looks = opul_sdk.looks.discover_looks("/builtin", "/user")
+        assert looks.len() == 2u64
+        assert looks[0].id == "default"
+        assert looks[0].name == "Default"
+        assert looks[0].builtin
+        assert looks[1].id == "neon"
+        assert !looks[1].builtin
+    }
+}
+
+test "crash report json roundtrip" {
+    let rep = opul_sdk.looks.CrashReport {
+        look_id: "broken-3d",
+        look_name: "Broken 3D",
+        reason: "Exited with trap code 101",
+        exit_code: 101i64,
+        signal: 0i64,
+        log_path: "/tmp/broken-3d.log",
+        stderr_tail: "blood trap: bounds_check",
+        timestamp_secs: 1700000000u64,
+    }
+    let j = opul_sdk.looks.render_crash_json(rep)
+    let parsed = opul_sdk.looks.parse_crash_json(j)
+    assert parsed.is_some()
+    if parsed is .Some(p) {
+        assert p.look_id == "broken-3d"
+        assert p.exit_code == 101i64
+        assert p.stderr_tail == "blood trap: bounds_check"
+    }
+}
+
+test "core and shell json decoders parse full payloads" {
+    let tr_json = "{\"torrents\":[{\"id\":7,\"info_hash\":\"abc123\",\"name\":\"Film.mkv\",\"state\":\"downloading\",\"content_kind\":\"video\",\"format_label\":\"MKV\",\"output_folder\":\"/dl/film\",\"file_count\":2,\"paused\":false,\"finished\":false,\"progress_pct\":42.5,\"downloaded_bytes\":425,\"total_bytes\":1000,\"uploaded_bytes\":50,\"download_bps\":2048,\"upload_bps\":512,\"eta_secs\":90,\"peers\":{\"live\":14,\"seeders\":5},\"elapsed_secs\":30,\"has_media\":true}]}"
+    let list = opul_sdk.core.parse_transfers(tr_json)
+    assert list.len() == 1u64
+    assert list[0].info_hash == "abc123"
+    assert list[0].peers_live == 14u64
+    assert list[0].upload_bps == 512u64
+    assert opul_sdk.core.is_transfer_in_progress(list[0])
+
+    let cmd_json = "{\"commands\":[{\"kind\":\"show\"},{\"kind\":\"open_source\",\"source\":\"magnet:?xt=urn:btih:0000\"},{\"kind\":\"shutdown\"}]}"
+    let cmds = opul_sdk.shell.parse_shell_commands(cmd_json)
+    assert cmds.len() == 3u64
+    assert cmds[0] is opul_sdk.shell.ShellCommand.Show
+    assert cmds[2] is opul_sdk.shell.ShellCommand.Shutdown
+}
+
+test "scaffolding refuses reserved default id and builds isolated look" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/tpl/sdk")?
+        std.sys.Fs.write_atomic("/tpl/sdk/package.blood", "Package { name: \"opul_sdk\" }\n")?
+        std.sys.Fs.make_dir_all("/tpl/desktop")?
+        std.sys.Fs.write_atomic("/tpl/desktop/package.blood", "Package { name: \"opul_desktop\" }\n")?
+        std.sys.Fs.make_dir_all("/tpl/starter")?
+        std.sys.Fs.write_atomic("/tpl/starter/main.blood", "namespace opul_look_starter\npub fn main() -> u8 { 0u8 }\n")?
+
+        let bad = opul_sdk.looks.scaffold_look("/tpl", "/looks", "default", "Bad", "starter")
+        assert !bad.ok
+
+        let ok = opul_sdk.looks.scaffold_look("/tpl", "/looks", "my-deck", "My Deck", "starter")
+        assert ok.ok
+        assert std.sys.Fs.exists("/looks/my-deck/look.toml")?
+        assert std.sys.Fs.exists("/looks/my-deck/workspace.blood")?
+        assert std.sys.Fs.exists("/looks/my-deck/package.blood")?
+        assert std.sys.Fs.exists("/looks/my-deck/vendor/opul_sdk/package.blood")?
+        let main_txt = std.sys.Fs.read_text("/looks/my-deck/main.blood")?
+        assert main_txt.contains("namespace opul_look_my_deck")
+    }
+}

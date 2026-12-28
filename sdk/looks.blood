@@ -1,0 +1,644 @@
+/// Look manifest parsing, discovery, validation, active-Look persistence, crash reports,
+/// stale-build detection, and self-contained Look scaffolding (`opul_sdk.looks`).
+/// Single source of truth shared by Opul Shell, `opul look` CLI, and Looks.
+namespace opul_sdk.looks
+
+pub const DEFAULT_LOOK_ID: str = "default"
+
+pub struct LookManifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub author: str
+    pub description: str
+    pub package_name: str
+    pub entry: str
+    pub binary: str
+    pub build_mode: str     // "release" (default) | "dev"
+    pub dir: str
+    pub builtin: bool
+}
+
+pub struct CrashReport {
+    pub look_id: str
+    pub look_name: str
+    pub reason: str
+    pub exit_code: i64
+    pub signal: i64
+    pub log_path: str
+    pub stderr_tail: str
+    pub timestamp_secs: u64
+}
+
+pub struct ScaffoldResult {
+    pub ok: bool
+    pub dir: str
+    pub error: str
+}
+
+// ============================================================================
+// Validation & Naming
+// ============================================================================
+
+/// Validates a Look ID slug: 1..48 chars, lowercase ASCII alphanumeric, `-` or `_`,
+/// starting with `[a-z0-9]`. Rejects slashes, dots, spaces, and path traversal.
+pub fn is_valid_look_id(id: str) -> bool {
+    let raw: [u8] = id
+    if raw.len() == 0u64 || raw.len() > 48u64 { return false }
+    let b0 = raw[0]
+    let ok0 = (b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9')
+    if !ok0 { return false }
+    for i in 1u64..raw.len() {
+        let b = raw[i]
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Converts a Look ID like `"retro-deck"` into a valid Blood package name `"opul_look_retro_deck"`.
+pub fn id_to_package_name(id: str) -> str {
+    let raw: [u8] = id
+    let out = std.bytes.Bytes.with_capacity(10u64 + raw.len())
+    out.push_str("opul_look_")
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        out.push_byte(if b == '-' { '_' } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Turns `"retro-deck"` into `"Retro Deck"` when no explicit `--name` is supplied.
+pub fn id_to_display_name(id: str) -> str {
+    let raw: [u8] = id
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let cap_next = true
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b == '-' || b == '_' {
+            out.push_byte(' ')
+            cap_next = true
+        } else if cap_next && b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32u8)
+            cap_next = false
+        } else {
+            out.push_byte(b)
+            cap_next = false
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// ============================================================================
+// `look.toml` Parser & Writer
+// ============================================================================
+
+priv fn unquote_toml(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2u64 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        let inner = t[1..(t.len() - 1u64)].clone()
+        inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    } else {
+        t.clone()
+    }
+}
+
+priv fn strip_comment(line: str) -> str {
+    let raw: [u8] = line
+    let in_dq = false
+    let in_sq = false
+    let esc = false
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if esc { esc = false; continue }
+        if in_dq {
+            if b == '\\' { esc = true } else if b == '"' { in_dq = false }
+        } else if in_sq {
+            if b == '\'' { in_sq = false }
+        } else if b == '"' { in_dq = true }
+        else if b == '\'' { in_sq = true }
+        else if b == '#' { return line[0..i].trim() }
+    }
+    line.trim()
+}
+
+pub fn parse_look_toml(text: str, dir: str, builtin: bool) -> Option<LookManifest> {
+    let id = ""
+    let name = ""
+    let version = "0.1.0"
+    let author = ""
+    let description = ""
+    let package_name = ""
+    let entry = ""
+    let binary = "build/look"
+    let build_mode = "release"
+
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let clean = strip_comment(lines[i])
+        if clean.is_empty() || clean.starts_with("[") { continue }
+        let eq = try { clean.find("=")? } catch { _ => continue }
+        let key = clean[0..eq].trim()
+        let val = unquote_toml(clean[(eq + 1u64)..clean.len()].trim())
+        if key == "id" { id = move val }
+        else if key == "name" { name = move val }
+        else if key == "version" { version = move val }
+        else if key == "author" { author = move val }
+        else if key == "description" { description = move val }
+        else if key == "package" { package_name = move val }
+        else if key == "entry" { entry = move val }
+        else if key == "binary" { binary = move val }
+        else if key == "build_mode" { build_mode = move val }
+    }
+
+    if !is_valid_look_id(id) { return .None }
+    if name.is_empty() { name = id_to_display_name(id) }
+    if package_name.is_empty() { package_name = id_to_package_name(id) }
+    if entry.is_empty() { entry = "$package_name.main" }
+    if binary.is_empty() || binary.contains("..") { binary = "build/look" }
+    if build_mode != "dev" { build_mode = "release" }
+
+    .Some(LookManifest {
+        id: move id,
+        name: move name,
+        version: move version,
+        author: move author,
+        description: move description,
+        package_name: move package_name,
+        entry: move entry,
+        binary: move binary,
+        build_mode: move build_mode,
+        dir: dir.clone(),
+        builtin,
+    })
+}
+
+priv fn escape_toml_str(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+pub fn render_look_toml(m: LookManifest) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("id = \"${escape_toml_str(m.id)}\"\n")
+    out.push_str("name = \"${escape_toml_str(m.name)}\"\n")
+    out.push_str("version = \"${escape_toml_str(m.version)}\"\n")
+    if !m.author.is_empty() {
+        out.push_str("author = \"${escape_toml_str(m.author)}\"\n")
+    }
+    if !m.description.is_empty() {
+        out.push_str("description = \"${escape_toml_str(m.description)}\"\n")
+    }
+    out.push_str("package = \"${escape_toml_str(m.package_name)}\"\n")
+    out.push_str("entry = \"${escape_toml_str(m.entry)}\"\n")
+    out.push_str("binary = \"${escape_toml_str(m.binary)}\"\n")
+    if m.build_mode == "dev" {
+        out.push_str("build_mode = \"dev\"\n")
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// ============================================================================
+// Standard Paths & Discovery
+// ============================================================================
+
+pub fn resolve_user_looks_dir() -> str needs { std.sys.Env } {
+    let ov = std.sys.Env.var("OPUL_LOOKS_DIR") ?? ""
+    if !ov.is_empty() { return ov }
+    "${opul_sdk.ipc.opul_config_dir()}/looks"
+}
+
+pub fn resolve_builtin_looks_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ov = std.sys.Env.var("OPUL_BUILTIN_LOOKS_DIR") ?? ""
+    if !ov.is_empty() { return ov }
+    // 1. Inside running .app bundle (`Contents/MacOS/Opul` -> `Contents/Resources/looks`)
+    let self_p = try { std.sys.Process.self_path()? } catch { _ => "" }
+    if !self_p.is_empty() {
+        let macos_dir = try { std.path.parent(self_p)? } catch { _ => "" }
+        if !macos_dir.is_empty() {
+            let contents_dir = try { std.path.parent(macos_dir)? } catch { _ => "" }
+            if !contents_dir.is_empty() {
+                let res_looks = std.path.join(std.path.join(contents_dir, "Resources"), "looks")
+                if std.sys.Fs.exists(std.path.join(res_looks, "default/look.toml")) ?? false {
+                    return res_looks
+                }
+            }
+            // Source checkout beside executable (`./looks/default/look.toml`)
+            let sib_looks = std.path.join(macos_dir, "looks")
+            if std.sys.Fs.exists(std.path.join(sib_looks, "default/look.toml")) ?? false {
+                return sib_looks
+            }
+        }
+    }
+    // 2. Installed `/Applications/Opul.app/Contents/Resources/looks`
+    let app_looks = "/Applications/Opul.app/Contents/Resources/looks"
+    if std.sys.Fs.exists(std.path.join(app_looks, "default/look.toml")) ?? false {
+        return app_looks
+    }
+    // 3. Local repo checkout (`./looks`)
+    if std.sys.Fs.exists("looks/default/look.toml") ?? false {
+        return try { std.sys.Fs.resolve("looks")? } catch { _ => "looks" }
+    }
+    // 4. User share fallback
+    let h = opul_sdk.ipc.home_dir()
+    if !h.is_empty() {
+        let share_looks = "$h/.local/share/opul/looks"
+        if std.sys.Fs.exists(std.path.join(share_looks, "default/look.toml")) ?? false {
+            return share_looks
+        }
+    }
+    app_looks
+}
+
+pub fn resolve_template_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ov = std.sys.Env.var("OPUL_LOOK_TEMPLATE_DIR") ?? ""
+    if !ov.is_empty() { return ov }
+    let self_p = try { std.sys.Process.self_path()? } catch { _ => "" }
+    if !self_p.is_empty() {
+        let macos_dir = try { std.path.parent(self_p)? } catch { _ => "" }
+        if !macos_dir.is_empty() {
+            let contents_dir = try { std.path.parent(macos_dir)? } catch { _ => "" }
+            if !contents_dir.is_empty() {
+                let bundled = std.path.join(std.path.join(contents_dir, "Resources"), "look-template")
+                if std.sys.Fs.exists(std.path.join(bundled, "sdk/package.blood")) ?? false {
+                    return bundled
+                }
+            }
+        }
+    }
+    let app_tpl = "/Applications/Opul.app/Contents/Resources/look-template"
+    if std.sys.Fs.exists(std.path.join(app_tpl, "sdk/package.blood")) ?? false {
+        return app_tpl
+    }
+    let h = opul_sdk.ipc.home_dir()
+    if !h.is_empty() {
+        let share_tpl = "$h/.local/share/opul/look-template"
+        if std.sys.Fs.exists(std.path.join(share_tpl, "sdk/package.blood")) ?? false {
+            return share_tpl
+        }
+    }
+    if std.sys.Fs.exists("sdk/package.blood") ?? false {
+        return try { std.sys.Fs.resolve(".")? } catch { _ => "." }
+    }
+    ""
+}
+
+pub fn resolve_resources_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let ov = std.sys.Env.var("OPUL_APP_RESOURCES") ?? ""
+    if !ov.is_empty() { return ov }
+    let self_p = try { std.sys.Process.self_path()? } catch { _ => "" }
+    if !self_p.is_empty() {
+        let macos_dir = try { std.path.parent(self_p)? } catch { _ => "" }
+        if !macos_dir.is_empty() {
+            let contents_dir = try { std.path.parent(macos_dir)? } catch { _ => "" }
+            if !contents_dir.is_empty() {
+                let res = std.path.join(contents_dir, "Resources")
+                if std.sys.Fs.exists(res) ?? false { return res }
+            }
+        }
+    }
+    if std.sys.Fs.exists("/Applications/Opul.app/Contents/Resources") ?? false {
+        return "/Applications/Opul.app/Contents/Resources"
+    }
+    if std.sys.Fs.exists("macos/AppIcon.png") ?? false {
+        return try { std.sys.Fs.resolve("macos")? } catch { _ => "macos" }
+    }
+    ""
+}
+
+priv fn scan_looks_in_dir(root: str, builtin: bool, reject_default: bool) -> Vec<LookManifest> needs { std.sys.Fs } {
+    let out: Vec<LookManifest> = []
+    if root.is_empty() || !(std.sys.Fs.exists(root) ?? false) { return out }
+    let entries = try { std.sys.Fs.list(root)? } catch { _ => return out }
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        if e.name.starts_with(".") { continue }
+        if !(e.kind is std.sys.FileKind.Dir) { continue }
+        let dir = std.path.join(root, e.name)
+        let manifest_path = std.path.join(dir, "look.toml")
+        if !(std.sys.Fs.exists(manifest_path) ?? false) { continue }
+        let txt = try { std.sys.Fs.read_text(manifest_path)? } catch { _ => continue }
+        if parse_look_toml(txt, dir, builtin) is .Some(m) {
+            // Built-in `default` Look can NEVER be overwritten by a user Look!
+            if reject_default && m.id == DEFAULT_LOOK_ID { continue }
+            out.push(move m)
+        }
+    }
+    out
+}
+
+/// Discovers all Looks: built-in Looks first (`default` always #1), followed by user Looks.
+/// Custom Looks can never overwrite the built-in `default` Look.
+pub fn discover_looks(builtin_dir: str, user_dir: str) -> Vec<LookManifest> needs { std.sys.Fs } {
+    let builtins = scan_looks_in_dir(builtin_dir, true, false)
+    let users = scan_looks_in_dir(user_dir, false, true)
+    let out: Vec<LookManifest> = []
+
+    // Place built-in `default` first unconditionally
+    for i in 0u64..builtins.len() {
+        if builtins[i].id == DEFAULT_LOOK_ID {
+            out.push(builtins[i].clone())
+        }
+    }
+    for i in 0u64..builtins.len() {
+        if builtins[i].id != DEFAULT_LOOK_ID {
+            out.push(builtins[i].clone())
+        }
+    }
+    // Append user Looks (skipping duplicates against built-ins)
+    for i in 0u64..users.len() {
+        let u = users[i]
+        let dup = false
+        for j in 0u64..out.len() {
+            if out[j].id == u.id { dup = true; break }
+        }
+        if !dup { out.push(u.clone()) }
+    }
+    out
+}
+
+pub fn find_look(looks: [LookManifest], id: str) -> Option<LookManifest> {
+    for i in 0u64..looks.len() {
+        if looks[i].id == id { return .Some(looks[i].clone()) }
+    }
+    .None
+}
+
+pub fn binary_path_for(m: LookManifest) -> str {
+    if m.binary.starts_with("/") { m.binary.clone() } else { std.path.join(m.dir, m.binary) }
+}
+
+pub fn is_binary_built(m: LookManifest) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(binary_path_for(m)) ?? false
+}
+
+priv fn newest_source_mtime_ns(dir: str, depth: u64) -> u64 needs { std.sys.Fs, opul_sdk.ipc.IpcBridge } {
+    if depth > 4u64 { return 0u64 }
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return 0u64 }
+    let best: u64 = 0u64
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        if e.name == "build" || e.name == ".blood" || e.name == "target" || e.name.starts_with(".") {
+            continue
+        }
+        let full = std.path.join(dir, e.name)
+        if e.kind is std.sys.FileKind.Dir {
+            let sub = newest_source_mtime_ns(full, depth + 1u64)
+            if sub > best { best = sub }
+        } else if e.name.ends_with(".blood") || e.name.ends_with(".c") || e.name.ends_with(".m") || e.name.ends_with(".h") || e.name == "look.toml" || e.name == "package.lock" {
+            let mt = opul_sdk.ipc.file_mtime_ns(full)
+            if mt > best { best = mt }
+        }
+    }
+    best
+}
+
+/// Returns true if the Look's executable is missing or older than any source/manifest file in its folder.
+pub fn is_look_stale(m: LookManifest) -> bool needs { std.sys.Fs, opul_sdk.ipc.IpcBridge } {
+    let bin_path = binary_path_for(m)
+    let bin_mt = opul_sdk.ipc.file_mtime_ns(bin_path)
+    if bin_mt == 0u64 { return true }
+    if !(std.sys.Fs.exists(std.path.join(m.dir, "package.blood")) ?? false) {
+        // Prebuilt-only Look (e.g. bundled Default Look inside Opul.app without source edits)
+        return false
+    }
+    let src_mt = newest_source_mtime_ns(m.dir, 0u64)
+    src_mt > bin_mt
+}
+
+// ============================================================================
+// Active Look & Crash Report Persistence
+// ============================================================================
+
+pub fn load_active_look_id(state_dir: str) -> str needs { std.sys.Fs } {
+    let p = std.path.join(state_dir, "active-look")
+    let raw = try { std.sys.Fs.read_text(p)? } catch { _ => return DEFAULT_LOOK_ID }
+    let trimmed = raw.trim()
+    if is_valid_look_id(trimmed) { trimmed } else { DEFAULT_LOOK_ID }
+}
+
+pub fn save_active_look_id(state_dir: str, id: str) -> bool needs { std.sys.Fs } {
+    if !is_valid_look_id(id) { return false }
+    let _ = try { std.sys.Fs.make_dir_all(state_dir)?; true } catch { _ => false }
+    let p = std.path.join(state_dir, "active-look")
+    try { std.sys.Fs.write_atomic(p, "$id\n")?; true } catch { _ => false }
+}
+
+pub fn render_crash_json(r: CrashReport) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"look_id\":")
+    opul_sdk.ipc.push_json_str(mut out, r.look_id)
+    out.push_str(",\"look_name\":")
+    opul_sdk.ipc.push_json_str(mut out, r.look_name)
+    out.push_str(",\"reason\":")
+    opul_sdk.ipc.push_json_str(mut out, r.reason)
+    out.push_str(",\"exit_code\":")
+    out.push_i64(r.exit_code)
+    out.push_str(",\"signal\":")
+    out.push_i64(r.signal)
+    out.push_str(",\"log_path\":")
+    opul_sdk.ipc.push_json_str(mut out, r.log_path)
+    out.push_str(",\"stderr_tail\":")
+    opul_sdk.ipc.push_json_str(mut out, r.stderr_tail)
+    out.push_str(",\"timestamp_secs\":")
+    out.push_u64(r.timestamp_secs)
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn parse_crash_cursor(c: std.json.Cursor) -> Option<CrashReport> {
+    let lid = try { c.field("look_id")?.as_str()? } catch { _ => return .None }
+    if lid.is_empty() { return .None }
+    .Some(CrashReport {
+        look_id: move lid,
+        look_name: try { c.field("look_name")?.as_str()? } catch { _ => "" },
+        reason: try { c.field("reason")?.as_str()? } catch { _ => "" },
+        exit_code: try { c.field("exit_code")?.as_i64()? } catch { _ => 0i64 },
+        signal: try { c.field("signal")?.as_i64()? } catch { _ => 0i64 },
+        log_path: try { c.field("log_path")?.as_str()? } catch { _ => "" },
+        stderr_tail: try { c.field("stderr_tail")?.as_str()? } catch { _ => "" },
+        timestamp_secs: try { c.field("timestamp_secs")?.as_u64()? } catch { _ => 0u64 },
+    })
+}
+
+pub fn parse_crash_json(raw_s: str) -> Option<CrashReport> {
+    let raw: [u8] = raw_s
+    parse_crash_cursor(std.json.Cursor.new(raw))
+}
+
+pub fn load_crash_report(state_dir: str) -> Option<CrashReport> needs { std.sys.Fs } {
+    let p = std.path.join(state_dir, "last-crash.json")
+    let txt = try { std.sys.Fs.read_text(p)? } catch { _ => return .None }
+    parse_crash_json(txt)
+}
+
+pub fn save_crash_report(state_dir: str, r: CrashReport) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.make_dir_all(state_dir)?; true } catch { _ => false }
+    let p = std.path.join(state_dir, "last-crash.json")
+    let _ = try { std.sys.Fs.write_atomic(p, render_crash_json(r))?; true } catch { _ => false }
+}
+
+pub fn clear_crash_report(state_dir: str) needs { std.sys.Fs } {
+    let p = std.path.join(state_dir, "last-crash.json")
+    let _ = try { std.sys.Fs.remove(p)?; true } catch { _ => false }
+}
+
+// ============================================================================
+// Self-Contained Look Scaffolding & Vendored SDK Sync
+// ============================================================================
+
+priv fn copy_dir_files(src_dir: str, dst_dir: str, skip_tests: bool) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(src_dir) ?? false) { return false }
+    let _ = try { std.sys.Fs.make_dir_all(dst_dir)?; true } catch { _ => return false }
+    let entries = try { std.sys.Fs.list(src_dir)? } catch { _ => return false }
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        if e.name.starts_with(".") || e.name == "build" || e.name == "target" { continue }
+        if skip_tests && (e.name.ends_with("_tests.blood") || e.name.ends_with("_spec.blood")) { continue }
+        let sp = std.path.join(src_dir, e.name)
+        let dp = std.path.join(dst_dir, e.name)
+        if e.kind is std.sys.FileKind.Dir {
+            if !copy_dir_files(sp, dp, skip_tests) { return false }
+        } else {
+            let bytes = try { std.sys.Fs.read(sp)? } catch { _ => return false }
+            let ok = try { std.sys.Fs.write(dp, bytes)?; true } catch { _ => false }
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+/// Refreshes `vendor/opul_sdk`, `vendor/opul_desktop`, and `package.lock` inside a user Look directory.
+pub fn sync_look_sdk(template_root: str, look_dir: str) -> bool needs { std.sys.Fs } {
+    if template_root.is_empty() || look_dir.is_empty() { return false }
+    let src_sdk = std.path.join(template_root, "sdk")
+    let src_desk = std.path.join(template_root, "desktop")
+    let dst_sdk = std.path.join(look_dir, "vendor/opul_sdk")
+    let dst_desk = std.path.join(look_dir, "vendor/opul_desktop")
+    if !copy_dir_files(src_sdk, dst_sdk, true) { return false }
+    if std.sys.Fs.exists(src_desk) ?? false {
+        if !copy_dir_files(src_desk, dst_desk, true) { return false }
+    }
+    let src_lock = std.path.join(template_root, "package.lock")
+    let dst_lock = std.path.join(look_dir, "package.lock")
+    if (std.sys.Fs.exists(src_lock) ?? false) && !(std.sys.Fs.exists(dst_lock) ?? false) {
+        if try { Option<Vec<u8>>.Some(std.sys.Fs.read(src_lock)?) } catch { _ => Option<Vec<u8>>.None } is .Some(lb) {
+            let _ = try { std.sys.Fs.write(dst_lock, lb)?; true } catch { _ => false }
+        }
+    }
+    true
+}
+
+/// Scaffolds a brand-new, self-contained, compile-isolated Blood Look in `<user_looks_dir>/<id>/`.
+pub fn scaffold_look(
+    template_root: str,
+    user_looks_dir: str,
+    id: str,
+    display_name: str,
+    template_kind: str,
+) -> ScaffoldResult needs { std.sys.Fs } {
+    if !is_valid_look_id(id) {
+        return ScaffoldResult { ok: false, dir: "", error: "Invalid Look ID '$id'. Use lowercase letters, digits, '-' or '_' (e.g. 'retro-deck')." }
+    }
+    if id == DEFAULT_LOOK_ID {
+        return ScaffoldResult { ok: false, dir: "", error: "'default' is reserved for Opul's built-in Default Look." }
+    }
+    let dest = std.path.join(user_looks_dir, id)
+    if std.sys.Fs.exists(dest) ?? false {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Look '$id' already exists." }
+    }
+    if template_root.is_empty() {
+        return ScaffoldResult { ok: false, dir: "", error: "Opul Look template not found. Run ./macos/build-app.sh or run inside the Opul repo." }
+    }
+    let _ = try { std.sys.Fs.make_dir_all(dest)?; true } catch {
+        _ => return ScaffoldResult { ok: false, dir: "", error: "Could not create directory $dest" },
+    }
+    if !sync_look_sdk(template_root, dest) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not copy opul_sdk from $template_root" }
+    }
+
+    let pkg = id_to_package_name(id)
+    let nice_name = if display_name.is_empty() { id_to_display_name(id) } else { display_name.clone() }
+    let manifest = LookManifest {
+        id: id.clone(),
+        name: nice_name.clone(),
+        version: "0.1.0",
+        author: "",
+        description: "Custom Blood Look for Opul.",
+        package_name: pkg.clone(),
+        entry: "$pkg.main",
+        binary: "build/look",
+        build_mode: "release",
+        dir: dest.clone(),
+        builtin: false,
+    }
+    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "look.toml"), render_look_toml(manifest))?; true } catch { _ => false }
+
+    let ws_txt = "Workspace {\n    members: [\".\", \"vendor/opul_sdk\", \"vendor/opul_desktop\"]\n}\n"
+    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "workspace.blood"), ws_txt)?; true } catch { _ => false }
+
+    let pkg_txt = "Package {\n    name: \"$pkg\"\n    entry: \"$pkg.main\"\n    deps: [\n        Dep { name: \"opul_sdk\", source: .Path { path: \"vendor/opul_sdk\" }, allow_ffi: true }\n        Dep { name: \"opul_desktop\", source: .Path { path: \"vendor/opul_desktop\" }, allow_ffi: true }\n        Dep { name: \"ui\", source: .Blood, allow_ffi: true, allow_callbacks: [\"blood_ui_live_relayout_cb\"] }\n        Dep { name: \"ui.app\", source: .Blood, allow_ffi: true }\n        Dep { name: \"motion\", source: .Blood }\n    ]\n}\n"
+    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "package.blood"), pkg_txt)?; true } catch { _ => false }
+
+    // Choose starter or orbit main.blood template
+    let tpl_src = if template_kind == "orbit" {
+        let p1 = std.path.join(template_root, "orbit/main.blood")
+        if std.sys.Fs.exists(p1) ?? false { p1 } else { std.path.join(template_root, "looks/examples/orbit/main.blood") }
+    } else {
+        let p1 = std.path.join(template_root, "starter/main.blood")
+        if std.sys.Fs.exists(p1) ?? false { p1 } else { std.path.join(template_root, "looks/starter/main.blood") }
+    }
+    let old_ns = if template_kind == "orbit" { "namespace opul_look_orbit" } else { "namespace opul_look_starter" }
+    let main_src = try { std.sys.Fs.read_text(tpl_src)? } catch {
+        _ => "namespace $pkg\n\npub fn main() -> u8 {\n    0u8\n}\n",
+    }
+    let rewritten = main_src.replace(old_ns, "namespace $pkg").replace("Opul Starter", nice_name)
+    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "main.blood"), rewritten)?; true } catch { _ => false }
+
+    ScaffoldResult { ok: true, dir: move dest, error: "" }
+}
+
+/// Copies an existing Look directory (e.g. `looks/examples/orbit`) into `<user_looks_dir>/<id>/`
+/// and wires it up as a self-contained Look with vendored `opul_sdk` and `opul_desktop`.
+pub fn install_look_from_dir(template_root: str, user_looks_dir: str, src_dir: str) -> ScaffoldResult needs { std.sys.Fs } {
+    let mp = std.path.join(src_dir, "look.toml")
+    if !(std.sys.Fs.exists(mp) ?? false) {
+        return ScaffoldResult { ok: false, dir: "", error: "No look.toml found in $src_dir" }
+    }
+    let txt = try { std.sys.Fs.read_text(mp)? } catch {
+        _ => return ScaffoldResult { ok: false, dir: "", error: "Could not read $mp" },
+    }
+    let .Some(m) = parse_look_toml(txt, src_dir, false) else {
+        return ScaffoldResult { ok: false, dir: "", error: "Invalid look.toml in $src_dir" }
+    }
+    if m.id == DEFAULT_LOOK_ID {
+        return ScaffoldResult { ok: false, dir: "", error: "'default' is reserved for Opul's built-in Default Look." }
+    }
+    let dest = std.path.join(user_looks_dir, m.id)
+    let _ = try { std.sys.Fs.make_dir_all(dest)?; true } catch {
+        _ => return ScaffoldResult { ok: false, dir: "", error: "Could not create $dest" },
+    }
+    if !copy_dir_files(src_dir, dest, false) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not copy files from $src_dir" }
+    }
+    if !sync_look_sdk(template_root, dest) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not vendor opul_sdk into $dest" }
+    }
+    // Rewrite repo-relative path deps (../../sdk, ../../desktop, ../sdk, ../desktop) to vendor/*
+    let pkg_path = std.path.join(dest, "package.blood")
+    if try { Option<str>.Some(std.sys.Fs.read_text(pkg_path)?) } catch { _ => Option<str>.None } is .Some(ptxt) {
+        let fixed = ptxt
+            .replace("../../../sdk", "vendor/opul_sdk")
+            .replace("../../../desktop", "vendor/opul_desktop")
+            .replace("../../sdk", "vendor/opul_sdk")
+            .replace("../../desktop", "vendor/opul_desktop")
+            .replace("../sdk", "vendor/opul_sdk")
+            .replace("../desktop", "vendor/opul_desktop")
+        let _ = try { std.sys.Fs.write_atomic(pkg_path, fixed)?; true } catch { _ => false }
+    }
+    let ws_path = std.path.join(dest, "workspace.blood")
+    if !(std.sys.Fs.exists(ws_path) ?? false) {
+        let ws_txt = "Workspace {\n    members: [\".\", \"vendor/opul_sdk\", \"vendor/opul_desktop\"]\n}\n"
+        let _ = try { std.sys.Fs.write_atomic(ws_path, ws_txt)?; true } catch { _ => false }
+    }
+    ScaffoldResult { ok: true, dir: move dest, error: "" }
+}

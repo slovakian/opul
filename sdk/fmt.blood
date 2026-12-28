@@ -1,0 +1,175 @@
+/// Pure formatting, string, and content-kind helpers shared across Opul Core CLI, Shell, and Looks.
+namespace opul_sdk.fmt
+
+pub fn ascii_lower(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn format_f64_1(v: f64) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = (av * 10.0 + 0.5).to_u64()
+    let whole = scaled / 10u64
+    let frac = scaled % 10u64
+    if neg { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+pub fn format_f64_2(v: f64) -> str {
+    let neg = v < 0.0
+    let av = if neg { -v } else { v }
+    let scaled = (av * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    let fs = if frac < 10u64 { "0$frac" } else { "$frac" }
+    if neg { "-$whole.$fs" } else { "$whole.$fs" }
+}
+
+pub fn fmt_size(b: u64) -> str {
+    if b >= 1073741824u64 {
+        "${format_f64_1(b.to_f64() / 1073741824.0)} GB"
+    } else if b >= 1048576u64 {
+        "${format_f64_1(b.to_f64() / 1048576.0)} MB"
+    } else if b >= 1024u64 {
+        "${b / 1024u64} KB"
+    } else {
+        "$b B"
+    }
+}
+
+pub fn fmt_speed(bps: u64) -> str {
+    if bps >= 1048576u64 {
+        "${format_f64_1(bps.to_f64() / 1048576.0)} MB/s"
+    } else if bps >= 1024u64 {
+        "${bps / 1024u64} KB/s"
+    } else {
+        "$bps B/s"
+    }
+}
+
+pub fn fmt_clock(secs: f64) -> str {
+    let s = if secs > 0.0 { secs.to_u64() } else { 0u64 }
+    let h = s / 3600u64
+    let m = (s % 3600u64) / 60u64
+    let rem = s % 60u64
+    let ms = if m < 10u64 { "0$m" } else { "$m" }
+    let rs = if rem < 10u64 { "0$rem" } else { "$rem" }
+    if h > 0u64 { "$h:$ms:$rs" } else { "$m:$rs" }
+}
+
+pub fn fmt_eta(secs: u64) -> str {
+    if secs == 0u64 { return "" }
+    if secs < 60u64 { return "${secs}s left" }
+    let m = secs / 60u64
+    if m < 60u64 { return "${m}m left" }
+    let h = m / 60u64
+    let rem_m = m % 60u64
+    "${h}h ${rem_m}m left"
+}
+
+pub fn trunc_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let raw: [u8] = s
+    let cut = max_bytes
+    while cut > 0u64 && (raw[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    "${s[0..cut]}..."
+}
+
+pub fn sanitize_tsv_cell(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b == '\t' || b == '\n' || b == '\r' { out.push_byte(' ') }
+        else { out.push_byte(b) }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn is_castable_kind(kind: str) -> bool {
+    kind == "video" || kind == "audio"
+}
+
+pub fn kind_icon_name(kind: str) -> str {
+    if kind == "video" { "film" }
+    else if kind == "audio" { "music.note" }
+    else if kind == "book" { "book.closed" }
+    else if kind == "comic" { "photo.stack" }
+    else if kind == "resolving" { "arrow.down.circle" }
+    else { "doc.zipper" }
+}
+
+pub fn kind_badge_text(kind: str, format_label: str, file_count: u64) -> str {
+    let base = if !format_label.is_empty() {
+        format_label.clone()
+    } else if kind == "video" {
+        "VIDEO"
+    } else if kind == "audio" {
+        "AUDIO"
+    } else if kind == "book" {
+        "BOOK"
+    } else if kind == "comic" {
+        "COMIC"
+    } else if kind == "resolving" {
+        ""
+    } else {
+        "FILES"
+    }
+    if base.is_empty() { return "" }
+    if file_count > 1u64 { "$base · $file_count files" } else { base }
+}
+
+pub fn kind_done_verb(kind: str) -> str {
+    if kind == "video" { "Ready to watch" }
+    else if kind == "audio" { "Ready to listen" }
+    else if kind == "book" { "Ready to read" }
+    else if kind == "comic" { "Ready to read" }
+    else { "Downloaded" }
+}
+
+pub fn infer_local_kind(path: str) -> str {
+    let low = ascii_lower(path)
+    if low.ends_with(".mp4") || low.ends_with(".mkv") || low.ends_with(".webm") || low.ends_with(".mov") || low.ends_with(".m4v") || low.ends_with(".avi") {
+        "video"
+    } else if low.ends_with(".mp3") || low.ends_with(".flac") || low.ends_with(".m4a") || low.ends_with(".m4b") || low.ends_with(".wav") || low.ends_with(".ogg") || low.ends_with(".opus") {
+        "audio"
+    } else if low.ends_with(".epub") || low.ends_with(".pdf") || low.ends_with(".mobi") || low.ends_with(".azw3") {
+        "book"
+    } else if low.ends_with(".cbz") || low.ends_with(".cbr") || low.ends_with(".cb7") {
+        "comic"
+    } else {
+        "files"
+    }
+}
+
+pub fn pretty_catalog_name(raw: str) -> str {
+    let s = if raw.len() > 10u64 {
+        let dash_pos = raw.len() - 9u64
+        let bytes: [u8] = raw
+        if bytes[dash_pos] == '-' {
+            let all_hex = true
+            for k in (dash_pos + 1u64)..raw.len() {
+                let b = bytes[k]
+                let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+                if !ok { all_hex = false; break }
+            }
+            if all_hex { raw[0..dash_pos].clone() } else { raw.clone() }
+        } else { raw.clone() }
+    } else { raw.clone() }
+    if !s.contains(" ") && s.contains("-") {
+        let out = std.bytes.Bytes.with_capacity(s.len())
+        let b: [u8] = s
+        for i in 0u64..b.len() {
+            out.push_byte(if b[i] == '-' { ' ' } else { b[i] })
+        }
+        return std.bytes.Bytes.into_str_lossy(move out)
+    }
+    s
+}

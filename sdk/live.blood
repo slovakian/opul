@@ -1,0 +1,679 @@
+/// Zero-blocking multi-threaded Live Sync & Action Worker for Opul Looks (`opul_sdk.live`).
+/// Runs ALL Core IPC, Shell IPC, daemon startup, TV discovery, Cast commands, and scrubber
+/// thumbnail fetches off the UI/render thread and signals a wake pipe in <50us.
+///
+/// Any Look (2D macOS UI, custom GPU canvas, 3D scene, or game loop) can spawn these
+/// three workers and stay 100% responsive with 0% CPU when idle.
+namespace opul_sdk.live
+
+pub struct ThumbReqState {
+    pub seq: u64
+    pub bucket: u64
+    pub title: str
+}
+
+pub enum LiveJob {
+    Startup
+    ScanTvs { notify: bool }
+    SyncLibrary
+    SyncShell
+    LaunchSource { source: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayTransfer { hash: str, content_kind: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayFile { path: str, content_kind: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayNextEpisode { torrent_id: str, file_index: Option<u64>, file_path: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    ResumeLastCast
+    PinLibraryItem { dir: str, pinned: bool }
+    TogglePause { hash: str, paused: bool }
+    PauseAll
+    ResumeAll
+    Recheck { hash: str }
+    RemoveTransfer { hash: str, delete_files: bool }
+    CastControl { action: str, val: f64, seek_seq: u64 }
+    CastSubtitle { track_id: u64 }
+    CastAudio { ord: u64, passthrough: bool }
+    CastSubOffset { delta: f64, reset: bool }
+    CastSubScale { scale: f64 }
+    SwitchLook { id: str }
+    ReloadLook
+    ResetLook
+    DismissCrash
+    SetShellTarget { target: opul_sdk.shell.PlaybackTarget }
+    AirPlayPlay { url: str, start_secs: f64 }
+    AirPlayControl { cmd: u64, val: f64 }
+    AirPlayPicker { x: f64, y: f64 }
+    SetLoginItem { enable: bool }
+    OpenLocalNetSettings
+    RevealLooksDir
+    OpenPath { path: str }
+    CheckPermissions { ip: str }
+    StopDaemonForRelaunch
+    QuitApp
+    Shutdown
+}
+
+pub enum LiveEvent {
+    FastSync { online: bool, stats: opul_sdk.core.EngineStats, transfers: Vec<opul_sdk.core.Transfer> }
+    CastSync { snap: opul_sdk.core.CastSnap, from_action: bool }
+    LastCastSync { last: opul_sdk.core.LastCastSnap }
+    LibrarySync { download_dir: str, items: Vec<opul_sdk.core.LibraryItem> }
+    TvsSync { devices: Vec<opul_sdk.core.CastDevice>, notify: bool }
+    PermissionsSync { local_net_denied: bool, force: bool }
+    ShellSync { status: opul_sdk.shell.ShellStatus }
+    ShellCommands { commands: Vec<opul_sdk.shell.ShellCommand> }
+    ThumbReady { title: str, bucket: u64, rgba: Vec<u8>, unbuffered: bool }
+    ReadyToRelaunch
+    LookSwitchResult { ok: bool, msg: str }
+    ActionDone { msg: str, is_err: bool }
+}
+
+priv fn emit(
+    events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
+    wake_w: i32,
+    move ev: LiveEvent,
+) needs { opul_sdk.ipc.IpcBridge } {
+    std.sync.Shared.with_mutex(events, { mut q => q.push(move ev) })
+    opul_sdk.ipc.signal_wake(wake_w)
+}
+
+/// Drains all queued `LiveEvent`s atomically (safe to call every frame in a UI or game loop).
+pub fn drain_events(events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>) -> Vec<LiveEvent> {
+    std.sync.Shared.with_mutex(events, { mut q =>
+        let out: Vec<LiveEvent> = []
+        for i in 0u64..q.len() { out.push(q[i].clone()) }
+        q.clear()
+        out
+    })
+}
+
+priv fn open_local_path_detached(path: str) needs { std.sys.Process } {
+    if path.is_empty() { return }
+    let cmd = std.sys.Command {
+        program: "/usr/bin/open",
+        args: [path.clone()],
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null,
+        own_group: true, reset_sigpipe: true, detached: true,
+    }
+    if try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(cmd, opts)?) } catch { _ => Option<std.sys.IoChild>.None } is .Some(ch) {
+        match std.sys.IoChild.detach(move ch) {
+            .Ok(_) => (),
+            .Err(e) => { let std.sys.IoDetachError { child: c2, error: _ } = move e; std.sys.IoChild.abort(move c2) },
+        }
+    }
+}
+
+priv fn exec_play_target(
+    core: opul_sdk.core.CoreClient,
+    shell: opul_sdk.shell.ShellClient,
+    hash_opt: Option<str>,
+    file_index_opt: Option<u64>,
+    file_opt: Option<str>,
+    content_kind: str,
+    target_ip: str,
+    target_name: str,
+    target_port: u64,
+    target_proto: str,
+    events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let want_cast = (!target_ip.is_empty() || target_proto == "airplay") && opul_sdk.fmt.is_castable_kind(content_kind)
+    if !want_cast {
+        if hash_opt is .Some(ih) {
+            let res = core.open_transfer(ih, file_index_opt, .None, true)
+            if res.ok {
+                let ok_msg = if res.player == "finder" {
+                    "Opened folder in Finder"
+                } else if res.player == "system" {
+                    "Opening in default app..."
+                } else if content_kind == "audio" {
+                    "Opening audio player..."
+                } else {
+                    "Opening player..."
+                }
+                emit(events, wake_w, LiveEvent.ActionDone { msg: move ok_msg, is_err: false })
+            } else {
+                emit(events, wake_w, LiveEvent.ActionDone { msg: move res.error, is_err: true })
+            }
+        } else if file_opt is .Some(fp) {
+            open_local_path_detached(fp)
+            let ok_msg = if content_kind == "files" { "Opened in Finder" } else { "Opening on this Mac..." }
+            emit(events, wake_w, LiveEvent.ActionDone { msg: move ok_msg, is_err: false })
+        }
+        return
+    }
+
+    let (ok, snap_opt, err_msg) = core.cast_play(hash_opt, file_index_opt, file_opt, target_name, target_ip, target_port, target_proto)
+    if ok {
+        if move snap_opt is .Some(snap) {
+            if snap.airplay && !snap.media_url.is_empty() {
+                let rel = if snap.current_time > snap.hls_base { snap.current_time - snap.hls_base } else { 0.0 }
+                let _ = shell.airplay_play(snap.media_url, rel)
+            }
+            let lbl = if snap.airplay {
+                "Choose your Apple TV in AirPlay"
+            } else if snap.state == "PLAYING" || snap.state == "BUFFERING" || snap.state == "PAUSED" {
+                "Playing on $target_name"
+            } else {
+                "Started on $target_name"
+            }
+            emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: false, force: true })
+            emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+            emit(events, wake_w, LiveEvent.ActionDone { msg: move lbl, is_err: false })
+        }
+    } else {
+        if err_msg.contains("Local Network blocked") {
+            emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: true, force: true })
+        }
+        emit(events, wake_w, LiveEvent.ActionDone { msg: move err_msg, is_err: true })
+    }
+}
+
+priv fn build_standalone_shell_status(builtin_dir: str, user_dir: str, look_id: str, state_dir: str) -> opul_sdk.shell.ShellStatus needs { std.sys.Fs } {
+    let manifests = opul_sdk.looks.discover_looks(builtin_dir, user_dir)
+    let summaries: Vec<opul_sdk.shell.LookSummary> = []
+    let active_name = opul_sdk.looks.id_to_display_name(look_id)
+    for i in 0u64..manifests.len() {
+        let m = manifests[i]
+        let act = m.id == look_id
+        if act { active_name = m.name.clone() }
+        summaries.push(opul_sdk.shell.LookSummary {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            description: m.description.clone(),
+            author: m.author.clone(),
+            version: m.version.clone(),
+            builtin: m.builtin,
+            built: opul_sdk.looks.is_binary_built(m),
+            active: act,
+            dir: m.dir.clone(),
+        })
+    }
+    let crash = opul_sdk.looks.load_crash_report(state_dir)
+    opul_sdk.shell.ShellStatus {
+        online: false,
+        active_look_id: look_id.clone(),
+        active_look_name: move active_name,
+        switching: false,
+        building_look: "",
+        looks: move summaries,
+        last_crash: move crash,
+        target: opul_sdk.shell.default_target(),
+        airplay: opul_sdk.shell.empty_airplay(),
+        login_status: 3u64,
+        local_net_denied: false,
+    }
+}
+
+/// Thread A: executes user-triggered Core and Shell actions immediately.
+pub fn run_action_worker(
+    env: opul_sdk.shell.ShellEnv,
+    home_dir: str,
+    rx: std.sync.Receiver<LiveJob>,
+    events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
+    seek_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    wake_w: i32,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let core = opul_sdk.core.CoreClient.new(env.core_sock.clone())
+    let shell = opul_sdk.shell.ShellClient.new(env.shell_sock.clone())
+    let builtin_dir = opul_sdk.looks.resolve_builtin_looks_dir()
+    let user_dir = opul_sdk.looks.resolve_user_looks_dir()
+    let state_dir = opul_sdk.ipc.opul_state_dir()
+
+    loop {
+        let job = try { rx.recv()? } catch { _ => break }
+        match move job {
+            .Shutdown => break,
+            .Startup => {
+                // 1. Sync Shell status (or standalone Look list)
+                if shell.status() is .Some((sh_st, _)) {
+                    emit(events, wake_w, LiveEvent.ShellSync { status: move sh_st })
+                } else {
+                    let fallback = build_standalone_shell_status(builtin_dir, user_dir, env.look_id, state_dir)
+                    emit(events, wake_w, LiveEvent.ShellSync { status: move fallback })
+                }
+
+                // 2. Sync Core (auto-start if needed)
+                let (on1, st1, tr1, _) = core.fetch_fast()
+                let online_now = on1
+                let stats_now = move st1
+                let tr_now = move tr1
+                if !online_now {
+                    let _ = opul_sdk.core.spawn_daemon(home_dir)
+                    let (on2, st2, tr2, _) = core.fetch_fast()
+                    online_now = on2
+                    stats_now = move st2
+                    tr_now = move tr2
+                } else if core.is_bundled_daemon_stale() {
+                    let cast_busy = match core.cast_status() {
+                        .Some((cs, _)) => cs.active,
+                        .None => false,
+                    }
+                    if !cast_busy && tr_now.is_empty() {
+                        let _ = core.restart_bundled_daemon(home_dir)
+                        let (on2, st2, tr2, _) = core.fetch_fast()
+                        online_now = on2
+                        stats_now = move st2
+                        tr_now = move tr2
+                    }
+                }
+                emit(events, wake_w, LiveEvent.FastSync { online: online_now, stats: move stats_now, transfers: move tr_now })
+                let (dd, lib, _) = core.get_catalog()
+                emit(events, wake_w, LiveEvent.LibrarySync { download_dir: move dd, items: move lib })
+                let cast_active_now = false
+                if core.cast_status() is .Some((cs, _)) {
+                    cast_active_now = cs.active
+                    emit(events, wake_w, LiveEvent.CastSync { snap: move cs, from_action: false })
+                }
+                let last_c = core.last_cast()
+                emit(events, wake_w, LiveEvent.LastCastSync { last: move last_c })
+                let devs = core.discover_devices()
+                let probe_ip = if devs.is_empty() { "" } else { devs[0].ip.clone() }
+                let any_casting_tv = false
+                for di in 0u64..devs.len() {
+                    if devs[di].status.starts_with("Casting:") || devs[di].status == "Default Media Receiver" {
+                        any_casting_tv = true
+                        break
+                    }
+                }
+                emit(events, wake_w, LiveEvent.TvsSync { devices: move devs, notify: false })
+                if cast_active_now || any_casting_tv {
+                    emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if core.local_network_denied(probe_ip) is .Some(denied) {
+                    if denied {
+                        std.time.sleep(std.time.millis(250i64))
+                        let d2 = core.local_network_denied(probe_ip) ?? false
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: d2, force: d2 })
+                    } else {
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: false, force: true })
+                    }
+                }
+            },
+            .ScanTvs { notify } => {
+                let devs = core.discover_devices()
+                let probe_ip = if devs.is_empty() { "" } else { devs[0].ip.clone() }
+                emit(events, wake_w, LiveEvent.TvsSync { devices: move devs, notify })
+                let cast_busy = match core.cast_status() {
+                    .Some((cs, _)) => cs.active,
+                    .None => false,
+                }
+                if cast_busy {
+                    emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if core.local_network_denied(probe_ip) is .Some(denied) {
+                    let (_, _, tr_now, _) = core.fetch_fast()
+                    if denied && core.is_bundled_daemon_stale() && tr_now.is_empty() {
+                        let _ = core.restart_bundled_daemon(home_dir)
+                        let d2 = core.local_network_denied(probe_ip) ?? false
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: d2, force: !d2 })
+                    } else {
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                    }
+                }
+            },
+            .SyncLibrary => {
+                let (dd, lib, _) = core.get_catalog()
+                emit(events, wake_w, LiveEvent.LibrarySync { download_dir: move dd, items: move lib })
+            },
+            .SyncShell => {
+                if shell.status() is .Some((sh_st, _)) {
+                    emit(events, wake_w, LiveEvent.ShellSync { status: move sh_st })
+                } else {
+                    let fallback = build_standalone_shell_status(builtin_dir, user_dir, env.look_id, state_dir)
+                    emit(events, wake_w, LiveEvent.ShellSync { status: move fallback })
+                }
+            },
+            .LaunchSource { source, target_ip, target_name, target_port, target_proto } => {
+                let (online, _, _, _) = core.fetch_fast()
+                if !online { let _ = opul_sdk.core.spawn_daemon(home_dir) }
+                let is_torrent = source.starts_with("magnet:") || source.ends_with(".torrent") || source.len() == 40u64
+                if is_torrent {
+                    let res = core.add_source(source, true, false, false, 8000u64)
+                    if res.ok {
+                        let (on, stats, tr, _) = core.fetch_fast()
+                        emit(events, wake_w, LiveEvent.FastSync { online: on, stats: move stats, transfers: move tr })
+                        if !res.info_hash.is_empty() && (res.content_kind == "video" || (res.content_kind == "audio" && (!target_ip.is_empty() || target_proto == "airplay"))) {
+                            exec_play_target(core, shell, .Some(res.info_hash), .None, .None, res.content_kind, target_ip, target_name, target_port, target_proto, events, wake_w)
+                        } else {
+                            let msg = if res.content_kind == "audio" {
+                                "Downloading audio..."
+                            } else if res.content_kind == "book" {
+                                if res.state == "seeding" { "Book ready to read" } else { "Downloading book..." }
+                            } else if res.content_kind == "comic" {
+                                "Downloading comic..."
+                            } else if res.state == "resolving" || res.content_kind == "resolving" {
+                                "Added to downloads, finding peers..."
+                            } else {
+                                "Downloading files..."
+                            }
+                            emit(events, wake_w, LiveEvent.ActionDone { msg: move msg, is_err: false })
+                        }
+                    } else {
+                        emit(events, wake_w, LiveEvent.ActionDone { msg: move res.error, is_err: true })
+                    }
+                } else {
+                    let lkind = opul_sdk.fmt.infer_local_kind(source)
+                    exec_play_target(core, shell, .None, .None, .Some(source), lkind, target_ip, target_name, target_port, target_proto, events, wake_w)
+                }
+            },
+            .PlayTransfer { hash, content_kind, target_ip, target_name, target_port, target_proto } => {
+                exec_play_target(core, shell, .Some(hash), .None, .None, content_kind, target_ip, target_name, target_port, target_proto, events, wake_w)
+            },
+            .PlayFile { path, content_kind, target_ip, target_name, target_port, target_proto } => {
+                exec_play_target(core, shell, .None, .None, .Some(path), content_kind, target_ip, target_name, target_port, target_proto, events, wake_w)
+            },
+            .PlayNextEpisode { torrent_id, file_index, file_path, target_ip, target_name, target_port, target_proto } => {
+                if !torrent_id.is_empty() && file_index.is_some() {
+                    exec_play_target(core, shell, .Some(torrent_id), file_index, .None, "video", target_ip, target_name, target_port, target_proto, events, wake_w)
+                } else if !file_path.is_empty() {
+                    exec_play_target(core, shell, .None, .None, .Some(file_path), "video", target_ip, target_name, target_port, target_proto, events, wake_w)
+                }
+            },
+            .ResumeLastCast => {
+                let (ok, snap_opt, err) = core.cast_resume()
+                if ok {
+                    if move snap_opt is .Some(snap) {
+                        let dn = snap.device.clone()
+                        emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                        emit(events, wake_w, LiveEvent.ActionDone { msg: "Resumed on $dn", is_err: false })
+                    }
+                } else {
+                    emit(events, wake_w, LiveEvent.ActionDone { msg: move err, is_err: true })
+                }
+            },
+            .PinLibraryItem { dir, pinned } => {
+                let _ = core.set_pinned(dir, pinned)
+                let (dd, lib, _) = core.get_catalog()
+                emit(events, wake_w, LiveEvent.LibrarySync { download_dir: move dd, items: move lib })
+                emit(events, wake_w, LiveEvent.ActionDone { msg: if pinned { "Pinned in Library (kept during auto-cleanup)" } else { "Unpinned from Library" }, is_err: false })
+            },
+            .TogglePause { hash, paused } => {
+                let _ = if paused { core.resume(hash) } else { core.pause(hash) }
+                let (on, stats, tr, _) = core.fetch_fast()
+                emit(events, wake_w, LiveEvent.FastSync { online: on, stats: move stats, transfers: move tr })
+            },
+            .PauseAll => {
+                let _ = core.pause_all()
+                let (on, stats, tr, _) = core.fetch_fast()
+                emit(events, wake_w, LiveEvent.FastSync { online: on, stats: move stats, transfers: move tr })
+                emit(events, wake_w, LiveEvent.ActionDone { msg: "Paused all downloads", is_err: false })
+            },
+            .ResumeAll => {
+                let _ = core.resume_all()
+                let (on, stats, tr, _) = core.fetch_fast()
+                emit(events, wake_w, LiveEvent.FastSync { online: on, stats: move stats, transfers: move tr })
+                emit(events, wake_w, LiveEvent.ActionDone { msg: "Resumed all downloads", is_err: false })
+            },
+            .Recheck { hash } => {
+                let _ = core.recheck(hash)
+                emit(events, wake_w, LiveEvent.ActionDone { msg: "Rechecking pieces...", is_err: false })
+            },
+            .RemoveTransfer { hash, delete_files } => {
+                let _ = core.remove(hash, delete_files)
+                let (on, stats, tr, _) = core.fetch_fast()
+                emit(events, wake_w, LiveEvent.FastSync { online: on, stats: move stats, transfers: move tr })
+                let (dd, lib, _) = core.get_catalog()
+                emit(events, wake_w, LiveEvent.LibrarySync { download_dir: move dd, items: move lib })
+                emit(events, wake_w, LiveEvent.ActionDone { msg: if delete_files { "Moved files to Trash" } else { "Removed from downloads" }, is_err: false })
+            },
+            .CastControl { action, val, seek_seq } => {
+                if action == "seek" && seek_seq > 0u64 {
+                    let cur_seq = seek_gen.with { a => a.load(std.sync.Ordering.Acquire) }
+                    if seek_seq < cur_seq { continue }
+                }
+                let (ok, snap_opt, err) = core.cast_control(action, val)
+                if action == "seek" && seek_seq > 0u64 {
+                    let cur_seq = seek_gen.with { a => a.load(std.sync.Ordering.Acquire) }
+                    if seek_seq < cur_seq { continue }
+                }
+                if ok {
+                    if move snap_opt is .Some(snap) {
+                        emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                    }
+                    if action == "stop" {
+                        let _ = shell.airplay_control(6u64, 0.0)
+                        emit(events, wake_w, LiveEvent.ActionDone { msg: "Stopped casting", is_err: false })
+                    }
+                } else {
+                    emit(events, wake_w, LiveEvent.ActionDone { msg: move err, is_err: true })
+                }
+            },
+            .CastSubtitle { track_id } => {
+                if core.cast_subtitle(track_id) is .Some(snap) {
+                    emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                }
+            },
+            .CastAudio { ord, passthrough } => {
+                let (ok, snap_opt, err) = core.cast_audio(ord, passthrough)
+                if ok {
+                    if move snap_opt is .Some(snap) {
+                        emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                    }
+                    emit(events, wake_w, LiveEvent.ActionDone { msg: "Switched audio stream", is_err: false })
+                } else {
+                    emit(events, wake_w, LiveEvent.ActionDone { msg: move err, is_err: true })
+                }
+            },
+            .CastSubOffset { delta, reset } => {
+                if core.cast_sub_offset(delta, reset) is .Some(snap) {
+                    emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                }
+            },
+            .CastSubScale { scale } => {
+                if core.cast_sub_scale(scale) is .Some(snap) {
+                    emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
+                }
+            },
+            .SwitchLook { id } => {
+                let (ok, msg) = shell.switch_look(id)
+                emit(events, wake_w, LiveEvent.LookSwitchResult { ok, msg: move msg })
+            },
+            .ReloadLook => {
+                let (ok, msg) = shell.reload_look()
+                emit(events, wake_w, LiveEvent.LookSwitchResult { ok, msg: move msg })
+            },
+            .ResetLook => {
+                let (ok, msg) = shell.reset_to_default()
+                emit(events, wake_w, LiveEvent.LookSwitchResult { ok, msg: move msg })
+            },
+            .DismissCrash => {
+                let _ = shell.dismiss_crash()
+                opul_sdk.looks.clear_crash_report(state_dir)
+            },
+            .SetShellTarget { target } => {
+                let _ = shell.set_target(target)
+            },
+            .AirPlayPlay { url, start_secs } => {
+                let _ = shell.airplay_play(url, start_secs)
+            },
+            .AirPlayControl { cmd, val } => {
+                let _ = shell.airplay_control(cmd, val)
+            },
+            .AirPlayPicker { x, y } => {
+                let _ = shell.airplay_show_picker(x, y)
+            },
+            .SetLoginItem { enable } => {
+                let ok = shell.set_login_item(enable)
+                if ok {
+                    emit(events, wake_w, LiveEvent.ActionDone { msg: if enable { "Launch at Login enabled" } else { "Launch at Login disabled" }, is_err: false })
+                }
+            },
+            .OpenLocalNetSettings => {
+                let _ = shell.open_local_network_settings()
+            },
+            .RevealLooksDir => {
+                if !shell.reveal_looks_dir() {
+                    let _ = try { std.sys.Fs.make_dir_all(user_dir)?; true } catch { _ => false }
+                    open_local_path_detached(user_dir)
+                }
+            },
+            .OpenPath { path } => {
+                open_local_path_detached(path)
+            },
+            .CheckPermissions { ip } => {
+                let cast_busy = match core.cast_status() {
+                    .Some((cs, _)) => cs.active,
+                    .None => false,
+                }
+                if cast_busy {
+                    emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if core.local_network_denied(ip) is .Some(denied) {
+                    let (_, _, tr_now, _) = core.fetch_fast()
+                    if denied && core.is_bundled_daemon_stale() && tr_now.is_empty() {
+                        let _ = core.restart_bundled_daemon(home_dir)
+                        let d2 = core.local_network_denied(ip) ?? false
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: d2, force: !d2 })
+                    } else {
+                        emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                    }
+                }
+            },
+            .StopDaemonForRelaunch => {
+                let _ = core.shutdown()
+                core.wait_stopped()
+                if !shell.relaunch_app() {
+                    emit(events, wake_w, LiveEvent.ReadyToRelaunch)
+                }
+            },
+            .QuitApp => {
+                let _ = shell.quit_app()
+            },
+        }
+    }
+}
+
+/// Thread B: change-detecting adaptive poller for Core + Shell events (0 wakeups & ~0% CPU when unchanged).
+pub fn run_live_poller(
+    env: opul_sdk.shell.ShellEnv,
+    events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    perm_denied: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.sys.Clock, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let core = opul_sdk.core.CoreClient.new(env.core_sock.clone())
+    let shell = opul_sdk.shell.ShellClient.new(env.shell_sock.clone())
+    std.time.sleep(std.time.millis(450i64))
+
+    let cycle: u64 = 0u64
+    let last_cast_active = false
+    let last_fast_sig = ""
+    let last_cast_sig = ""
+    let last_lib_sig = ""
+    let last_shell_sig = ""
+    let perm_emitted = false
+    let last_perm_checked_ns: u64 = 0u64
+
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        cycle += 1u64
+
+        // 1. Poll Shell commands & status (fast, local Unix socket)
+        if env.managed {
+            let cmds = shell.poll_commands()
+            if !cmds.is_empty() {
+                emit(events, wake_w, LiveEvent.ShellCommands { commands: move cmds })
+            }
+            if cycle % 2u64 == 0u64 {
+                if shell.status() is .Some((sh_st, sh_sig)) {
+                    if sh_sig != last_shell_sig {
+                        last_shell_sig = move sh_sig
+                        emit(events, wake_w, LiveEvent.ShellSync { status: move sh_st })
+                    }
+                }
+            }
+        }
+
+        // 2. Poll Core transfers & stats
+        let (online, stats, transfers, fast_sig) = core.fetch_fast()
+        let has_active = !transfers.is_empty() || last_cast_active
+        if fast_sig != last_fast_sig {
+            last_fast_sig = move fast_sig
+            emit(events, wake_w, LiveEvent.FastSync { online, stats: move stats, transfers: move transfers })
+        }
+
+        if online {
+            let cur_denied = perm_denied.with { a => a.load(std.sync.Ordering.Acquire) }
+            if cur_denied {
+                let pnow = std.perf.now_ns()
+                if last_perm_checked_ns == 0u64 || pnow >= last_perm_checked_ns + 2_000_000_000u64 {
+                    last_perm_checked_ns = pnow
+                    if core.local_network_denied("") is .Some(denied) {
+                        let prev = perm_denied.with { a => a.swap(denied, std.sync.Ordering.AcqRel) }
+                        if !denied || denied != prev || !perm_emitted {
+                            perm_emitted = true
+                            emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                        } else {
+                            emit(events, wake_w, LiveEvent.PermissionsSync { local_net_denied: true, force: false })
+                        }
+                    }
+                }
+            }
+        }
+
+        let want_cast_poll = online && ((last_cast_active && (cycle % 2u64 == 0u64)) || (cycle % 4u64 == 0u64))
+        if want_cast_poll {
+            if core.cast_status() is .Some((cs, cast_sig)) {
+                last_cast_active = cs.active
+                if cast_sig != last_cast_sig {
+                    last_cast_sig = move cast_sig
+                    emit(events, wake_w, LiveEvent.CastSync { snap: move cs, from_action: false })
+                }
+            }
+        }
+
+        if online && (cycle % 18u64 == 0u64) {
+            let (dd, lib, lib_sig) = core.get_catalog()
+            if lib_sig != last_lib_sig {
+                last_lib_sig = move lib_sig
+                emit(events, wake_w, LiveEvent.LibrarySync { download_dir: move dd, items: move lib })
+            }
+        }
+
+        let sleep_steps: u64 = if has_active { 12u64 } else if env.managed { 16u64 } else { 36u64 }
+        for _ in 0u64..sleep_steps {
+            if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            std.time.sleep(std.time.millis(50i64))
+        }
+    }
+}
+
+/// Thread C: latest-wins 240x135 RGBA8 video scrubber thumbnail fetcher.
+pub fn run_thumb_worker(
+    core_sock: str,
+    thumb_rx: std.sync.Receiver<u64>,
+    thumb_req: std.sync.Shared<std.sync.Mutex<ThumbReqState>>,
+    events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.os.Libc, opul_sdk.ipc.IpcBridge } {
+    let core = opul_sdk.core.CoreClient.new(core_sock)
+    let last_seq: u64 = 0u64
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        let _ = try { thumb_rx.recv()? } catch { _ => break }
+        loop {
+            if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            while thumb_rx.try_recv() is .Ok(_) {}
+            let (seq, bucket, title) = std.sync.Shared.with_mutex(thumb_req, { mut q =>
+                (q.seq, q.bucket, q.title.clone())
+            })
+            if seq == 0u64 || seq == last_seq || title.is_empty() { break }
+            last_seq = seq
+            match core.cast_thumb_rgba(bucket) {
+                .Some(bytes) => {
+                    emit(events, wake_w, LiveEvent.ThumbReady {
+                        title: move title, bucket, rgba: move bytes, unbuffered: false,
+                    })
+                },
+                .None => {
+                    emit(events, wake_w, LiveEvent.ThumbReady {
+                        title: move title, bucket, rgba: [], unbuffered: true,
+                    })
+                },
+            }
+        }
+    }
+}

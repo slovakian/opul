@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "core",
+        "sdk",
+        "desktop",
+    ]
+}
