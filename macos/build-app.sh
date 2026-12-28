@@ -55,6 +55,7 @@ stage_look_template() {
         cp -R "$f" "$dest/desktop/$base"
     done
     cp "$ROOT/looks/starter/main.blood" "$dest/starter/main.blood"
+    cp "$ROOT/looks/starter/AGENTS.md" "$dest/AGENTS.md"
     cp "$ROOT/looks/examples/orbit/main.blood" "$dest/orbit/main.blood"
     if [[ -f "$ROOT/macos/look-template.lock" ]]; then
         cp "$ROOT/macos/look-template.lock" "$dest/package.lock"
@@ -76,14 +77,15 @@ if [[ "${SKIP_BLOOD_BUILD:-0}" != "1" ]]; then
     BLOOD_CPU=native blood build opul_shell.main --opt 3 --lto thin -o "$ROOT/opul-shell"
 fi
 
-echo "3/6 Building built-in Default Look (opul_look_default.main)..."
-mkdir -p "$ROOT/looks/default/build"
+echo "3/6 Building built-in Looks (Default + Classic Mac)..."
+mkdir -p "$ROOT/looks/default/build" "$ROOT/looks/classic-mac/build"
 if [[ "${SKIP_BLOOD_BUILD:-0}" != "1" ]]; then
     BLOOD_CPU=native blood build opul_look_default.main --opt 3 --lto thin -o "$ROOT/looks/default/build/look"
+    BLOOD_CPU=native blood build opul_look_classic_mac.main --opt 3 --lto thin -o "$ROOT/looks/classic-mac/build/look"
 fi
 
 if [[ "${SKIP_HOME_INSTALL:-0}" != "1" ]]; then
-    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/opul/looks/default/build"
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/opul/looks/default/build" "$HOME/.local/share/opul/looks/classic-mac/build"
     rm -f "$HOME/.local/bin/opul" "$HOME/.local/bin/bt" "$HOME/.local/bin/torr" "$HOME/.local/bin/opul-shell"
     install -m 755 "$ROOT/opul" "$HOME/.local/bin/opul"
     sign_macho "$HOME/.local/bin/opul" || true
@@ -97,6 +99,9 @@ if [[ "${SKIP_HOME_INSTALL:-0}" != "1" ]]; then
     cp "$ROOT/looks/default/look.toml" "$HOME/.local/share/opul/looks/default/look.toml"
     install -m 755 "$ROOT/looks/default/build/look" "$HOME/.local/share/opul/looks/default/build/look"
     sign_macho "$HOME/.local/share/opul/looks/default/build/look" || true
+    cp "$ROOT/looks/classic-mac/look.toml" "$HOME/.local/share/opul/looks/classic-mac/look.toml"
+    install -m 755 "$ROOT/looks/classic-mac/build/look" "$HOME/.local/share/opul/looks/classic-mac/build/look"
+    sign_macho "$HOME/.local/share/opul/looks/classic-mac/build/look" || true
     stage_look_template "$HOME/.local/share/opul/look-template"
 fi
 
@@ -116,16 +121,19 @@ for entry in \
 done
 iconutil -c icns "$ICONSET" -o "$STAGE/AppIcon.icns"
 
-echo "5/6 Assembling pure-Blood Opul.app bundle (Shell + Core + Default Look + Look SDK template)..."
+echo "5/6 Assembling pure-Blood Opul.app bundle (Shell + Core + Built-in Looks + Look SDK template)..."
 APP_BUNDLE="$STAGE/Opul.app"
 mkdir -p \
     "$APP_BUNDLE/Contents/MacOS" \
-    "$APP_BUNDLE/Contents/Resources/looks/default/build"
+    "$APP_BUNDLE/Contents/Resources/looks/default/build" \
+    "$APP_BUNDLE/Contents/Resources/looks/classic-mac/build"
 cp "$ROOT/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$STAGE/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 cp "$ROOT/core/ui.html" "$APP_BUNDLE/Contents/Resources/ui.html"
 cp "$ROOT/looks/default/look.toml" "$APP_BUNDLE/Contents/Resources/looks/default/look.toml"
 install -m 755 "$ROOT/looks/default/build/look" "$APP_BUNDLE/Contents/Resources/looks/default/build/look"
+cp "$ROOT/looks/classic-mac/look.toml" "$APP_BUNDLE/Contents/Resources/looks/classic-mac/look.toml"
+install -m 755 "$ROOT/looks/classic-mac/build/look" "$APP_BUNDLE/Contents/Resources/looks/classic-mac/build/look"
 stage_look_template "$APP_BUNDLE/Contents/Resources/look-template"
 install -m 755 "$ROOT/opul-shell" "$APP_BUNDLE/Contents/MacOS/Opul"
 install -m 755 "$ROOT/opul" "$APP_BUNDLE/Contents/MacOS/opul-cli"
@@ -133,6 +141,7 @@ install -m 755 "$ROOT/opul" "$APP_BUNDLE/Contents/MacOS/opul-cli"
 echo "6/6 Signing inside-out and installing $APP_DEST..."
 sign_macho "$APP_BUNDLE/Contents/MacOS/opul-cli"
 sign_macho "$APP_BUNDLE/Contents/Resources/looks/default/build/look"
+sign_macho "$APP_BUNDLE/Contents/Resources/looks/classic-mac/build/look"
 sign_macho "$APP_BUNDLE/Contents/MacOS/Opul"
 sign_macho "$APP_BUNDLE"
 rm -rf "$APP_DEST"
@@ -145,4 +154,4 @@ fi
 
 echo "Installed: $APP_DEST"
 du -sh "$APP_DEST"
-ls -lh "$APP_DEST/Contents/MacOS" "$APP_DEST/Contents/Resources/looks/default/build"
+ls -lh "$APP_DEST/Contents/MacOS" "$APP_DEST/Contents/Resources/looks/default/build" "$APP_DEST/Contents/Resources/looks/classic-mac/build"

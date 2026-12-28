@@ -24,6 +24,8 @@ namespace opul_shell
 // 42 = Reveal Looks Folder...
 // 43 = View Crash / Build Log...
 // 44 = Dismiss Crash Notice
+// 45 = Open Appearance Settings...
+// 46 = Open Settings...
 // 99 = Quit Opul
 // 100..119 = Select TV index (tag - 100)
 // 200..249 = Select Look index (tag - 200)
@@ -78,17 +80,21 @@ pub fn build_menubar_tsv(st: ShellState) -> str {
         out.push_str("S\n")
     }
 
-    // 3. Looks Switcher & Unbreakable Recovery Submenu
-    let look_hdr = if !st.building_look.is_empty() { "Look (Building...)" } else { "Look · ${opul_sdk.fmt.sanitize_tsv_cell(st.active_look_name)}" }
-    out.push_str("B\t$look_hdr\tsparkles\n")
+    // 3. Appearance Submenu (Looks switcher, theme toggle, & unbreakable recovery escape hatch)
+    let app_hdr = if !st.building_look.is_empty() { "Appearance (Building...)" } else { "Appearance · ${opul_sdk.fmt.sanitize_tsv_cell(st.active_look_name)}" }
+    out.push_str("B\t$app_hdr\tpaintbrush\n")
+    out.push_str("H\tLooks\n")
     let max_looks = if st.looks.len() > 50u64 { 50u64 } else { st.looks.len() }
     for i in 0u64..max_looks {
         let m = st.looks[i]
         let sel = if m.id == st.active_look_id { "1" } else { "0" }
         let tag = 200u64 + i
-        let ic = if m.builtin { "macwindow" } else { "paintbrush" }
+        let ic = if m.builtin { "macwindow" } else { "sparkles" }
         out.push_str("I\t$tag\t$sel\t1\t\t\t${opul_sdk.fmt.sanitize_tsv_cell(m.name)}\t$ic\n")
     }
+    out.push_str("S\n")
+    out.push_str("I\t21\t0\t1\t\t\tToggle Light / Dark Mode\tcircle.lefthalf.filled\n")
+    out.push_str("I\t45\t0\t1\t\t\tAppearance Settings...\tslider.horizontal.3\n")
     out.push_str("S\n")
     out.push_str("I\t40\t0\t1\t\t\tReload Current Look\tarrow.clockwise\n")
     out.push_str("I\t41\t0\t1\t\t\tReset to Default Look\tarrow.uturn.backward\n")
@@ -120,7 +126,7 @@ pub fn build_menubar_tsv(st: ShellState) -> str {
     out.push_str("I\t3\t0\t1\t\t\tOpen File or Torrent...\tfolder\n")
     out.push_str("I\t4\t0\t1\t\t\tOpen Downloads Folder\tfolder.fill\n")
     out.push_str("S\n")
-    out.push_str("I\t21\t0\t1\t\t\tToggle Appearance\tcircle.lefthalf.filled\n")
+    out.push_str("I\t46\t0\t1\t,\tc\tSettings...\tgearshape\n")
     if st.login_status != 3u64 {
         let ck = if st.login_status == 1u64 { "1" } else { "0" }
         out.push_str("I\t20\t$ck\t1\t\t\tLaunch at Login\tpower\n")

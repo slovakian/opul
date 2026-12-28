@@ -260,6 +260,17 @@ priv fn apply_live_events(
                             st.is_light = !st.is_light
                             save_theme_pref(st)
                         },
+                        .OpenSettings { section } => {
+                            opul_desktop.activate_window()
+                            st.nav = NavView.Settings
+                            st.settings_section = if section == "general" {
+                                SettingsSection.General
+                            } else if section == "network" {
+                                SettingsSection.Network
+                            } else {
+                                SettingsSection.Appearance
+                            }
+                        },
                         .OpenSource { source } => {
                             opul_desktop.activate_window()
                             launch_source_async(mut st, tx, source)
@@ -607,6 +618,14 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         if ara > 0u64 { raw.push(CmdKEntry { icon: "play.circle", title: "Resume All Downloads", subtitle: "Resume every paused transfer", kind: "action", arg1: "resume_all", arg2: "", arg3: "", port: 0u64, busy: false, score: ara + 18u64 }) }
     }
 
+    let a_app = score_cmdk_match(ql, "Settings: Appearance", "Change Looks and color scheme (Cmd+,)", "settings preferences appearance looks theme")
+    if a_app > 0u64 {
+        raw.push(CmdKEntry { icon: "paintbrush.fill", title: "Settings: Appearance", subtitle: "Looks & color scheme (Cmd+,)", kind: "action", arg1: "settings_appearance", arg2: "", arg3: "", port: 0u64, busy: false, score: a_app + 22u64 })
+    }
+    let a_gen = score_cmdk_match(ql, "Settings: General", "Launch at Login, Downloads folder, Core status", "settings preferences general startup downloads")
+    if a_gen > 0u64 {
+        raw.push(CmdKEntry { icon: "gearshape", title: "Settings: General", subtitle: "Startup & Core engine", kind: "action", arg1: "settings_general", arg2: "", arg3: "", port: 0u64, busy: false, score: a_gen + 18u64 })
+    }
     let theme_lbl = if st.is_light { "Switch to Dark Theme" } else { "Switch to Light Theme" }
     let a_theme = score_cmdk_match(ql, theme_lbl, "Toggle Dark / Light appearance (Cmd+Shift+L)", "theme dark light appearance mode color")
     if a_theme > 0u64 {
@@ -710,7 +729,13 @@ priv fn exec_cmdk_entry(
         sync_target_to_shell(st, tx)
         set_toast(mut st, "Output set to ${entry.arg2}", false)
     } else if entry.kind == "action" {
-        if entry.arg1 == "toggle_theme" {
+        if entry.arg1 == "settings_appearance" {
+            st.nav = NavView.Settings
+            st.settings_section = SettingsSection.Appearance
+        } else if entry.arg1 == "settings_general" {
+            st.nav = NavView.Settings
+            st.settings_section = SettingsSection.General
+        } else if entry.arg1 == "toggle_theme" {
             st.is_light = !st.is_light
             save_theme_pref(st)
         } else if entry.arg1 == "reveal_looks" {
@@ -819,6 +844,20 @@ priv fn handle_msg(
             st.show_output_menu = false
             st.confirm_remove = ""
             if nav == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
+            if nav == NavView.Settings { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
+        },
+        .OpenSettings { section } => {
+            st.nav = NavView.Settings
+            st.settings_section = section
+            st.show_output_menu = false
+            st.show_cc_menu = false
+            st.confirm_remove = ""
+            dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
+        },
+        .SelectSettingsSection { section } => {
+            st.nav = NavView.Settings
+            st.settings_section = section
+            if section == SettingsSection.Appearance { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
         },
         .SelectKind { kind } => {
             st.kind_filter = kind
@@ -1176,6 +1215,10 @@ priv fn handle_msg(
             st.switching_look = true
             dispatch_job(tx, opul_sdk.live.LiveJob.ReloadLook)
         },
+        .ResetLook => {
+            st.switching_look = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.ResetLook)
+        },
         .RevealLooksFolder => {
             dispatch_job(tx, opul_sdk.live.LiveJob.RevealLooksDir)
         },
@@ -1272,6 +1315,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
         defer opul_desktop.detach_file_drop()
 
         let initial_light = (opul_sdk.shell.load_pref(env.look_data_dir, "theme") ?? "dark") == "light"
+        let init_nav = if (std.sys.Env.var("OPUL_INITIAL_VIEW") ?? "") == "settings" { NavView.Settings } else { NavView.Downloads }
         let icon_rgba = opul_desktop.load_app_icon_rgba(env.resources_dir, 128u64)
 
         let st = AppState {
@@ -1280,7 +1324,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             shell_online: false,
             is_light: initial_light,
             sidebar_open: true,
-            nav: NavView.Downloads,
+            chrome_insets: opul_desktop.empty_chrome_insets(),
+            nav: init_nav,
+            settings_section: SettingsSection.Appearance,
             kind_filter: KindFilter.All,
             search_field: ui.TextField {},
             show_add_bar: false,
@@ -1488,6 +1534,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                             st.thumb_img_id = lw.sh.replace_image(st.thumb_img_id, st.thumb_rgba, 240u64, 135u64)
                                             st.thumb_dirty = false
                                         }
+                                        st.chrome_insets = opul_desktop.window_chrome_insets("Opul", true)
                                         let cmdk_rows = if st.cmdk_open { build_cmdk_entries(st) } else { [] }
                                         draw_app(st, cmdk_rows, mut lw.session.scene.draft)
                                     }

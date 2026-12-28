@@ -1,0 +1,584 @@
+/// Classic Macintosh System 6/7 palette & pre-interned UI styles (`looks/classic-mac/theme.blood`).
+namespace opul_look_classic_mac
+
+pub const MENUBAR_H: f32 = 28.0
+pub const SIDEBAR_W: f32 = 186.0
+pub const DESK_ICONS_W: f32 = 96.0
+
+pub const FACE_GENEVA: u8 = 16u8
+pub const FACE_TITLE: u8 = 17u8
+pub const FACE_MONACO: u8 = 18u8
+
+pub struct RetroPalette {
+    pub mode: RetroMode
+    pub desk_fallback: ui.Color
+    pub paper: ui.Color
+    pub chrome: ui.Color
+    pub chrome_deep: ui.Color
+    pub ink: ui.Color
+    pub sub_ink: ui.Color
+    pub muted_ink: ui.Color
+    pub inv_bg: ui.Color
+    pub inv_fg: ui.Color
+    pub accent: ui.Color
+    pub rule: ui.Color
+    pub stripe: ui.Color
+    pub shadow: ui.Color
+    pub danger_bg: ui.Color
+    pub warn_bg: ui.Color
+}
+
+pub fn retro_palette(mode: RetroMode) -> RetroPalette {
+    match mode {
+        .ClassicBW => RetroPalette {
+            mode,
+            desk_fallback: ui.Color.from_rgb(0xb8b8b8u32, 1.0),
+            paper: ui.Color.from_rgb(0xffffffu32, 1.0),
+            chrome: ui.Color.from_rgb(0xf0f0eeu32, 1.0),
+            chrome_deep: ui.Color.from_rgb(0xdddddddu32 / 16u32, 1.0),
+            ink: ui.Color.from_rgb(0x111111u32, 1.0),
+            sub_ink: ui.Color.from_rgb(0x3a3a3au32, 1.0),
+            muted_ink: ui.Color.from_rgb(0x666666u32, 1.0),
+            inv_bg: ui.Color.from_rgb(0x111111u32, 1.0),
+            inv_fg: ui.Color.from_rgb(0xffffffu32, 1.0),
+            accent: ui.Color.from_rgb(0x111111u32, 1.0),
+            rule: ui.Color.from_rgb(0x111111u32, 1.0),
+            stripe: ui.Color.from_rgb(0x222222u32, 1.0),
+            shadow: ui.Color.from_rgb(0x111111u32, 1.0),
+            danger_bg: ui.Color.from_rgb(0xf4f4f4u32, 1.0),
+            warn_bg: ui.Color.from_rgb(0xf2f2eeu32, 1.0),
+        },
+        .Platinum => RetroPalette {
+            mode,
+            desk_fallback: ui.Color.from_rgb(0x9098b8u32, 1.0),
+            paper: ui.Color.from_rgb(0xffffffu32, 1.0),
+            chrome: ui.Color.from_rgb(0xdddddeu32, 1.0),
+            chrome_deep: ui.Color.from_rgb(0xc6c6ccu32, 1.0),
+            ink: ui.Color.from_rgb(0x111111u32, 1.0),
+            sub_ink: ui.Color.from_rgb(0x363644u32, 1.0),
+            muted_ink: ui.Color.from_rgb(0x5e5e6eu32, 1.0),
+            inv_bg: ui.Color.from_rgb(0x333399u32, 1.0),
+            inv_fg: ui.Color.from_rgb(0xffffffu32, 1.0),
+            accent: ui.Color.from_rgb(0x333399u32, 1.0),
+            rule: ui.Color.from_rgb(0x181822u32, 1.0),
+            stripe: ui.Color.from_rgb(0x5a5a72u32, 1.0),
+            shadow: ui.Color.from_rgb(0x181824u32, 1.0),
+            danger_bg: ui.Color.from_rgb(0xf8e8e8u32, 1.0),
+            warn_bg: ui.Color.from_rgb(0xf6f0dcu32, 1.0),
+        },
+        .Phosphor => RetroPalette {
+            mode,
+            desk_fallback: ui.Color.from_rgb(0x122b18u32, 1.0),
+            paper: ui.Color.from_rgb(0x0a170du32, 1.0),
+            chrome: ui.Color.from_rgb(0x102515u32, 1.0),
+            chrome_deep: ui.Color.from_rgb(0x18381fu32, 1.0),
+            ink: ui.Color.from_rgb(0x44ff77u32, 1.0),
+            sub_ink: ui.Color.from_rgb(0x2cd45cu32, 1.0),
+            muted_ink: ui.Color.from_rgb(0x1f9c44u32, 1.0),
+            inv_bg: ui.Color.from_rgb(0x44ff77u32, 1.0),
+            inv_fg: ui.Color.from_rgb(0x0a170du32, 1.0),
+            accent: ui.Color.from_rgb(0x44ff77u32, 1.0),
+            rule: ui.Color.from_rgb(0x44ff77u32, 1.0),
+            stripe: ui.Color.from_rgb(0x28b852u32, 1.0),
+            shadow: ui.Color.from_rgb(0x040a05u32, 1.0),
+            danger_bg: ui.Color.from_rgb(0x142c19u32, 1.0),
+            warn_bg: ui.Color.from_rgb(0x152f1bu32, 1.0),
+        },
+    }
+}
+
+pub struct RetroStyles {
+    pub desk_bg: ui.StyleId
+    pub menubar: ui.StyleId
+    pub menu_item: ui.StyleId
+    pub menu_item_open: ui.StyleId
+    pub menu_lbl: ui.StyleId
+    pub menu_lbl_open: ui.StyleId
+    pub dropdown_box: ui.StyleId
+    pub dd_row: ui.StyleId
+    pub dd_row_txt: ui.StyleId
+    pub dd_key_txt: ui.StyleId
+    pub dd_hdr: ui.StyleId
+
+    pub hard_shadow: ui.StyleId
+    pub win_frame: ui.StyleId
+    pub titlebar_bg: ui.StyleId
+    pub title_cutout: ui.StyleId
+    pub title_txt: ui.StyleId
+    pub chrome_box_btn: ui.StyleId
+    pub chrome_box_inner: ui.StyleId
+
+    pub info_bar: ui.StyleId
+    pub col_hdr_bar: ui.StyleId
+    pub sidebar_pane: ui.StyleId
+    pub paper_pane: ui.StyleId
+    pub rule: ui.StyleId
+    pub rule_soft: ui.StyleId
+    pub scroll: ui.StyleId
+
+    pub sb_hdr: ui.StyleId
+    pub sb_row: ui.StyleId
+    pub sb_row_sel: ui.StyleId
+    pub sb_txt: ui.StyleId
+    pub sb_txt_sel: ui.StyleId
+    pub sb_cnt: ui.StyleId
+    pub sb_cnt_sel: ui.StyleId
+
+    pub desk_icon_wrap: ui.StyleId
+    pub desk_icon_box: ui.StyleId
+    pub desk_icon_box_sel: ui.StyleId
+    pub desk_icon_lbl: ui.StyleId
+    pub desk_icon_lbl_sel: ui.StyleId
+    pub sb_icon_plate: ui.StyleId
+
+    pub btn: ui.StyleId
+    pub btn_sm: ui.StyleId
+    pub btn_def_outer: ui.StyleId
+    pub btn_def_inner: ui.StyleId
+    pub btn_sm_def_outer: ui.StyleId
+    pub btn_sm_def_inner: ui.StyleId
+    pub btn_active: ui.StyleId
+
+    pub input: ui.StyleId
+    pub search_input: ui.StyleId
+    pub group_box: ui.StyleId
+    pub group_box_pad: ui.StyleId
+    pub list_row: ui.StyleId
+    pub list_row_alt: ui.StyleId
+    pub alert_box: ui.StyleId
+    pub badge: ui.StyleId
+    pub badge_inv: ui.StyleId
+    pub badge_txt: ui.StyleId
+    pub badge_inv_txt: ui.StyleId
+
+    pub h1: ui.StyleId
+    pub h2: ui.StyleId
+    pub body: ui.StyleId
+    pub sub: ui.StyleId
+    pub muted: ui.StyleId
+    pub mono: ui.StyleId
+    pub mono_bold: ui.StyleId
+    pub inv_txt: ui.StyleId
+    pub inv_mono: ui.StyleId
+
+    pub prog_track: ui.StyleId
+    pub prog_fill: ui.StyleId
+    pub chk_box: ui.StyleId
+    pub chk_box_on: ui.StyleId
+    pub radio_outer: ui.StyleId
+    pub radio_dot: ui.StyleId
+
+    pub da_titlebar: ui.StyleId
+    pub da_body: ui.StyleId
+    pub scrub_track: ui.StyleId
+    pub scrub_buf: ui.StyleId
+    pub scrub_fill: ui.StyleId
+    pub scrub_thumb: ui.StyleId
+    pub clear_hit: ui.StyleId
+    pub toast_box: ui.StyleId
+}
+
+pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
+    let f_body = ui.Font { size_pt: 12.5, face: FACE_GENEVA, explicit_face: true }
+    let f_body_sm = ui.Font { size_pt: 11.5, face: FACE_GENEVA, explicit_face: true }
+    let f_title = ui.Font { size_pt: 12.5, face: FACE_TITLE, explicit_face: true }
+    let f_h1 = ui.Font { size_pt: 16.0, face: FACE_TITLE, explicit_face: true }
+    let f_h2 = ui.Font { size_pt: 13.0, face: FACE_TITLE, explicit_face: true }
+    let f_mono = ui.Font { size_pt: 11.0, face: FACE_MONACO, explicit_face: true }
+    let f_mono_sm = ui.Font { size_pt: 10.5, face: FACE_MONACO, explicit_face: true }
+    let f_sec = ui.Font { size_pt: 10.0, face: FACE_TITLE, explicit_face: true }
+
+    RetroStyles {
+        desk_bg: v.style(ui.Style { bg: .Some(p.desk_fallback) }),
+        menubar: v.style(ui.Style {
+            bg: .Some(p.paper),
+        }),
+        menu_item: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.xy(10.0, 3.0),
+        }),
+        menu_item_open: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.xy(10.0, 3.0),
+        }),
+        menu_lbl: v.style(ui.Style {
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_title,
+            inherit_hover: true,
+        }),
+        menu_lbl_open: v.style(ui.Style {
+            color: .Some(p.inv_fg),
+            font: f_title,
+        }),
+        dropdown_box: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.5,
+            corners: .Sharp,
+            pad: ui.Insets.xy(0.0, 4.0),
+        }),
+        dd_row: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.xy(12.0, 5.0),
+        }),
+        dd_row_txt: v.style(ui.Style {
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_body,
+            inherit_hover: true,
+        }),
+        dd_key_txt: v.style(ui.Style {
+            color: .Some(p.muted_ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_mono_sm,
+            inherit_hover: true,
+        }),
+        dd_hdr: v.style(ui.Style {
+            color: .Some(p.muted_ink),
+            font: f_sec,
+        }),
+
+        hard_shadow: v.style(ui.Style { bg: .Some(p.shadow), corners: .Sharp }),
+        win_frame: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.5,
+            corners: .Sharp,
+            clip_children: true,
+        }),
+        titlebar_bg: v.style(ui.Style { bg: .Some(p.paper), corners: .Sharp }),
+        title_cutout: v.style(ui.Style {
+            bg: .Some(p.paper),
+            corners: .Sharp,
+            pad: ui.Insets.xy(10.0, 2.0),
+        }),
+        title_txt: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
+        chrome_box_btn: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+        }),
+        chrome_box_inner: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+        }),
+
+        info_bar: v.style(ui.Style {
+            bg: .Some(p.chrome),
+            pad: ui.Insets.xy(12.0, 5.0),
+        }),
+        col_hdr_bar: v.style(ui.Style {
+            bg: .Some(p.chrome),
+            pad: ui.Insets.xy(12.0, 4.0),
+        }),
+        sidebar_pane: v.style(ui.Style { bg: .Some(p.chrome) }),
+        paper_pane: v.style(ui.Style { bg: .Some(p.paper) }),
+        rule: v.style(ui.Style { bg: .Some(p.rule) }),
+        rule_soft: v.style(ui.Style { bg: .Some(p.chrome_deep) }),
+        scroll: v.style(ui.Style { overscroll: .None }),
+
+        sb_hdr: v.style(ui.Style { color: .Some(p.muted_ink), font: f_sec }),
+        sb_row: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(p.chrome_deep),
+            pressed_bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.xy(9.0, 3.5),
+        }),
+        sb_row_sel: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.xy(9.0, 3.5),
+        }),
+        sb_txt: v.style(ui.Style {
+            color: .Some(p.ink),
+            pressed_color: .Some(p.inv_fg),
+            font: f_body,
+            inherit_hover: true,
+        }),
+        sb_txt_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
+        sb_cnt: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm }),
+        sb_cnt_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+
+        desk_icon_wrap: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            corners: .Sharp,
+            pad: ui.Insets.xy(2.0, 2.0),
+        }),
+        desk_icon_box: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(5.0, 1.5),
+            inherit_hover: true,
+        }),
+        desk_icon_box_sel: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(5.0, 1.5),
+        }),
+        desk_icon_lbl: v.style(ui.Style {
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            font: ui.Font { size_pt: 10.5, face: FACE_GENEVA, explicit_face: true, align: ui.TextAlign.Center },
+            inherit_hover: true,
+        }),
+        desk_icon_lbl_sel: v.style(ui.Style {
+            color: .Some(p.inv_fg),
+            font: ui.Font { size_pt: 10.5, face: FACE_TITLE, explicit_face: true, align: ui.TextAlign.Center },
+        }),
+        sb_icon_plate: v.style(ui.Style {
+            bg: .Some(p.paper),
+            corners: .Sharp,
+            pad: ui.Insets.all(1.0),
+        }),
+
+        btn: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            radius: 5.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(11.0, 4.5),
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_title,
+            text_trim: .Cap,
+        }),
+        btn_sm: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            radius: 4.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(8.5, 3.5),
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_body_sm,
+            text_trim: .Cap,
+        }),
+        btn_def_outer: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 2.5,
+            radius: 8.0,
+            corners: .Rounded,
+            pad: ui.Insets.all(2.0),
+        }),
+        btn_def_inner: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            radius: 5.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(12.0, 4.5),
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_title,
+            text_trim: .Cap,
+        }),
+        btn_sm_def_outer: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 2.0,
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.all(1.5),
+        }),
+        btn_sm_def_inner: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            radius: 4.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(9.0, 3.0),
+            color: .Some(p.ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_title,
+            text_trim: .Cap,
+        }),
+        btn_active: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            radius: 4.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(8.5, 3.5),
+            color: .Some(p.inv_fg),
+            font: f_title,
+            text_trim: .Cap,
+        }),
+
+        input: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(8.0, 5.0),
+            color: .Some(p.ink),
+            caret_ink: .Some(p.ink),
+            font: f_body,
+        }),
+        search_input: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(7.0, 3.0),
+            color: .Some(p.ink),
+            caret_ink: .Some(p.ink),
+            font: f_body_sm,
+        }),
+        group_box: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            clip_children: true,
+        }),
+        group_box_pad: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(14.0, 12.0),
+        }),
+        list_row: v.style(ui.Style {
+            bg: .Some(p.paper),
+            hover_bg: .Some(p.chrome),
+            corners: .Sharp,
+            pad: ui.Insets.xy(12.0, 9.0),
+        }),
+        list_row_alt: v.style(ui.Style {
+            bg: .Some(p.chrome),
+            hover_bg: .Some(p.chrome_deep),
+            corners: .Sharp,
+            pad: ui.Insets.xy(12.0, 9.0),
+        }),
+        alert_box: v.style(ui.Style {
+            bg: .Some(p.warn_bg),
+            border: .Some(p.rule),
+            border_w: 1.5,
+            corners: .Sharp,
+            pad: ui.Insets.xy(12.0, 9.0),
+        }),
+        badge: v.style(ui.Style {
+            bg: .Some(p.chrome),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(5.0, 1.5),
+        }),
+        badge_inv: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(6.0, 2.0),
+        }),
+        badge_txt: v.style(ui.Style { color: .Some(p.ink), font: f_mono_sm }),
+        badge_inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+
+        h1: v.style(ui.Style { color: .Some(p.ink), font: f_h1 }),
+        h2: v.style(ui.Style { color: .Some(p.ink), font: f_h2 }),
+        body: v.style(ui.Style { color: .Some(p.ink), font: f_body }),
+        sub: v.style(ui.Style { color: .Some(p.sub_ink), font: f_body_sm }),
+        muted: v.style(ui.Style { color: .Some(p.muted_ink), font: f_body_sm }),
+        mono: v.style(ui.Style { color: .Some(p.ink), font: f_mono }),
+        mono_bold: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
+        inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
+        inv_mono: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+
+        prog_track: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            clip_children: true,
+        }),
+        prog_fill: v.style(ui.Style { bg: .Some(p.accent), corners: .Sharp }),
+        chk_box: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+        }),
+        chk_box_on: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+        }),
+        radio_outer: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Circle,
+        }),
+        radio_dot: v.style(ui.Style { bg: .Some(p.ink), corners: .Circle }),
+
+        da_titlebar: v.style(ui.Style {
+            bg: .Some(p.inv_bg),
+            pad: ui.Insets.xy(10.0, 3.0),
+        }),
+        da_body: v.style(ui.Style {
+            bg: .Some(p.paper),
+            pad: ui.Insets.xy(12.0, 8.0),
+        }),
+        scrub_track: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.0,
+            corners: .Sharp,
+            clip_children: true,
+        }),
+        scrub_buf: v.style(ui.Style { bg: .Some(p.chrome_deep), corners: .Sharp }),
+        scrub_fill: v.style(ui.Style { bg: .Some(p.accent), corners: .Sharp }),
+        scrub_thumb: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.5,
+            corners: .Sharp,
+        }),
+        clear_hit: v.style(ui.Style { bg: .Some(ui.Color.clear()) }),
+        toast_box: v.style(ui.Style {
+            bg: .Some(p.paper),
+            border: .Some(p.rule),
+            border_w: 1.5,
+            corners: .Sharp,
+            pad: ui.Insets.xy(12.0, 7.0),
+        }),
+    }
+}

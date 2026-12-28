@@ -10,6 +10,7 @@ This guide is written so humans and AI coding agents can scaffold, edit, visuall
 
 ```bash
 # 1. Scaffold a new self-contained Blood Look in ~/.config/opul/looks/neon-deck/
+#    (also writes AGENTS.md inside the Look folder; run `opul look guide` anytime)
 opul look new neon-deck --name "Neon Deck"
 # Or start from the animated GPU-canvas Orbit template:
 # opul look new my-space --name "My Space" --template orbit
@@ -48,6 +49,7 @@ opul look use orbit
 
 ```text
 ~/.config/opul/looks/my-look/
+├── AGENTS.md              # Agent authoring & macOS traffic-light guide (also via `opul look guide`)
 ├── look.toml              # Look metadata, entrypoint, and binary path
 ├── workspace.blood        # Mini-workspace isolating this Look from other Looks
 ├── package.blood          # Dependencies (opul_sdk, opul_desktop, ui, motion, or anything else!)
@@ -55,7 +57,7 @@ opul look use orbit
 ├── main.blood             # Your Look's source code (split into as many .blood files as you like)
 ├── vendor/
 │   ├── opul_sdk/          # Pure-Blood Core + Shell + Live Worker SDK (refresh via `opul look sync-sdk`)
-│   └── opul_desktop/      # Optional macOS window conveniences (drop, picker, clipboard, Finder, icon)
+│   └── opul_desktop/      # Optional macOS window conveniences (chrome/traffic lights, drop, picker, clipboard, Finder, icon)
 └── build/
     └── look               # Compiled executable launched by Opul Shell
 ```
@@ -202,6 +204,9 @@ When Shell launches your Look, it injects these environment variables (parsed cl
 
 ### Optional macOS Window Conveniences (`opul_desktop`)
 
+- `opul_desktop.window_chrome_insets(window_title, unified_toolbar)` — live macOS titlebar & traffic-light safe-area insets (`titlebar_h`, `traffic_left`, `traffic_bottom`, `traffic_visible`, `fullscreen`). Collapses cleanly to `0` in Full Screen and returns realistic macOS safe defaults during `--headless-render`.
+- `opul_desktop.set_window_chrome(window_title, mode)` — switches between `WindowChrome.Overlay` (default full-size content + transparent titlebar), `WindowChrome.StandardTitlebar` (dedicated native macOS titlebar above content — zero overlap), and `WindowChrome.HiddenTrafficLights` (full-size content with native traffic lights hidden for custom/retro/game chrome).
+- `opul_desktop.window_close(title)`, `window_minimize(title)`, `window_zoom(title)`, `set_movable_by_background(title, enabled)`, and `start_window_drag(title)` — native macOS window actions for custom-chrome Looks.
 - `opul_desktop.install_app_icon(env.resources_dir)` — gives your Look's Dock/Cmd+Tab entry the Opul app icon.
 - `opul_desktop.load_app_icon_rgba(env.resources_dir, 96u64)` — RGBA8 pixels of the icon if you want to draw it inside your UI.
 - `opul_desktop.attach_file_drop(window_title, wake_w)` / `file_drop_hovering()` / `poll_dropped_item()` / `detach_file_drop()` — native macOS drag-and-drop for `.torrent`, video, audio, and magnet drops.
@@ -210,6 +215,16 @@ When Shell launches your Look, it injects these environment variables (parsed cl
 - `opul_desktop.reveal_in_finder(path, select_file)` and `opul_desktop.trash_path(path)`.
 - `opul_desktop.reduce_motion()` — respects macOS Accessibility -> Reduce Motion.
 - `opul_desktop.activate_window()` — brings your Look window to the front.
+
+### macOS Window Chrome & Traffic Lights (Avoiding Top-Left Overlap)
+
+`ui.app.WindowKind.Standard` opens with `NSWindowStyleMaskFullSizeContentView` and a transparent titlebar, so macOS composites the red/yellow/green traffic lights directly on top of the top-left corner of your content view. **Because `--headless-render` runs offscreen without an `NSWindow`, traffic lights do not appear in headless PNGs**—so top-left bars look clean offscreen and collide on live macOS unless handled explicitly.
+
+Choose one of three strategies in every `WindowKind.Standard` Look (`opul look check` and `opul look build` warn automatically if none is used):
+
+1. **Integrated transparent titlebar (`WindowChrome.Overlay`, default)** — Call `opul_desktop.window_chrome_insets(title, unified_toolbar)` in `.Draw` (passing `true` for `Toolbar.Unified`, `false` for `Toolbar.None`). Reserve `insets.traffic_left` horizontally inside a top bar of height `>= insets.titlebar_h` (like `looks/default/` and `looks/classic-mac/`), OR pad top content below `insets.traffic_bottom` (like `looks/starter/` and `looks/examples/orbit/`).
+2. **Dedicated native macOS titlebar (`WindowChrome.StandardTitlebar`)** — Call `opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.StandardTitlebar)` right after the window opens. macOS places the traffic lights and titlebar above your canvas so `(0, 0)` is 100% yours with zero overlap possible.
+3. **Custom / retro / game chrome (`WindowChrome.HiddenTrafficLights`)** — Call `opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.HiddenTrafficLights)` to hide the native buttons while keeping full-size edge-to-edge rendering, and wire `opul_desktop.window_close` / `window_minimize` / `window_zoom` / `start_window_drag` (or `⌘W` / menu items).
 
 ---
 

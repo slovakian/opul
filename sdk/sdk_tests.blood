@@ -38,22 +38,29 @@ test "look.toml roundtrip and defaults" {
     }
 }
 
-test "discovery protects built-in default look from user overwrite" {
+test "discovery protects built-in looks from user overwrite and keeps default first" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/builtin/default")?
         std.sys.Fs.write_atomic("/builtin/default/look.toml", "id = \"default\"\nname = \"Default\"\n")?
+        std.sys.Fs.make_dir_all("/builtin/classic-mac")?
+        std.sys.Fs.write_atomic("/builtin/classic-mac/look.toml", "id = \"classic-mac\"\nname = \"Classic Mac\"\n")?
         std.sys.Fs.make_dir_all("/user/default")?
         std.sys.Fs.write_atomic("/user/default/look.toml", "id = \"default\"\nname = \"Evil Hijack\"\n")?
+        std.sys.Fs.make_dir_all("/user/classic-mac")?
+        std.sys.Fs.write_atomic("/user/classic-mac/look.toml", "id = \"classic-mac\"\nname = \"User Override\"\n")?
         std.sys.Fs.make_dir_all("/user/neon")?
         std.sys.Fs.write_atomic("/user/neon/look.toml", "id = \"neon\"\nname = \"Neon Deck\"\n")?
 
         let looks = opul_sdk.looks.discover_looks("/builtin", "/user")
-        assert looks.len() == 2u64
+        assert looks.len() == 3u64
         assert looks[0].id == "default"
         assert looks[0].name == "Default"
         assert looks[0].builtin
-        assert looks[1].id == "neon"
-        assert !looks[1].builtin
+        assert looks[1].id == "classic-mac"
+        assert looks[1].name == "Classic Mac"
+        assert looks[1].builtin
+        assert looks[2].id == "neon"
+        assert !looks[2].builtin
     }
 }
 
@@ -87,11 +94,12 @@ test "core and shell json decoders parse full payloads" {
     assert list[0].upload_bps == 512u64
     assert opul_sdk.core.is_transfer_in_progress(list[0])
 
-    let cmd_json = "{\"commands\":[{\"kind\":\"show\"},{\"kind\":\"open_source\",\"source\":\"magnet:?xt=urn:btih:0000\"},{\"kind\":\"shutdown\"}]}"
+    let cmd_json = "{\"commands\":[{\"kind\":\"show\"},{\"kind\":\"open_source\",\"source\":\"magnet:?xt=urn:btih:0000\"},{\"kind\":\"open_settings\",\"section\":\"appearance\"},{\"kind\":\"shutdown\"}]}"
     let cmds = opul_sdk.shell.parse_shell_commands(cmd_json)
-    assert cmds.len() == 3u64
+    assert cmds.len() == 4u64
     assert cmds[0] is opul_sdk.shell.ShellCommand.Show
-    assert cmds[2] is opul_sdk.shell.ShellCommand.Shutdown
+    assert cmds[2] is opul_sdk.shell.ShellCommand.OpenSettings { section: "appearance" }
+    assert cmds[3] is opul_sdk.shell.ShellCommand.Shutdown
 }
 
 test "scaffolding refuses reserved default id and builds isolated look" {
@@ -111,8 +119,32 @@ test "scaffolding refuses reserved default id and builds isolated look" {
         assert std.sys.Fs.exists("/looks/my-deck/look.toml")?
         assert std.sys.Fs.exists("/looks/my-deck/workspace.blood")?
         assert std.sys.Fs.exists("/looks/my-deck/package.blood")?
+        assert std.sys.Fs.exists("/looks/my-deck/AGENTS.md")?
         assert std.sys.Fs.exists("/looks/my-deck/vendor/opul_sdk/package.blood")?
         let main_txt = std.sys.Fs.read_text("/looks/my-deck/main.blood")?
         assert main_txt.contains("namespace opul_look_my_deck")
+        let agents_txt = std.sys.Fs.read_text("/looks/my-deck/AGENTS.md")?
+        assert agents_txt.contains("window_chrome_insets")
+        assert agents_txt.contains("WindowChrome.StandardTitlebar")
+    }
+}
+
+test "chrome guardrail warns only when WindowKind.Standard omits chrome handling" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/lk_bad")?
+        std.sys.Fs.write_atomic("/lk_bad/main.blood", "let k = ui.app.WindowKind.Standard {}\n")?
+        assert opul_sdk.looks.check_look_chrome_guard("/lk_bad").is_some()
+
+        std.sys.Fs.make_dir_all("/lk_insets")?
+        std.sys.Fs.write_atomic("/lk_insets/main.blood", "let k = ui.app.WindowKind.Standard {}\nlet c = opul_desktop.window_chrome_insets(\"App\", true)\n")?
+        assert opul_sdk.looks.check_look_chrome_guard("/lk_insets").is_none()
+
+        std.sys.Fs.make_dir_all("/lk_mode")?
+        std.sys.Fs.write_atomic("/lk_mode/main.blood", "let k = ui.app.WindowKind.Standard {}\nlet _ = opul_desktop.set_window_chrome(\"App\", opul_desktop.WindowChrome.StandardTitlebar)\n")?
+        assert opul_sdk.looks.check_look_chrome_guard("/lk_mode").is_none()
+
+        std.sys.Fs.make_dir_all("/lk_nonstd")?
+        std.sys.Fs.write_atomic("/lk_nonstd/main.blood", "pub fn main() -> u8 { 0u8 }\n")?
+        assert opul_sdk.looks.check_look_chrome_guard("/lk_nonstd").is_none()
     }
 }

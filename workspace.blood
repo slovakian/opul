@@ -5,6 +5,7 @@ Workspace {
         "desktop",
         "shell",
         "looks/default",
+        "looks/classic-mac",
         "looks/starter",
         "looks/examples/orbit",
     ]

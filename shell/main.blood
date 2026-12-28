@@ -268,6 +268,11 @@ priv fn handle_menubar_actions(
             st.last_crash = .None
             st.last_build_error = ""
             opul_sdk.looks.clear_crash_report(st.state_dir)
+        } else if cmd == 45u64 || cmd == 46u64 {
+            show_or_relaunch_active_look(mut st)
+            if st.active_pid > 0i32 {
+                push_look_cmd(mut st, opul_sdk.shell.ShellCommand.OpenSettings { section: "appearance" })
+            }
         } else if cmd >= 200u64 && cmd < 250u64 {
             let idx = cmd - 200u64
             if idx < st.looks.len() {

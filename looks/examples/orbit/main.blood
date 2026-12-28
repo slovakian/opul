@@ -23,6 +23,7 @@ pub struct State {
     pub toast: str
     pub toast_ticks: u64
     pub phase: f32
+    pub chrome_insets: opul_desktop.WindowChromeInsets
     pub want_quit: bool
 }
 
@@ -257,7 +258,13 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
         })
 
         // Layer 2: Floating Top HUD + Bottom Inspector / Cast Deck
-        v.col("hud", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, pad: ui.Insets { left: 20.0, top: 36.0, right: 20.0, bottom: 20.0 } }, { mut v =>
+        // Clear macOS traffic lights cleanly using live chrome insets (collapses to 20pt in fullscreen/StandardTitlebar).
+        let hud_top: f32 = if st.chrome_insets.traffic_visible && st.chrome_insets.traffic_bottom + 6.0 > 20.0 {
+            st.chrome_insets.traffic_bottom + 6.0
+        } else {
+            20.0
+        }
+        v.col("hud", ui.Box { w: .Fill, h: .Fill, justify: .SpaceBetween, pad: ui.Insets { left: 20.0, top: hud_top, right: 20.0, bottom: 20.0 } }, { mut v =>
             // Top bar
             v.row("hud-top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
                 v.row("brand", ui.Box { style: hud_card, w: .Hug, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
@@ -387,6 +394,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             toast: "",
             toast_ticks: 0u64,
             phase: 0.0,
+            chrome_insets: opul_desktop.empty_chrome_insets(),
             want_quit: false,
         }
         let _ = job_tx.try_send(opul_sdk.live.LiveJob.Startup)
@@ -442,6 +450,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                         opened = true
                         let _ = opul_desktop.install_app_icon(env.resources_dir)
                         let _ = opul_desktop.attach_file_drop("Opul · Orbit", wake_w)
+                        // Customize macOS traffic lights if desired (`Overlay` | `StandardTitlebar` | `HiddenTrafficLights`):
+                        // let _ = opul_desktop.set_window_chrome("Opul · Orbit", opul_desktop.WindowChrome.HiddenTrafficLights)
                     }
                     let pump = r.begin_pre_shell()
                     loop {
@@ -459,6 +469,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                 let leased = r.take_slot(slot)
                                 if move leased is .Some(lw) {
                                     defer r.restore_slot(slot, move lw)
+                                    st.chrome_insets = opul_desktop.window_chrome_insets("Opul · Orbit", true)
                                     draw_orbit_scene(st, mut lw.session.scene.draft)
                                 }
                                 pump = r.after_draw()

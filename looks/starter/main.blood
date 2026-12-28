@@ -12,6 +12,7 @@ pub struct State {
     pub cast: opul_sdk.core.CastSnap
     pub input: ui.TextField
     pub toast: str
+    pub chrome_insets: opul_desktop.WindowChromeInsets
     pub want_quit: bool
 }
 
@@ -59,8 +60,15 @@ priv fn draw(st: State, mut v: ui.View<Msg>) {
         font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
     })
 
+    // Keep top-left UI clear of macOS traffic lights (auto-collapses in fullscreen or StandardTitlebar).
+    let top_clear: f32 = if st.chrome_insets.traffic_visible && st.chrome_insets.traffic_bottom > 24.0 {
+        st.chrome_insets.traffic_bottom - 24.0 + 4.0
+    } else {
+        0.0
+    }
+
     v.col("root", ui.Box { style: bg, w: .Fill, h: .Fill, gap: 14.0 }, { mut v =>
-        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: top_clear, right: 0.0, bottom: 0.0 } }, { mut v =>
             v.col("hl", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, { mut v =>
                 let hdr_title = if st.env.managed { st.env.look_name.clone() } else { "Opul Starter" }
                 v.text("t", hdr_title, title_st)
@@ -164,6 +172,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             cast: opul_sdk.core.empty_cast_snap(),
             input: ui.TextField {},
             toast: "",
+            chrome_insets: opul_desktop.empty_chrome_insets(),
             want_quit: false,
         }
         let _ = job_tx.try_send(opul_sdk.live.LiveJob.Startup)
@@ -218,6 +227,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                         opened = true
                         let _ = opul_desktop.install_app_icon(env.resources_dir)
                         let _ = opul_desktop.attach_file_drop("Opul Starter", wake_w)
+                        // macOS Window Chrome: default `Overlay` draws native traffic lights over top-left
+                        // (clear them via `window_chrome_insets`). Or pick a dedicated native titlebar or
+                        // hide traffic lights for full-bleed custom/retro/game UIs:
+                        //   let _ = opul_desktop.set_window_chrome("Opul Starter", opul_desktop.WindowChrome.StandardTitlebar)
+                        //   let _ = opul_desktop.set_window_chrome("Opul Starter", opul_desktop.WindowChrome.HiddenTrafficLights)
                     }
                     let pump = r.begin_pre_shell()
                     loop {
@@ -235,6 +249,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                 let leased = r.take_slot(slot)
                                 if move leased is .Some(lw) {
                                     defer r.restore_slot(slot, move lw)
+                                    st.chrome_insets = opul_desktop.window_chrome_insets("Opul Starter", true)
                                     draw(st, mut lw.session.scene.draft)
                                 }
                                 pump = r.after_draw()

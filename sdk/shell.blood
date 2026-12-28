@@ -73,6 +73,7 @@ pub enum ShellCommand {
     OpenSource { source: str }
     TargetChanged { target: PlaybackTarget }
     ToggleTheme
+    OpenSettings { section: str }
 }
 
 pub struct ShellClient {
@@ -224,6 +225,9 @@ pub fn parse_shell_commands(body: str) -> Vec<ShellCommand> {
                 out.push(ShellCommand.Shutdown)
             } else if kind == "toggle_theme" {
                 out.push(ShellCommand.ToggleTheme)
+            } else if kind == "open_settings" {
+                let sec = try { el.field("section")?.as_str()? } catch { _ => "appearance" }
+                out.push(ShellCommand.OpenSettings { section: move sec })
             } else if kind == "open_source" {
                 let src = try { el.field("source")?.as_str()? } catch { _ => "" }
                 if !src.is_empty() { out.push(ShellCommand.OpenSource { source: move src }) }

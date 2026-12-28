@@ -1,0 +1,1244 @@
+/// Opul Classic Mac Look (`looks/classic-mac/main.blood`).
+/// Early retro Macintosh System 6/7 desktop Look built strictly on `opul_sdk` + `opul_desktop`.
+namespace opul_look_classic_mac
+
+// ============================================================================
+// Persistence & Worker Helpers
+// ============================================================================
+
+priv fn mode_to_str(m: RetroMode) -> str {
+    match m {
+        .ClassicBW => "bw",
+        .Platinum => "platinum",
+        .Phosphor => "phosphor",
+    }
+}
+
+priv fn str_to_mode(s: str) -> RetroMode {
+    if s == "platinum" { RetroMode.Platinum }
+    else if s == "phosphor" { RetroMode.Phosphor }
+    else { RetroMode.ClassicBW }
+}
+
+priv fn pat_to_str(p: DeskPattern) -> str {
+    match p {
+        .Stipple => "stipple",
+        .Weave => "weave",
+        .Dots => "dots",
+    }
+}
+
+priv fn str_to_pat(s: str) -> DeskPattern {
+    if s == "weave" { DeskPattern.Weave }
+    else if s == "dots" { DeskPattern.Dots }
+    else { DeskPattern.Stipple }
+}
+
+priv fn chrome_to_str(c: opul_desktop.WindowChrome) -> str {
+    match c {
+        .Overlay => "overlay",
+        .StandardTitlebar => "titlebar",
+        .HiddenTrafficLights => "hidden",
+    }
+}
+
+priv fn str_to_chrome(s: str) -> opul_desktop.WindowChrome {
+    if s == "titlebar" { opul_desktop.WindowChrome.StandardTitlebar }
+    else if s == "hidden" { opul_desktop.WindowChrome.HiddenTrafficLights }
+    else { opul_desktop.WindowChrome.Overlay }
+}
+
+priv fn save_retro_prefs(st: AppState) needs { std.sys.Fs } {
+    let _ = opul_sdk.shell.save_pref(st.env.look_data_dir, "retro_mode", mode_to_str(st.retro_mode))
+    let _ = opul_sdk.shell.save_pref(st.env.look_data_dir, "desk_pattern", pat_to_str(st.desk_pattern))
+    let _ = opul_sdk.shell.save_pref(st.env.look_data_dir, "window_chrome", chrome_to_str(st.window_chrome))
+}
+
+priv fn quantize_thumb_bucket(secs: f64, duration: f64) -> u64 {
+    let s = if secs < 0.0 { 0.0 } else if duration > 1.0 && secs > duration - 1.0 { duration - 1.0 } else { secs }
+    let step: u64 = if duration > 5400.0 { 5u64 } else if duration > 1200.0 { 4u64 } else { 2u64 }
+    let raw = s.to_u64()
+    (raw / step) * step
+}
+
+priv fn request_thumb_for(
+    mut st: AppState,
+    secs: f64,
+    thumb_req: std.sync.Shared<std.sync.Mutex<opul_sdk.live.ThumbReqState>>,
+    thumb_tx: std.sync.Sink<u64>,
+) {
+    if !st.cast_active || st.cast_duration <= 1.0 || st.cast_title.is_empty() { return }
+    if st.thumb_cache_title != st.cast_title {
+        st.thumb_cache.clear()
+        st.thumb_cache_title = st.cast_title.clone()
+        st.thumb_has_frame = false
+        st.thumb_unbuffered = false
+        st.thumb_req_bucket = std.u64.MAX
+    }
+    let bucket = quantize_thumb_bucket(secs, st.cast_duration)
+    if bucket == st.thumb_shown_bucket && st.thumb_has_frame {
+        st.thumb_unbuffered = false
+        return
+    }
+    for i in 0u64..st.thumb_cache.len() {
+        if st.thumb_cache[i].bucket == bucket {
+            st.thumb_rgba = st.thumb_cache[i].rgba.clone()
+            st.thumb_dirty = true
+            st.thumb_has_frame = true
+            st.thumb_unbuffered = false
+            st.thumb_shown_bucket = bucket
+            st.thumb_req_bucket = bucket
+            return
+        }
+    }
+    if bucket == st.thumb_req_bucket { return }
+    st.thumb_req_bucket = bucket
+    let next_seq = std.sync.Shared.with_mutex(thumb_req, { mut q =>
+        q.seq += 1u64
+        q.bucket = bucket
+        q.title = st.cast_title.clone()
+        q.seq
+    })
+    let _ = thumb_tx.try_send(next_seq)
+}
+
+priv fn set_toast(mut st: AppState, msg: str, is_err: bool) {
+    st.toast_msg = msg.clone()
+    st.toast_is_err = is_err
+    st.toast_ticks = 6u64
+}
+
+priv fn dispatch_job(tx: std.sync.Sink<opul_sdk.live.LiveJob>, move job: opul_sdk.live.LiveJob) {
+    let _ = tx.try_send(move job)
+}
+
+priv fn sync_target_to_shell(st: AppState, tx: std.sync.Sink<opul_sdk.live.LiveJob>) {
+    if !st.env.managed { return }
+    dispatch_job(tx, opul_sdk.live.LiveJob.SetShellTarget {
+        target: opul_sdk.shell.PlaybackTarget {
+            ip: st.target_ip.clone(),
+            name: st.target_name.clone(),
+            port: st.target_port,
+            proto: st.target_proto.clone(),
+            busy: st.target_busy,
+            status: st.target_status.clone(),
+        },
+    })
+}
+
+priv fn dispatch_cast_seek(
+    mut st: AppState,
+    tx: std.sync.Sink<opul_sdk.live.LiveJob>,
+    seek_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    target: f64,
+    record_undo: bool,
+) {
+    let clamped = if target < 0.0 {
+        0.0
+    } else if st.cast_duration > 1.0 && target > st.cast_duration - 1.0 {
+        st.cast_duration - 1.0
+    } else {
+        target
+    }
+    if record_undo {
+        let prev_t = if st.scrub_dragging { st.scrub_pre_drag_secs } else { st.cast_time }
+        let dt = if prev_t >= clamped { prev_t - clamped } else { clamped - prev_t }
+        if dt >= 2.0 { st.last_pre_seek_secs = .Some(prev_t) }
+    }
+    let seq = seek_gen.with { a => a.fetch_add(1u64, std.sync.Ordering.AcqRel) + 1u64 }
+    st.cast_time = clamped
+    st.pending_seek_secs = .None
+    if st.cast_airplay && clamped >= st.cast_hls_base && st.cast_hls_end > st.cast_hls_base + 2.0 && clamped <= st.cast_hls_end - 2.0 {
+        let rel = clamped - st.cast_hls_base
+        dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 3u64, val: rel })
+        st.cast_optimistic_until_ns = std.perf.now_ns() + 2_000_000_000u64
+        return
+    }
+    st.busy_action = "Seeking..."
+    st.cast_optimistic_until_ns = std.perf.now_ns() + 25_000_000_000u64
+    dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: "seek", val: clamped, seek_seq: seq })
+}
+
+priv fn start_playback_request(
+    mut st: AppState,
+    tx: std.sync.Sink<opul_sdk.live.LiveJob>,
+    hash_opt: Option<str>,
+    file_opt: Option<str>,
+    content_kind: str,
+) {
+    let want_cast = (!st.target_ip.is_empty() || st.target_proto == "airplay") && opul_sdk.fmt.is_castable_kind(content_kind)
+    let already_our_cast = is_our_cast_target(st)
+    if want_cast && st.target_proto != "airplay" && st.target_busy && !st.allow_busy_tv && !already_our_cast {
+        set_toast(mut st, "${st.target_name} is in use.", true)
+        return
+    }
+    st.busy_action = if want_cast { "Connecting..." } else { "Opening..." }
+    let tip = if want_cast { st.target_ip.clone() } else { "" }
+    let tproto = if want_cast { st.target_proto.clone() } else { "" }
+    if hash_opt is .Some(ih) {
+        dispatch_job(tx, opul_sdk.live.LiveJob.PlayTransfer {
+            hash: ih.clone(), content_kind: content_kind.clone(),
+            target_ip: move tip, target_name: st.target_name.clone(),
+            target_port: st.target_port, target_proto: move tproto,
+        })
+    } else if file_opt is .Some(fp) {
+        dispatch_job(tx, opul_sdk.live.LiveJob.PlayFile {
+            path: fp.clone(), content_kind: content_kind.clone(),
+            target_ip: move tip, target_name: st.target_name.clone(),
+            target_port: st.target_port, target_proto: move tproto,
+        })
+    }
+}
+
+priv fn launch_source_async(mut st: AppState, tx: std.sync.Sink<opul_sdk.live.LiveJob>, raw_src: str) {
+    let src = raw_src.trim()
+    if src.is_empty() {
+        set_toast(mut st, "Paste a magnet link or choose a file first", true)
+        return
+    }
+    st.input_field.set("")
+    st.nav = NavView.Downloads
+    st.kind_filter = KindFilter.All
+    st.open_menu = OpenMenu.None
+    st.busy_action = "Adding..."
+    dispatch_job(tx, opul_sdk.live.LiveJob.LaunchSource {
+        source: move src,
+        target_ip: st.target_ip.clone(),
+        target_name: st.target_name.clone(),
+        target_port: st.target_port,
+        target_proto: st.target_proto.clone(),
+    })
+}
+
+// ============================================================================
+// Apply Live Worker & Shell Events
+// ============================================================================
+
+priv fn apply_live_events(
+    mut st: AppState,
+    events: std.sync.Shared<std.sync.Mutex<Vec<opul_sdk.live.LiveEvent>>>,
+    perm_denied: std.sync.Shared<std.sync.Atomic<bool>>,
+    tx: std.sync.Sink<opul_sdk.live.LiveJob>,
+) needs { std.sys.Fs, opul_desktop.DesktopBridge } {
+    let batch = opul_sdk.live.drain_events(events)
+    let now_ns = std.perf.now_ns()
+
+    for i in 0u64..batch.len() {
+        match batch[i].clone() {
+            .FastSync { online, stats, transfers } => {
+                st.daemon_online = online
+                st.stats = move stats
+                st.transfers = move transfers
+            },
+            .LastCastSync { last } => { st.last_cast = move last },
+            .ShellSync { status } => {
+                st.shell_online = status.online
+                st.looks = move status.looks
+                st.last_crash = move status.last_crash
+                st.switching_look = status.switching
+                st.login_status = status.login_status
+                if status.airplay.active && st.cast_active && st.cast_airplay {
+                    st.cast_airplay_ext = status.airplay.external_active
+                    if !st.scrub_dragging && st.pending_seek_secs.is_none() {
+                        st.cast_time = status.airplay.current_time
+                    }
+                    if status.airplay.duration > st.cast_duration { st.cast_duration = status.airplay.duration }
+                    if !status.airplay.state.is_empty() && status.airplay.state != "IDLE" {
+                        st.cast_state = status.airplay.state.clone()
+                    }
+                }
+            },
+            .ShellCommands { commands } => {
+                for ci in 0u64..commands.len() {
+                    match commands[ci].clone() {
+                        .Show => { opul_desktop.activate_window() },
+                        .Shutdown => { st.want_quit = true },
+                        .ToggleTheme => {
+                            st.retro_mode = match st.retro_mode {
+                                .ClassicBW => RetroMode.Platinum,
+                                .Platinum => RetroMode.Phosphor,
+                                .Phosphor => RetroMode.ClassicBW,
+                            }
+                            save_retro_prefs(st)
+                        },
+                        .OpenSettings { section } => {
+                            opul_desktop.activate_window()
+                            st.nav = NavView.Settings
+                            st.open_menu = OpenMenu.None
+                            st.settings_section = if section == "general" {
+                                SettingsSection.General
+                            } else if section == "network" {
+                                SettingsSection.Network
+                            } else {
+                                SettingsSection.Appearance
+                            }
+                        },
+                        .OpenSource { source } => {
+                            opul_desktop.activate_window()
+                            launch_source_async(mut st, tx, source)
+                        },
+                        .TargetChanged { target } => {
+                            st.user_picked_output = true
+                            st.target_ip = move target.ip
+                            st.target_name = move target.name
+                            st.target_port = target.port
+                            st.target_proto = move target.proto
+                            st.target_busy = target.busy
+                            st.target_status = move target.status
+                            st.allow_busy_tv = false
+                        },
+                    }
+                }
+            },
+            .CastSync { snap, from_action } => {
+                if from_action && (st.busy_action == "Seeking..." || st.busy_action == "Switching audio...") {
+                    st.busy_action = ""
+                }
+                if !from_action && now_ns < st.cast_optimistic_until_ns { continue }
+                st.cast_active = snap.active
+                if snap.active {
+                    let title_changed = st.cast_title != snap.title
+                    st.cast_device = snap.device.clone()
+                    st.cast_device_ip = snap.device_ip.clone()
+                    st.cast_title = move snap.title
+                    st.cast_state = move snap.state
+                    if !st.scrub_dragging && st.pending_seek_secs.is_none() { st.cast_time = snap.current_time }
+                    if snap.duration > 0.0 { st.cast_duration = snap.duration }
+                    st.cast_hls_base = snap.hls_base
+                    st.cast_hls_end = if snap.hls_end > 0.0 { snap.hls_end } else { st.cast_duration }
+                    st.cast_streaming = snap.streaming
+                    st.cast_sub_count = snap.sub_count
+                    st.cast_active_sub = snap.active_sub
+                    st.cast_sub_offset = snap.sub_offset
+                    st.cast_sub_scale = snap.sub_scale
+                    st.cast_subtitles = move snap.subtitles
+                    st.cast_audio_tracks = move snap.audio_tracks
+                    st.cast_active_audio = snap.active_audio
+                    st.cast_audio_passthrough = snap.audio_passthrough
+                    st.cast_chapters = move snap.chapters
+                    st.cast_airplay = snap.airplay
+                    st.cast_next_title = move snap.next_episode_title
+                    st.cast_next_path = move snap.next_episode_path
+                    st.cast_next_torrent = move snap.next_episode_torrent
+                    st.cast_next_file_idx = snap.next_episode_file_index
+                    if title_changed {
+                        st.thumb_cache.clear()
+                        st.thumb_cache_title = st.cast_title.clone()
+                        st.thumb_has_frame = false
+                        st.thumb_unbuffered = false
+                        st.thumb_req_bucket = std.u64.MAX
+                        st.thumb_shown_bucket = std.u64.MAX
+                    }
+                } else {
+                    st.cast_state = "IDLE"
+                    st.cast_time = 0.0
+                    st.cast_duration = 0.0
+                    st.show_cc_menu = false
+                    st.scrub_hovering = false
+                    st.scrub_dragging = false
+                    st.thumb_release_needed = true
+                }
+            },
+            .ThumbReady { title, bucket, rgba, unbuffered } => {
+                if !st.cast_active || title != st.cast_title { continue }
+                if unbuffered || rgba.len() != 240u64 * 135u64 * 4u64 {
+                    if bucket == st.thumb_req_bucket { st.thumb_unbuffered = true }
+                    continue
+                }
+                if st.thumb_cache.len() < 48u64 {
+                    st.thumb_cache.push(ThumbCacheEntry { bucket, rgba: rgba.clone() })
+                }
+                if bucket == st.thumb_req_bucket || !st.thumb_has_frame {
+                    st.thumb_rgba = move rgba
+                    st.thumb_dirty = true
+                    st.thumb_has_frame = true
+                    st.thumb_unbuffered = false
+                    st.thumb_shown_bucket = bucket
+                }
+            },
+            .LibrarySync { download_dir, items } => {
+                if !download_dir.is_empty() { st.download_dir = move download_dir }
+                st.library = move items
+            },
+            .TvsSync { devices, notify } => {
+                st.scanning_tvs = false
+                if notify {
+                    set_toast(mut st, if devices.is_empty() { "No TVs found on Wi-Fi" } else { "Found ${devices.len()} TV(s) on Wi-Fi" }, false)
+                }
+                st.devices = move devices
+            },
+            .PermissionsSync { local_net_denied, force } => {
+                if local_net_denied && !st.cast_active {
+                    st.perm_deny_streak += 1u64
+                    if force { st.perm_dismissed = false }
+                    if force || st.perm_deny_streak >= 2u64 {
+                        st.local_net_denied = true
+                        perm_denied.with { a => a.store(true, std.sync.Ordering.Release) }
+                    }
+                } else {
+                    st.local_net_denied = false
+                    st.perm_deny_streak = 0u64
+                    perm_denied.with { a => a.store(false, std.sync.Ordering.Release) }
+                }
+            },
+            .ReadyToRelaunch => {
+                if opul_desktop.relaunch_bundle() { st.want_quit = true }
+            },
+            .LookSwitchResult { ok, msg } => {
+                st.switching_look = false
+                if !ok { set_toast(mut st, msg, true) }
+            },
+            .ActionDone { msg, is_err } => {
+                st.busy_action = ""
+                if !msg.is_empty() { set_toast(mut st, msg, is_err) }
+            },
+        }
+    }
+}
+
+// ============================================================================
+// Quick Jump (Cmd+K) Entries
+// ============================================================================
+
+priv fn score_match(ql: str, title: str, sub: str, kw: str) -> u64 {
+    if ql.is_empty() { return 10u64 }
+    let tl = opul_sdk.fmt.ascii_lower(title)
+    if tl == ql { return 1000u64 }
+    if tl.starts_with(ql) { return 700u64 }
+    if tl.contains(ql) { return 400u64 }
+    if opul_sdk.fmt.ascii_lower(sub).contains(ql) { return 250u64 }
+    if opul_sdk.fmt.ascii_lower(kw).contains(ql) { return 150u64 }
+    0u64
+}
+
+priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
+    let ql = opul_sdk.fmt.ascii_lower(st.cmdk_field.value.trim())
+    let raw: Vec<CmdKEntry> = []
+
+    let sa = score_match(ql, "Settings: Appearance", "Switch Looks & retro display style (Cmd+,)", "settings appearance looks theme")
+    if sa > 0u64 { raw.push(CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & Classic Mac monitor style", tag: "⌘,", kind: "action", arg1: "set_app", arg2: "", arg3: "", port: 0u64, busy: false, score: sa + 80u64 }) }
+
+    for i in 0u64..st.looks.len() {
+        let lk = st.looks[i]
+        if lk.id == st.env.look_id { continue }
+        let title = "Switch Look: ${lk.name}"
+        let sc = score_match(ql, title, lk.description, "look appearance switch ${lk.id} ${lk.name}")
+        if sc > 0u64 {
+            raw.push(CmdKEntry { title: move title, subtitle: lk.description.clone(), tag: "LOOK", kind: "look", arg1: lk.id.clone(), arg2: lk.name.clone(), arg3: "", port: 0u64, busy: false, score: sc + 70u64 })
+        }
+    }
+
+    for i in 0u64..st.transfers.len() {
+        let t = st.transfers[i]
+        let sc = score_match(ql, t.name, opul_sdk.fmt.fmt_size(t.total_bytes), "download transfer ${t.content_kind}")
+        if sc > 0u64 {
+            raw.push(CmdKEntry { title: t.name.clone(), subtitle: "${opul_sdk.fmt.format_f64_1(t.progress_pct)}% · ${opul_sdk.fmt.fmt_size(t.total_bytes)}", tag: "PLAY", kind: "transfer", arg1: t.info_hash.clone(), arg2: t.content_kind.clone(), arg3: "", port: 0u64, busy: false, score: sc + 50u64 })
+        }
+    }
+
+    for i in 0u64..st.library.len() {
+        let it = st.library[i]
+        let sc = score_match(ql, it.name, opul_sdk.fmt.fmt_size(it.total_bytes), "library ${it.content_kind}")
+        if sc > 0u64 {
+            raw.push(CmdKEntry { title: it.name.clone(), subtitle: "Library · ${opul_sdk.fmt.fmt_size(it.total_bytes)}", tag: "LIB", kind: "library", arg1: it.info_hash.clone(), arg2: it.main_file.clone(), arg3: "${it.content_kind}|${it.dir}", port: 0u64, busy: false, score: sc + 40u64 })
+        }
+    }
+
+    let sp = score_match(ql, "Paste Magnet from Clipboard", "Add or watch link in clipboard", "paste magnet clipboard")
+    if sp > 0u64 { raw.push(CmdKEntry { title: "Paste Magnet from Clipboard", subtitle: "Add or watch clipboard link", tag: "⇧⌘V", kind: "action", arg1: "paste", arg2: "", arg3: "", port: 0u64, busy: false, score: sp + 20u64 }) }
+    let so = score_match(ql, "Open File or Torrent...", "Choose a local media or .torrent file", "open file torrent")
+    if so > 0u64 { raw.push(CmdKEntry { title: "Open File or Torrent...", subtitle: "Choose from disk", tag: "⌘O", kind: "action", arg1: "open_file", arg2: "", arg3: "", port: 0u64, busy: false, score: so + 18u64 }) }
+    let stv = score_match(ql, "Scan Wi-Fi for TVs", "Discover Chromecast & AirPlay devices", "scan tv wifi chromecast")
+    if stv > 0u64 { raw.push(CmdKEntry { title: "Scan Wi-Fi for TVs", subtitle: "Refresh TV list", tag: "CAST", kind: "action", arg1: "scan", arg2: "", arg3: "", port: 0u64, busy: false, score: stv + 15u64 }) }
+
+    let n = raw.len()
+    for i in 1u64..n {
+        let j = i
+        while j > 0u64 && raw[j].score > raw[j - 1u64].score {
+            let tmp = raw[j].clone()
+            raw[j] = raw[j - 1u64].clone()
+            raw[j - 1u64] = move tmp
+            j -= 1u64
+        }
+    }
+    let out: Vec<CmdKEntry> = []
+    let lim = if n > 9u64 { 9u64 } else { n }
+    for i in 0u64..lim { out.push(raw[i].clone()) }
+    out
+}
+
+priv fn exec_cmdk(
+    mut st: AppState,
+    entry: CmdKEntry,
+    tx: std.sync.Sink<opul_sdk.live.LiveJob>,
+) needs { std.sys.Env, std.sys.Fs, opul_desktop.DesktopBridge } {
+    st.cmdk_open = false
+    st.cmdk_field.set("")
+    st.cmdk_selected = 0u64
+    if entry.kind == "look" {
+        st.switching_look = true
+        dispatch_job(tx, opul_sdk.live.LiveJob.SwitchLook { id: entry.arg1.clone() })
+    } else if entry.kind == "transfer" {
+        start_playback_request(mut st, tx, .Some(entry.arg1.clone()), .None, entry.arg2)
+    } else if entry.kind == "library" {
+        let sep = try { entry.arg3.find("|")? } catch { _ => entry.arg3.len() }
+        let ckind = entry.arg3[0..sep].clone()
+        if !entry.arg2.is_empty() { start_playback_request(mut st, tx, .None, .Some(entry.arg2.clone()), ckind) }
+        else { start_playback_request(mut st, tx, .Some(entry.arg1.clone()), .None, ckind) }
+    } else if entry.kind == "action" {
+        if entry.arg1 == "set_app" {
+            st.nav = NavView.Settings
+            st.settings_section = SettingsSection.Appearance
+            dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
+        } else if entry.arg1 == "paste" {
+            let clip = opul_desktop.read_clipboard()
+            if !clip.is_empty() { launch_source_async(mut st, tx, clip) }
+        } else if entry.arg1 == "open_file" {
+            let p = opul_desktop.pick_file()
+            if !p.is_empty() { launch_source_async(mut st, tx, p) }
+        } else if entry.arg1 == "scan" {
+            st.scanning_tvs = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+        }
+    }
+}
+
+// ============================================================================
+// State Reducer (`handle_msg`)
+// ============================================================================
+
+priv fn handle_msg(
+    mut st: AppState,
+    move msg: Msg,
+    tx: std.sync.Sink<opul_sdk.live.LiveJob>,
+    thumb_req: std.sync.Shared<std.sync.Mutex<opul_sdk.live.ThumbReqState>>,
+    thumb_tx: std.sync.Sink<u64>,
+    events: std.sync.Shared<std.sync.Mutex<Vec<opul_sdk.live.LiveEvent>>>,
+    perm_denied: std.sync.Shared<std.sync.Atomic<bool>>,
+    seek_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    mut _cmds: ui.Cmds<Msg>,
+    wake_r: i32,
+) needs { std.sys.Env, std.sys.Fs, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridge } {
+    match move msg {
+        .WorkerReady => {
+            opul_sdk.ipc.drain_wake(wake_r)
+            apply_live_events(mut st, events, perm_denied, tx)
+            st.drop_hovering = opul_desktop.file_drop_hovering()
+            loop {
+                let d = opul_desktop.poll_dropped_item()
+                if d.is_empty() { break }
+                launch_source_async(mut st, tx, d)
+            }
+        },
+        .UiTick => {
+            st.reduce_motion = opul_desktop.reduce_motion()
+            if st.toast_ticks > 0u64 {
+                st.toast_ticks -= 1u64
+                if st.toast_ticks == 0u64 { st.toast_msg = "" }
+            }
+            if st.cast_active && st.cast_state == "PLAYING" && !st.scrub_dragging && st.pending_seek_secs.is_none() {
+                st.cast_time += 1.0
+                if st.cast_duration > 0.0 && st.cast_time > st.cast_duration { st.cast_time = st.cast_duration }
+            }
+        },
+        .SeekDebounce => {
+            if st.pending_seek_secs is .Some(ts) {
+                if st.seek_settle_ticks > 0u64 { st.seek_settle_ticks -= 1u64 }
+                else { dispatch_cast_seek(mut st, tx, seek_gen, ts, true) }
+            }
+        },
+        .SelectNav { nav } => {
+            st.nav = nav
+            st.open_menu = OpenMenu.None
+            st.confirm_remove = ""
+            if nav == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
+            if nav == NavView.Settings { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
+        },
+        .OpenSettings { section } => {
+            st.nav = NavView.Settings
+            st.settings_section = section
+            st.open_menu = OpenMenu.None
+            st.show_about = false
+            st.confirm_remove = ""
+            dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
+        },
+        .SelectSettingsSection { section } => {
+            st.nav = NavView.Settings
+            st.settings_section = section
+            st.open_menu = OpenMenu.None
+            if section == SettingsSection.Appearance { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
+        },
+        .SelectKind { kind } => {
+            if st.nav == NavView.Settings { st.nav = NavView.Downloads }
+            st.kind_filter = kind
+            st.confirm_remove = ""
+        },
+        .SetRetroMode { mode } => {
+            st.retro_mode = mode
+            save_retro_prefs(st)
+        },
+        .CycleRetroMode => {
+            st.open_menu = OpenMenu.None
+            st.retro_mode = match st.retro_mode {
+                .ClassicBW => RetroMode.Platinum,
+                .Platinum => RetroMode.Phosphor,
+                .Phosphor => RetroMode.ClassicBW,
+            }
+            save_retro_prefs(st)
+        },
+        .SetDeskPattern { pattern } => {
+            st.desk_pattern = pattern
+            save_retro_prefs(st)
+        },
+        .SetWindowChrome { chrome } => {
+            st.window_chrome = chrome
+            let _ = opul_desktop.set_window_chrome("Opul Classic", chrome)
+            st.chrome_insets = opul_desktop.window_chrome_insets("Opul Classic", false)
+            save_retro_prefs(st)
+        },
+        .WindowClose => {
+            st.open_menu = OpenMenu.None
+            let _ = opul_desktop.window_close("Opul Classic")
+        },
+        .WindowMinimize => {
+            st.open_menu = OpenMenu.None
+            let _ = opul_desktop.window_minimize("Opul Classic")
+        },
+        .WindowZoom => {
+            st.open_menu = OpenMenu.None
+            let _ = opul_desktop.window_zoom("Opul Classic")
+        },
+        .ToggleMenu { menu } => {
+            st.open_menu = if st.open_menu == menu { OpenMenu.None } else { menu }
+            if st.open_menu == OpenMenu.Settings { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
+        },
+        .CloseMenu => { st.open_menu = OpenMenu.None },
+        .ToggleAbout => {
+            st.open_menu = OpenMenu.None
+            st.show_about = !st.show_about
+        },
+        .ToggleZoom => { st.window_zoomed = !st.window_zoomed },
+        .ToggleAddBar => {
+            st.open_menu = OpenMenu.None
+            st.show_add_bar = !st.show_add_bar
+        },
+        .SearchEdit { change } => { let _ = st.search_field.apply_change(change) },
+        .ClearSearch => {
+            st.search_field.set("")
+            st.kind_filter = KindFilter.All
+        },
+        .ToggleCcMenu => { st.show_cc_menu = !st.show_cc_menu },
+        .CloseCcMenu => { st.show_cc_menu = false },
+        .SelectMac => {
+            st.open_menu = OpenMenu.None
+            st.user_picked_output = true
+            st.target_ip = ""
+            st.target_name = "This Mac"
+            st.target_port = 0u64
+            st.target_proto = ""
+            st.target_busy = false
+            st.target_status = ""
+            sync_target_to_shell(st, tx)
+        },
+        .SelectAirPlay => {
+            st.open_menu = OpenMenu.None
+            st.user_picked_output = true
+            st.target_ip = "airplay"
+            st.target_name = "AirPlay"
+            st.target_port = 7000u64
+            st.target_proto = "airplay"
+            sync_target_to_shell(st, tx)
+            if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayPicker { x: 860.0, y: 48.0 }) }
+        },
+        .SelectTv { ip, name, port, proto, busy, status } => {
+            st.open_menu = OpenMenu.None
+            st.user_picked_output = true
+            st.target_ip = move ip
+            st.target_name = move name
+            st.target_port = port
+            st.target_proto = move proto
+            st.target_busy = busy
+            st.target_status = move status
+            sync_target_to_shell(st, tx)
+        },
+        .OpenAirPlayPicker => { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayPicker { x: 860.0, y: 560.0 }) },
+        .ToggleAllowBusy => { st.allow_busy_tv = !st.allow_busy_tv },
+        .ScanDevices => {
+            st.open_menu = OpenMenu.None
+            st.scanning_tvs = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+        },
+        .FieldEdit { change } => { let _ = st.input_field.apply_change(change) },
+        .PasteAndWatch => {
+            st.open_menu = OpenMenu.None
+            let clip = opul_desktop.read_clipboard()
+            if clip.is_empty() { set_toast(mut st, "Clipboard is empty", true) }
+            else if clip.starts_with("magnet:") || clip.ends_with(".torrent") || clip.starts_with("/") { launch_source_async(mut st, tx, clip) }
+            else { st.input_field.set(clip); st.show_add_bar = true; set_toast(mut st, "Pasted from clipboard", false) }
+        },
+        .OpenFilePicker => {
+            st.open_menu = OpenMenu.None
+            let chosen = opul_desktop.pick_file()
+            if !chosen.is_empty() { launch_source_async(mut st, tx, chosen) }
+        },
+        .WatchInput => {
+            let s = st.input_field.value.clone()
+            launch_source_async(mut st, tx, s)
+        },
+        .ResumeLastCast => {
+            st.busy_action = "Resuming..."
+            dispatch_job(tx, opul_sdk.live.LiveJob.ResumeLastCast)
+        },
+        .WatchTransfer { hash, content_kind } => {
+            start_playback_request(mut st, tx, .Some(hash), .None, content_kind)
+        },
+        .RevealPath { path, select_file } => {
+            if !path.is_empty() { let _ = opul_desktop.reveal_in_finder(path, select_file) }
+        },
+        .TogglePause { hash, paused } => {
+            for i in 0u64..st.transfers.len() {
+                if st.transfers[i].info_hash == hash { st.transfers[i].paused = !paused; break }
+            }
+            dispatch_job(tx, opul_sdk.live.LiveJob.TogglePause { hash: move hash, paused })
+        },
+        .PauseAll => { st.open_menu = OpenMenu.None; dispatch_job(tx, opul_sdk.live.LiveJob.PauseAll) },
+        .ResumeAll => { st.open_menu = OpenMenu.None; dispatch_job(tx, opul_sdk.live.LiveJob.ResumeAll) },
+        .AskRemove { hash } => { st.confirm_remove = move hash },
+        .ConfirmRemove { hash, delete_files } => {
+            st.confirm_remove = ""
+            let kept: Vec<opul_sdk.core.Transfer> = []
+            for i in 0u64..st.transfers.len() {
+                if st.transfers[i].info_hash != hash { kept.push(st.transfers[i].clone()) }
+            }
+            st.transfers = move kept
+            dispatch_job(tx, opul_sdk.live.LiveJob.RemoveTransfer { hash: move hash, delete_files })
+        },
+        .CancelRemove => { st.confirm_remove = "" },
+        .WatchLibrary { hash, file_path, dir_path, content_kind } => {
+            if content_kind == "files" || (content_kind == "comic" && file_path.is_empty()) {
+                let target = if !dir_path.is_empty() { dir_path } else { file_path }
+                if !target.is_empty() { dispatch_job(tx, opul_sdk.live.LiveJob.OpenPath { path: move target }) }
+            } else if !file_path.is_empty() {
+                start_playback_request(mut st, tx, .None, .Some(file_path), content_kind)
+            } else if !dir_path.is_empty() {
+                dispatch_job(tx, opul_sdk.live.LiveJob.OpenPath { path: move dir_path })
+            } else {
+                start_playback_request(mut st, tx, .Some(hash), .None, content_kind)
+            }
+        },
+        .TogglePinLibrary { dir, pinned } => {
+            for i in 0u64..st.library.len() {
+                if st.library[i].dir == dir { st.library[i].pinned = pinned; break }
+            }
+            dispatch_job(tx, opul_sdk.live.LiveJob.PinLibraryItem { dir: move dir, pinned })
+        },
+        .OpenDownloadsFolder => {
+            st.open_menu = OpenMenu.None
+            let dir = if st.download_dir.is_empty() { "${opul_sdk.ipc.home_dir()}/Downloads/torr" } else { st.download_dir.clone() }
+            let _ = opul_desktop.reveal_in_finder(dir, false)
+        },
+        .CastControl { action, val } => {
+            if action == "seek" {
+                dispatch_cast_seek(mut st, tx, seek_gen, val, true)
+            } else {
+                st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
+                if action == "pause" {
+                    st.cast_state = "PAUSED"
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 1u64, val: 0.0 }) }
+                } else if action == "resume" {
+                    st.cast_state = "PLAYING"
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 2u64, val: 0.0 }) }
+                } else if action == "stop" {
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 6u64, val: 0.0 }) }
+                    st.cast_active = false
+                    st.cast_state = "IDLE"
+                }
+                dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: move action, val, seek_seq: 0u64 })
+            }
+        },
+        .ScrubMove { secs, ratio, tx: track_x, ty: track_y, tw: track_w } => {
+            st.scrub_hovering = true
+            st.scrub_hover_secs = secs
+            st.scrub_hover_ratio = ratio
+            st.scrub_track_x = track_x
+            st.scrub_track_y = track_y
+            st.scrub_track_w = track_w
+            if st.scrub_dragging { st.cast_time = secs }
+            request_thumb_for(mut st, secs, thumb_req, thumb_tx)
+        },
+        .ScrubLeave => { if !st.scrub_dragging { st.scrub_hovering = false } },
+        .ScrubDown { secs, ratio, tx: track_x, ty: track_y, tw: track_w } => {
+            st.scrub_pre_drag_secs = st.cast_time
+            st.scrub_dragging = true
+            st.scrub_hovering = true
+            st.scrub_hover_secs = secs
+            st.scrub_hover_ratio = ratio
+            st.scrub_track_x = track_x
+            st.scrub_track_y = track_y
+            st.scrub_track_w = track_w
+            st.cast_time = secs
+            request_thumb_for(mut st, secs, thumb_req, thumb_tx)
+        },
+        .ScrubUp { secs, ratio } => {
+            let pre_s = st.scrub_pre_drag_secs
+            st.scrub_dragging = false
+            st.scrub_hover_secs = secs
+            st.scrub_hover_ratio = ratio
+            st.last_pre_seek_secs = .Some(pre_s)
+            dispatch_cast_seek(mut st, tx, seek_gen, secs, false)
+        },
+        .ScrubCancel => {
+            if st.scrub_dragging {
+                st.scrub_dragging = false
+                st.scrub_hovering = false
+                st.cast_time = st.scrub_pre_drag_secs
+            }
+        },
+        .CastTogglePlayPause => {
+            if st.cast_active {
+                let p = st.cast_state == "PAUSED"
+                st.cast_state = if p { "PLAYING" } else { "PAUSED" }
+                if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: if p { 2u64 } else { 1u64 }, val: 0.0 }) }
+                dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: if p { "resume" } else { "pause" }, val: 0.0, seek_seq: 0u64 })
+            }
+        },
+        .CastSeekDelta { delta } => {
+            if st.cast_active { dispatch_cast_seek(mut st, tx, seek_gen, st.cast_time + delta, true) }
+        },
+        .CastUndoSeek => {
+            if st.cast_active {
+                if st.last_pre_seek_secs is .Some(prev_t) {
+                    st.last_pre_seek_secs = .Some(st.cast_time)
+                    dispatch_cast_seek(mut st, tx, seek_gen, prev_t, false)
+                }
+            }
+        },
+        .CastJumpTenth { tenth } => {
+            if st.cast_active && st.cast_duration > 1.0 && tenth <= 9u64 {
+                dispatch_cast_seek(mut st, tx, seek_gen, (tenth.to_f64() / 10.0) * st.cast_duration, true)
+            }
+        },
+        .CastChapterJump { .. } => (),
+        .CastPlayNext => {
+            if st.cast_active && !st.cast_next_title.is_empty() {
+                dispatch_job(tx, opul_sdk.live.LiveJob.PlayNextEpisode {
+                    torrent_id: st.cast_next_torrent.clone(),
+                    file_index: st.cast_next_file_idx,
+                    file_path: st.cast_next_path.clone(),
+                    target_ip: if !st.cast_device_ip.is_empty() { st.cast_device_ip.clone() } else { st.target_ip.clone() },
+                    target_name: if !st.cast_device.is_empty() { st.cast_device.clone() } else { st.target_name.clone() },
+                    target_port: if st.target_port > 0u64 { st.target_port } else { 8009u64 },
+                    target_proto: if st.cast_airplay { "airplay" } else { st.target_proto.clone() },
+                })
+            }
+        },
+        .CastSubtitleToggle => {
+            let next_sub = if st.cast_active_sub > 0u64 { 0u64 } else if !st.cast_subtitles.is_empty() { st.cast_subtitles[0].id } else { 1u64 }
+            st.cast_active_sub = next_sub
+            dispatch_job(tx, opul_sdk.live.LiveJob.CastSubtitle { track_id: next_sub })
+        },
+        .CastSubtitleSelect { track_id } => {
+            st.cast_active_sub = track_id
+            dispatch_job(tx, opul_sdk.live.LiveJob.CastSubtitle { track_id })
+        },
+        .CastSubOffset { delta, reset } => { dispatch_job(tx, opul_sdk.live.LiveJob.CastSubOffset { delta, reset }) },
+        .CastSubScale { scale } => { dispatch_job(tx, opul_sdk.live.LiveJob.CastSubScale { scale }) },
+        .CastAudioSelect { ord } => {
+            st.cast_active_audio = ord
+            st.show_cc_menu = false
+            dispatch_job(tx, opul_sdk.live.LiveJob.CastAudio { ord, passthrough: st.cast_audio_passthrough })
+        },
+        .CastAudioPassthroughToggle => {
+            st.cast_audio_passthrough = !st.cast_audio_passthrough
+            dispatch_job(tx, opul_sdk.live.LiveJob.CastAudio { ord: st.cast_active_audio, passthrough: st.cast_audio_passthrough })
+        },
+        .OpenLocalNetSettings => {
+            st.perm_opened_settings = true
+            let _ = opul_desktop.open_local_network_settings()
+            dispatch_job(tx, opul_sdk.live.LiveJob.CheckPermissions { ip: st.target_ip.clone() })
+        },
+        .DismissPermBanner => { st.perm_dismissed = true },
+        .RelaunchApp => {
+            st.busy_action = "Relaunching..."
+            dispatch_job(tx, opul_sdk.live.LiveJob.StopDaemonForRelaunch)
+        },
+        .ToggleLoginItem => {
+            if st.login_status != 3u64 {
+                let want = st.login_status != 1u64
+                st.login_status = if want { 1u64 } else { 0u64 }
+                dispatch_job(tx, opul_sdk.live.LiveJob.SetLoginItem { enable: want })
+            }
+        },
+        .SwitchLook { id } => {
+            st.open_menu = OpenMenu.None
+            if !st.env.managed {
+                set_toast(mut st, "Open Opul.app to switch Looks live", true)
+            } else {
+                st.switching_look = true
+                dispatch_job(tx, opul_sdk.live.LiveJob.SwitchLook { id: move id })
+            }
+        },
+        .ReloadLook => {
+            st.open_menu = OpenMenu.None
+            st.switching_look = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.ReloadLook)
+        },
+        .ResetLook => {
+            st.open_menu = OpenMenu.None
+            st.switching_look = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.ResetLook)
+        },
+        .RevealLooksFolder => {
+            st.open_menu = OpenMenu.None
+            dispatch_job(tx, opul_sdk.live.LiveJob.RevealLooksDir)
+        },
+        .ViewCrashLog { path } => { let _ = opul_desktop.reveal_in_finder(path, true) },
+        .DismissCrashBanner => {
+            st.last_crash = .None
+            dispatch_job(tx, opul_sdk.live.LiveJob.DismissCrash)
+        },
+        .ToggleCmdK => {
+            st.open_menu = OpenMenu.None
+            st.cmdk_open = !st.cmdk_open
+            if st.cmdk_open {
+                st.cmdk_field.set("")
+                st.cmdk_selected = 0u64
+            }
+        },
+        .CloseCmdK => {
+            st.cmdk_open = false
+            st.cmdk_field.set("")
+            st.cmdk_selected = 0u64
+        },
+        .CmdKFieldEdit { change } => {
+            let _ = st.cmdk_field.apply_change(change)
+            st.cmdk_selected = 0u64
+        },
+        .CmdKMove { delta } => {
+            let rows = build_cmdk_entries(st)
+            if !rows.is_empty() {
+                let n = rows.len()
+                if delta < 0i64 { st.cmdk_selected = if st.cmdk_selected == 0u64 { n - 1u64 } else { st.cmdk_selected - 1u64 } }
+                else { st.cmdk_selected = (st.cmdk_selected + 1u64) % n }
+            }
+        },
+        .CmdKRunSelected => {
+            let rows = build_cmdk_entries(st)
+            if !rows.is_empty() {
+                let idx = if st.cmdk_selected < rows.len() { st.cmdk_selected } else { 0u64 }
+                exec_cmdk(mut st, rows[idx].clone(), tx)
+            }
+        },
+        .CmdKRunIdx { idx } => {
+            let rows = build_cmdk_entries(st)
+            if idx < rows.len() { exec_cmdk(mut st, rows[idx].clone(), tx) }
+        },
+        .DismissAll => {
+            if st.open_menu != OpenMenu.None { st.open_menu = OpenMenu.None }
+            else if st.show_about { st.show_about = false }
+            else if st.cmdk_open { st.cmdk_open = false; st.cmdk_field.set(""); st.cmdk_selected = 0u64 }
+            else if st.show_cc_menu { st.show_cc_menu = false }
+            else if !st.confirm_remove.is_empty() { st.confirm_remove = "" }
+            else if !st.toast_msg.is_empty() { st.toast_msg = ""; st.toast_ticks = 0u64 }
+        },
+        .DismissToast => {
+            st.toast_msg = ""
+            st.toast_ticks = 0u64
+        },
+    }
+}
+
+// ============================================================================
+// Entrypoint
+// ============================================================================
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridge, ui.WindowHost } {
+        let env = opul_sdk.shell.ShellEnv.from_env()
+        if !env.managed {
+            env.look_id = "classic-mac"
+            env.look_name = "Classic Mac"
+        }
+        let home = opul_sdk.ipc.home_dir()
+        let (wake_r, wake_w) = opul_sdk.ipc.open_wake_pipe()
+        defer opul_sdk.ipc.close_wake_pipe(wake_r, wake_w)
+
+        let events = std.sync.Shared.new_mutex<Vec<opul_sdk.live.LiveEvent>>([])
+        defer std.sync.Shared.release_mutex(move events)
+        let stop_flag = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move stop_flag)
+        let perm_denied = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move perm_denied)
+        let seek_gen = std.sync.Shared.new_atomic<u64>(0u64)
+        defer std.sync.Shared.release_atomic(move seek_gen)
+
+        let job_ch = std.sync.Channel.unbounded<opul_sdk.live.LiveJob>()
+        defer std.sync.Channel.release(move job_ch)
+        let job_tx = job_ch.sink()
+        defer std.sync.Sink.release(move job_tx)
+
+        let thumb_ch = std.sync.Channel.new<u64>(8u64)
+        defer std.sync.Channel.release(move thumb_ch)
+        let thumb_tx = thumb_ch.sink()
+        defer std.sync.Sink.release(move thumb_tx)
+        let thumb_req = std.sync.Shared.new_mutex<opul_sdk.live.ThumbReqState>(opul_sdk.live.ThumbReqState { seq: 0u64, bucket: 0u64, title: "" })
+        defer std.sync.Shared.release_mutex(move thumb_req)
+        defer opul_desktop.detach_file_drop()
+
+        let init_mode = str_to_mode(std.sys.Env.var("OPUL_RETRO_MODE") ?? (opul_sdk.shell.load_pref(env.look_data_dir, "retro_mode") ?? "bw"))
+        let init_pat = str_to_pat(opul_sdk.shell.load_pref(env.look_data_dir, "desk_pattern") ?? "stipple")
+        let init_chrome = str_to_chrome(std.sys.Env.var("OPUL_WINDOW_CHROME") ?? (opul_sdk.shell.load_pref(env.look_data_dir, "window_chrome") ?? "overlay"))
+        let init_nav = if (std.sys.Env.var("OPUL_INITIAL_VIEW") ?? "") == "settings" { NavView.Settings } else { NavView.Downloads }
+
+        let st = AppState {
+            env: env.clone(),
+            daemon_online: false,
+            shell_online: false,
+            fonts_registered: false,
+
+            retro_mode: init_mode,
+            desk_pattern: init_pat,
+            window_chrome: init_chrome,
+            chrome_insets: opul_desktop.empty_chrome_insets(),
+            nav: init_nav,
+            settings_section: SettingsSection.Appearance,
+            kind_filter: KindFilter.All,
+            open_menu: OpenMenu.None,
+            show_about: false,
+            window_zoomed: false,
+            show_add_bar: false,
+            search_field: ui.TextField {},
+            art: empty_art_bank(),
+
+            looks: [],
+            last_crash: .None,
+            switching_look: false,
+
+            local_net_denied: false,
+            perm_dismissed: false,
+            perm_deny_streak: 0u64,
+            perm_opened_settings: false,
+            perm_denied_polls: 0u64,
+            drop_hovering: false,
+            reduce_motion: opul_desktop.reduce_motion(),
+            login_status: 3u64,
+            want_quit: false,
+
+            cmdk_open: false,
+            cmdk_field: ui.TextField {},
+            cmdk_selected: 0u64,
+            download_dir: "",
+            input_field: ui.TextField {},
+            show_cc_menu: false,
+            scanning_tvs: true,
+            user_picked_output: false,
+            target_ip: "",
+            target_name: "This Mac",
+            target_port: 0u64,
+            target_proto: "",
+            target_busy: false,
+            target_status: "",
+            allow_busy_tv: false,
+
+            stats: opul_sdk.core.empty_stats(),
+            transfers: [],
+            devices: [],
+            library: [],
+            last_cast: opul_sdk.core.empty_last_cast(),
+
+            cast_active: false,
+            cast_device: "",
+            cast_device_ip: "",
+            cast_title: "",
+            cast_state: "",
+            cast_time: 0.0,
+            cast_duration: 0.0,
+            cast_hls_base: 0.0,
+            cast_hls_end: 0.0,
+            cast_streaming: false,
+            cast_sub_count: 0u64,
+            cast_active_sub: 0u64,
+            cast_sub_offset: 0.0,
+            cast_sub_scale: 1.15,
+            cast_subtitles: [],
+            cast_audio_tracks: [],
+            cast_active_audio: 0u64,
+            cast_audio_passthrough: false,
+            cast_chapters: [],
+            cast_airplay: false,
+            cast_airplay_url: "",
+            cast_airplay_ext: false,
+            cast_next_title: "",
+            cast_next_path: "",
+            cast_next_torrent: "",
+            cast_next_file_idx: .None,
+            last_pre_seek_secs: .None,
+            cast_optimistic_until_ns: 0u64,
+            pending_seek_secs: .None,
+            seek_settle_ticks: 0u64,
+
+            scrub_hovering: false,
+            scrub_dragging: false,
+            scrub_pre_drag_secs: 0.0,
+            scrub_hover_secs: 0.0,
+            scrub_hover_ratio: 0.0,
+            scrub_track_x: 0.0,
+            scrub_track_y: 0.0,
+            scrub_track_w: 180.0,
+            thumb_img_id: ui.ImageId.none(),
+            thumb_rgba: [],
+            thumb_dirty: false,
+            thumb_release_needed: false,
+            thumb_has_frame: false,
+            thumb_unbuffered: false,
+            thumb_shown_bucket: std.u64.MAX,
+            thumb_req_bucket: std.u64.MAX,
+            thumb_cache_title: "",
+            thumb_cache: [],
+
+            busy_action: "",
+            confirm_remove: "",
+            toast_msg: "",
+            toast_is_err: false,
+            toast_ticks: 0u64,
+        }
+
+        let _ = job_tx.try_send(opul_sdk.live.LiveJob.Startup)
+
+        let exit_code: u8 = 0u8
+        job_ch.with_receiver { job_rx =>
+            thumb_ch.with_receiver { thumb_rx =>
+                scope {
+                    let action_t = fork {
+                        let e = env.clone()
+                        let h = home.clone()
+                        let rx = job_rx.share()
+                        let ev = events.share()
+                        let sg = seek_gen.share()
+                        defer std.sync.Receiver.release(move rx)
+                        defer std.sync.Shared.release_mutex(move ev)
+                        defer std.sync.Shared.release_atomic(move sg)
+                        opul_sdk.live.run_action_worker(e, h, rx, ev, sg, wake_w)
+                    }
+                    let poller_t = fork {
+                        let e = env.clone()
+                        let ev = events.share()
+                        let sf = stop_flag.share()
+                        let pd = perm_denied.share()
+                        defer std.sync.Shared.release_mutex(move ev)
+                        defer std.sync.Shared.release_atomic(move sf)
+                        defer std.sync.Shared.release_atomic(move pd)
+                        opul_sdk.live.run_live_poller(e, ev, sf, pd, wake_w)
+                    }
+                    let thumb_t = fork {
+                        let s = env.core_sock.clone()
+                        let rx = thumb_rx.share()
+                        let rq = thumb_req.share()
+                        let ev = events.share()
+                        let sf = stop_flag.share()
+                        defer std.sync.Receiver.release(move rx)
+                        defer std.sync.Shared.release_mutex(move rq)
+                        defer std.sync.Shared.release_mutex(move ev)
+                        defer std.sync.Shared.release_atomic(move sf)
+                        opul_sdk.live.run_thumb_worker(s, rx, rq, ev, sf, wake_w)
+                    }
+
+                    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+                    defer r.close()
+                    let opened = false
+                    let clean = true
+                    defer { if !clean { r.abort_turn() } }
+
+                    while !r.should_exit() && !st.want_quit {
+                        clean = false
+                        let spec = ui.app.WindowSpec {
+                            kind: ui.app.WindowKind.Standard {
+                                initial_size: ui.app.Size { w: 1080.0, h: 680.0 },
+                                min: .Some(ui.app.Size { w: 820.0, h: 520.0 }),
+                                toolbar: ui.app.Toolbar.None,
+                            },
+                            theme: if st.retro_mode == RetroMode.Phosphor { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light },
+                        }
+                        r.sh.clear()
+                        r.sh.window_with(ui.app.MAIN, "Opul Classic", spec)
+                        if wake_r >= 0i32 { r.sh.fd(wake_r, Msg.WorkerReady) }
+                        r.sh.every("ui-tick", std.time.millis(1000i64), Msg.UiTick)
+                        if st.pending_seek_secs.is_some() {
+                            r.sh.every("seek-deb", std.time.millis(140i64), Msg.SeekDebounce)
+                        }
+                        r.reconcile_windows()
+                        if !opened {
+                            if !r.is_open(ui.app.MAIN) { clean = true; exit_code = 2u8; break }
+                            opened = true
+                            let _ = opul_desktop.install_app_icon(env.resources_dir)
+                            let _ = opul_desktop.attach_file_drop("Opul Classic", wake_w)
+                            let _ = opul_desktop.set_window_chrome("Opul Classic", st.window_chrome)
+                            st.chrome_insets = opul_desktop.window_chrome_insets("Opul Classic", false)
+                        }
+                        let pump = r.begin_pre_shell()
+                        loop {
+                            match move pump {
+                                .Done => {
+                                    if r.is_post_route() { break }
+                                    if r.check_quit_after_step() || st.want_quit { clean = true; break }
+                                    let qp = r.maybe_queue_quit()
+                                    if !(qp is .Done) { pump = move qp; continue }
+                                    r.reconcile_wakes()
+                                    r.begin_post_route()
+                                    pump = r.poll_and_begin_route()
+                                }
+                                .Draw { slot } => {
+                                    let leased = r.take_slot(slot)
+                                    if move leased is .Some(lw) {
+                                        defer r.restore_slot(slot, move lw)
+                                        if !st.fonts_registered {
+                                            st.fonts_registered = true
+                                            let _ = lw.sh.font(FACE_GENEVA, "Geneva", 0u8)
+                                            let _ = lw.sh.font(FACE_TITLE, "Helvetica", 3u8)
+                                            let _ = lw.sh.font(FACE_MONACO, "Monaco", 0u8)
+                                        }
+                                        let vp = lw.session.scene.draft.vp()
+                                        st.chrome_insets = opul_desktop.window_chrome_insets("Opul Classic", false)
+                                        sync_art_bank(mut lw.sh, mut st.art, st.retro_mode, st.desk_pattern, vp.w, vp.h)
+
+                                        if st.thumb_release_needed {
+                                            if !st.thumb_img_id.is_none() {
+                                                lw.sh.release_image(st.thumb_img_id)
+                                                st.thumb_img_id = ui.ImageId.none()
+                                            }
+                                            st.thumb_release_needed = false
+                                        }
+                                        if st.thumb_dirty && st.thumb_rgba.len() == 240u64 * 135u64 * 4u64 {
+                                            st.thumb_img_id = lw.sh.replace_image(st.thumb_img_id, st.thumb_rgba, 240u64, 135u64)
+                                            st.thumb_dirty = false
+                                        }
+                                        let cmdk_rows = if st.cmdk_open { build_cmdk_entries(st) } else { [] }
+                                        draw_app(st, cmdk_rows, mut lw.session.scene.draft)
+                                    }
+                                    pump = r.after_draw()
+                                }
+                                .On { slot, msg } => {
+                                    let sink = r.begin_on_any(slot)
+                                    handle_msg(mut st, move msg, job_tx, thumb_req, thumb_tx, events, perm_denied, seek_gen, mut sink, wake_r)
+                                    pump = r.end_on_any(slot, move sink)
+                                }
+                                .ShellChange { .. } => { pump = .Done }
+                            }
+                        }
+                        clean = true
+                        if r.should_exit() || st.want_quit { break }
+                    }
+
+                    stop_flag.with { a => a.store(true, std.sync.Ordering.Release) }
+                    let _ = job_tx.try_send(opul_sdk.live.LiveJob.Shutdown)
+                    job_tx.close()
+                    thumb_tx.close()
+                    std.tasks.Task.join_ok(move action_t)
+                    std.tasks.Task.join_ok(move poller_t)
+                    std.tasks.Task.join_ok(move thumb_t)
+                }
+            }
+        }
+        exit_code
+    }
+}

@@ -89,9 +89,11 @@ test "menubar tsv contains looks switcher, reset escape hatch, and crash recover
     let tsv = build_menubar_tsv(st)
     assert tsv.contains("Recovered from 'Broken' crash")
     assert tsv.contains("View Crash Log...")
-    assert tsv.contains("Look · Orbit")
+    assert tsv.contains("Appearance · Orbit")
     assert tsv.contains("I\t200\t0\t1\t\t\tDefault\tmacwindow")
-    assert tsv.contains("I\t201\t1\t1\t\t\tOrbit\tpaintbrush")
+    assert tsv.contains("I\t201\t1\t1\t\t\tOrbit\tsparkles")
+    assert tsv.contains("Appearance Settings...")
+    assert tsv.contains("Settings...")
     assert tsv.contains("Reset to Default Look")
     assert tsv.contains("Reveal Looks Folder...")
 }

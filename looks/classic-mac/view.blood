@@ -1,0 +1,1499 @@
+/// Classic Macintosh System 6/7 retro desktop & Control Panels UI (`looks/classic-mac/view.blood`).
+/// Features authentic top pull-down Menu Bar, 50% stippled desktop, right-side clickable desktop icons,
+/// crisp black-framed windows with hard 2px drop shadows, 6-pinstripe title bars, double-bordered default
+/// buttons, pixel-art 1-bit icons, Control Panels (Settings -> Appearance), and Desk Accessory TV Remote.
+namespace opul_look_classic_mac
+
+// ============================================================================
+// Reusable Classic Mac Atoms
+// ============================================================================
+
+priv fn draw_sprite(mut v: ui.View<Msg>, key: str, img: ui.ImageId, sz: f32) {
+    if !img.is_none() {
+        v.image(key, ui.Size { w: sz, h: sz }, img)
+    } else {
+        v.spacer(key, .Fixed { pt: sz }, .Fixed { pt: sz })
+    }
+}
+
+priv fn kind_sprite(st: AppState, kind: str) -> ui.ImageId {
+    if kind == "video" { st.art.video }
+    else if kind == "audio" { st.art.audio }
+    else if kind == "book" || kind == "comic" { st.art.book }
+    else { st.art.files }
+}
+
+priv fn draw_default_btn(mut v: ui.View<Msg>, key: str, label: str, small: bool, s: RetroStyles, move msg: Msg) {
+    v.row("def-$key", ui.Box { style: if small { s.btn_sm_def_outer } else { s.btn_def_outer }, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+        v.button_styled(key, label, if small { s.btn_sm_def_inner } else { s.btn_def_inner }, move msg)
+    })
+}
+
+priv fn draw_checkbox(mut v: ui.View<Msg>, key: str, label: str, checked: bool, s: RetroStyles, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+        v.row("bx", ui.Box { style: if checked { s.chk_box_on } else { s.chk_box }, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }, { mut v =>
+            if checked {
+                v.text("x", "×", s.mono_bold)
+            }
+        })
+        v.text("lb", label, s.body)
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_radio(mut v: ui.View<Msg>, key: str, label: str, selected: bool, s: RetroStyles, move msg: Msg) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+        v.row("rd", ui.Box { style: s.radio_outer, w: .Fixed { pt: 13.0 }, h: .Fixed { pt: 13.0 }, align: .Center, justify: .Center }, { mut v =>
+            if selected {
+                v.rect("dt", ui.Box { style: s.radio_dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+            }
+        })
+        v.text("lb", label, if selected { s.h2 } else { s.body })
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_mac_progress(mut v: ui.View<Msg>, key: str, pct: f64, s: RetroStyles) {
+    let frac = ui.clamp01((pct / 100.0).to_f32())
+    let rest = 1.0 - frac
+    let cols: [ui.GridTrack; 2] = if frac <= 0.005 {
+        [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+    } else if rest <= 0.005 {
+        [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+    } else {
+        [.Fr { n: frac }, .Fr { n: rest }]
+    }
+    v.grid(key, ui.Box { style: s.prog_track, w: .Fill, h: .Fixed { pt: 10.0 } }, cols, { mut v =>
+        v.rect("fl", ui.Box { style: s.prog_fill, w: .Fill, h: .Fill })
+        v.spacer("rm", .Fill, .Fill)
+    })
+}
+
+priv fn draw_striped_titlebar(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    tb_w: f32,
+    p: RetroPalette,
+    s: RetroStyles,
+    show_zoom: bool,
+) {
+    let stripe_col = p.stripe
+    let w = if tb_w > 180.0 { tb_w } else { 700.0 }
+    v.stack(key, ui.Box { style: s.titlebar_bg, w: .Fill, h: .Fixed { pt: 24.0 } }, { mut v =>
+        v.canvas("stripes", ui.Size { w, h: 24.0 }, { mut c, _t =>
+            let st = ui.canvas.StrokeStyle { width: 1.0, ink: stripe_col }
+            for li in 0u64..6u64 {
+                let y = 4.5 + li.to_f32() * 3.0
+                c.line(ui.canvas.Pt.new(4.0, y), ui.canvas.Pt.new(w - 4.0, y), st)
+            }
+        })
+        v.row("chrome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0) }, { mut v =>
+            // Left classic Close Box
+            v.row("cls-wrap", ui.Box { style: s.titlebar_bg, w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 2.0) }, { mut v =>
+                v.rect("cls", ui.Box { style: s.chrome_box_btn, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 } })
+                v.on_click(Msg.SelectNav { nav: NavView.Downloads })
+            })
+
+            // Centered bold title cutout breaking the stripes
+            v.row("ttl-cut", ui.Box { style: s.title_cutout, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                v.text("t", title, s.title_txt)
+            })
+
+            // Right classic Zoom Box
+            if show_zoom {
+                v.row("zm-wrap", ui.Box { style: s.titlebar_bg, w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 2.0) }, { mut v =>
+                    v.row("zm", ui.Box { style: s.chrome_box_btn, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, pad: ui.Insets { left: 1.0, top: 1.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                        v.rect("zi", ui.Box { style: s.chrome_box_inner, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    })
+                    v.on_click(Msg.ToggleZoom)
+                })
+            } else {
+                v.spacer("zm-sp", .Fixed { pt: 16.0 }, .Fixed { pt: 12.0 })
+            }
+        })
+    })
+    v.rect("$key-rule", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+priv fn count_in_progress(st: AppState) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..st.transfers.len() {
+        if opul_sdk.core.is_transfer_in_progress(st.transfers[i]) { n += 1u64 }
+    }
+    n
+}
+
+priv fn window_title_for(st: AppState) -> str {
+    match st.nav {
+        .Downloads => "Opul — Downloads",
+        .InProgress => "Opul — In Progress",
+        .Library => "Opul — Media Library",
+        .Settings => match st.settings_section {
+            .Appearance => "Control Panels — Appearance",
+            .General => "Control Panels — General",
+            .Network => "Control Panels — TV & Network",
+        },
+    }
+}
+
+priv fn transfer_matches_search(q_low: str, t: opul_sdk.core.Transfer) -> bool {
+    if q_low.is_empty() { return true }
+    if opul_sdk.fmt.ascii_lower(t.name).contains(q_low) { return true }
+    if !t.format_label.is_empty() && opul_sdk.fmt.ascii_lower(t.format_label).contains(q_low) { return true }
+    opul_sdk.fmt.ascii_lower(t.content_kind).contains(q_low)
+}
+
+priv fn library_matches_search(q_low: str, it: opul_sdk.core.LibraryItem) -> bool {
+    if q_low.is_empty() { return true }
+    if opul_sdk.fmt.ascii_lower(it.name).contains(q_low) { return true }
+    if !it.format_label.is_empty() && opul_sdk.fmt.ascii_lower(it.format_label).contains(q_low) { return true }
+    opul_sdk.fmt.ascii_lower(it.content_kind).contains(q_low)
+}
+
+// ============================================================================
+// Classic Top Menu Bar (  File  Transfers  Cast  Settings)
+// ============================================================================
+
+priv fn menubar_height(insets: opul_desktop.WindowChromeInsets) -> f32 {
+    if insets.traffic_visible && insets.titlebar_h > MENUBAR_H {
+        insets.titlebar_h
+    } else {
+        MENUBAR_H
+    }
+}
+
+priv fn menubar_left_pad(insets: opul_desktop.WindowChromeInsets) -> f32 {
+    if insets.traffic_visible && insets.traffic_left > 8.0 {
+        insets.traffic_left
+    } else {
+        8.0
+    }
+}
+
+priv fn draw_top_menubar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let bar_h = menubar_height(st.chrome_insets)
+    let has_tl = st.chrome_insets.traffic_visible && st.chrome_insets.traffic_left > 14.0
+    let outer_left: f32 = if has_tl { st.chrome_insets.traffic_left - 6.0 } else { 8.0 }
+
+    v.row("menubar", ui.Box {
+        style: s.menubar,
+        w: .Fill,
+        h: .Fixed { pt: bar_h },
+        align: .Center,
+        justify: .SpaceBetween,
+        pad: ui.Insets { left: outer_left, top: 0.0, right: 8.0, bottom: 0.0 },
+    }, { mut v =>
+        v.row("mb-l", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0 }, { mut v =>
+            if has_tl {
+                // Crisp vertical hairline cleanly separating macOS traffic lights from the Classic Mac menu bar
+                v.row("mb-tl-sep", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 0.0 } }, { mut v =>
+                    v.rect("ln", ui.Box { style: s.rule_soft, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 14.0 } })
+                })
+            }
+
+            let a_open = st.open_menu == OpenMenu.Apple
+            v.row("m-apple", ui.Box { style: if a_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
+                draw_sprite(mut v, "ap", st.art.apple, 15.0)
+            })
+            v.on_click(Msg.ToggleMenu { menu: OpenMenu.Apple })
+
+            let f_open = st.open_menu == OpenMenu.File
+            v.row("m-file", ui.Box { style: if f_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
+                v.text("t", "File", if f_open { s.menu_lbl_open } else { s.menu_lbl })
+            })
+            v.on_click(Msg.ToggleMenu { menu: OpenMenu.File })
+
+            let t_open = st.open_menu == OpenMenu.Transfers
+            v.row("m-tr", ui.Box { style: if t_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
+                v.text("t", "Transfers", if t_open { s.menu_lbl_open } else { s.menu_lbl })
+            })
+            v.on_click(Msg.ToggleMenu { menu: OpenMenu.Transfers })
+
+            let c_open = st.open_menu == OpenMenu.Cast
+            v.row("m-cast", ui.Box { style: if c_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
+                v.text("t", "Cast", if c_open { s.menu_lbl_open } else { s.menu_lbl })
+            })
+            v.on_click(Msg.ToggleMenu { menu: OpenMenu.Cast })
+
+            let s_open = st.open_menu == OpenMenu.Settings
+            v.row("m-set", ui.Box { style: if s_open { s.menu_item_open } else { s.menu_item }, w: .Hug, h: .Fill, align: .Center }, { mut v =>
+                v.text("t", "Settings", if s_open { s.menu_lbl_open } else { s.menu_lbl })
+            })
+            v.on_click(Msg.ToggleMenu { menu: OpenMenu.Settings })
+        })
+
+        // Right-side classic telemetry strip
+        v.row("mb-r", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(6.0, 0.0) }, { mut v =>
+            let status_s = if !st.daemon_online {
+                "CORE: STARTING..."
+            } else if st.switching_look {
+                "SWITCHING LOOK..."
+            } else if st.stats.download_bps > 0u64 {
+                "↓ ${opul_sdk.fmt.fmt_speed(st.stats.download_bps)}  ·  ${st.stats.peers_live} PEERS"
+            } else if st.cast_active {
+                "ON AIR: ${opul_sdk.fmt.trunc_label(st.cast_device, 16u64)}"
+            } else {
+                "READY  ·  OUT: ${opul_sdk.fmt.trunc_label(st.target_name, 14u64)}"
+            }
+            v.text("tel", status_s, s.mono)
+            v.row("mb-cmdk", ui.Box { style: s.badge, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                v.text("k", "⌘K", s.badge_txt)
+            })
+            v.on_click(Msg.ToggleCmdK)
+        })
+    })
+    v.rect("mb-rule", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.5 } })
+}
+
+priv fn draw_dd_item(mut v: ui.View<Msg>, key: str, label: str, shortcut: str, s: RetroStyles, move msg: Msg) {
+    v.row(key, ui.Box { style: s.dd_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }, { mut v =>
+        v.text("l", label, s.dd_row_txt)
+        if !shortcut.is_empty() {
+            v.text("k", shortcut, s.dd_key_txt)
+        }
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_dropdown_menus(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if st.open_menu == OpenMenu.None { return }
+    let base_x = menubar_left_pad(st.chrome_insets)
+    let bar_h = menubar_height(st.chrome_insets)
+    let left_pt: f32 = match st.open_menu {
+        .Apple => base_x,
+        .File => base_x + 37.0,
+        .Transfers => base_x + 81.0,
+        .Cast => base_x + 161.0,
+        .Settings => base_x + 211.0,
+        .None => base_x,
+    }
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("menu-dd-layer", ui.Box { style: layer_st, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseMenu)
+        v.rect("dd-scrim", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseMenu)
+        v.decorative()
+
+        v.col("dd-pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: left_pt, top: bar_h, right: 12.0, bottom: 12.0 } }, { mut v =>
+            v.stack("dd-sh-wrap", ui.Box { w: .Fixed { pt: 248.0 }, h: .Hug }, { mut v =>
+                v.row("sh-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 3.0, top: 3.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                    v.rect("sh", ui.Box { style: s.hard_shadow, w: .Fill, h: .Fill })
+                })
+                v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 3.0 } }, { mut v =>
+                    v.col("dd-box", ui.Box { style: s.dropdown_box, w: .Fill, h: .Hug }, { mut v =>
+                        match st.open_menu {
+                            .Apple => {
+                                draw_dd_item(mut v, "a-ab", "About Opul Classic...", "", s, Msg.ToggleAbout)
+                                v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "a-cp", "Control Panels (Settings)...", "⌘,", s, Msg.OpenSettings { section: SettingsSection.Appearance })
+                                draw_dd_item(mut v, "a-ap", "Appearance & Looks...", "", s, Msg.OpenSettings { section: SettingsSection.Appearance })
+                                v.rect("s2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "a-rl", "Reload Current Look", "", s, Msg.ReloadLook)
+                                draw_dd_item(mut v, "a-rs", "Reset to Default Look", "", s, Msg.ResetLook)
+                            },
+                            .File => {
+                                draw_dd_item(mut v, "f-add", "Add Magnet or Torrent...", "⌘N", s, Msg.ToggleAddBar)
+                                draw_dd_item(mut v, "f-ps", "Paste Magnet & Watch", "⇧⌘V", s, Msg.PasteAndWatch)
+                                draw_dd_item(mut v, "f-op", "Open File or Torrent...", "⌘O", s, Msg.OpenFilePicker)
+                                v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "f-dl", "Open Downloads Folder", "", s, Msg.OpenDownloadsFolder)
+                                draw_dd_item(mut v, "f-lk", "Reveal Looks Folder...", "", s, Msg.RevealLooksFolder)
+                                v.rect("s2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "f-mn", "Minimize Window", "⌘M", s, Msg.WindowMinimize)
+                                draw_dd_item(mut v, "f-cl", "Close Window", "⌘W", s, Msg.WindowClose)
+                            },
+                            .Transfers => {
+                                draw_dd_item(mut v, "t-dl", "Downloads", "⌘1", s, Msg.SelectNav { nav: NavView.Downloads })
+                                draw_dd_item(mut v, "t-ip", "In Progress", "⌘2", s, Msg.SelectNav { nav: NavView.InProgress })
+                                draw_dd_item(mut v, "t-lb", "Media Library", "⌘3", s, Msg.SelectNav { nav: NavView.Library })
+                                v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "t-pa", "Pause All Transfers", "", s, Msg.PauseAll)
+                                draw_dd_item(mut v, "t-ra", "Resume All Transfers", "", s, Msg.ResumeAll)
+                            },
+                            .Cast => {
+                                let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+                                draw_dd_item(mut v, "c-mac", if !is_tv { "✓ This Mac" } else { "   This Mac" }, "", s, Msg.SelectMac)
+                                for i in 0u64..st.devices.len() {
+                                    let d = st.devices[i]
+                                    let sel = d.ip == st.target_ip
+                                    let lbl = if sel { "✓ ${opul_sdk.fmt.trunc_label(d.name, 22u64)}" } else { "   ${opul_sdk.fmt.trunc_label(d.name, 22u64)}" }
+                                    draw_dd_item(mut v, "c-tv-$i", lbl, "", s, Msg.SelectTv { ip: d.ip.clone(), name: d.name.clone(), port: d.port, proto: d.protocol.clone(), busy: d.busy, status: d.status.clone() })
+                                }
+                                let ap_sel = st.target_proto == "airplay" && st.target_ip == "airplay"
+                                draw_dd_item(mut v, "c-ap", if ap_sel { "✓ AirPlay / Apple TV" } else { "   AirPlay / Apple TV" }, "", s, Msg.SelectAirPlay)
+                                v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "c-sc", "Scan Wi-Fi for TVs", "", s, Msg.ScanDevices)
+                            },
+                            .Settings => {
+                                draw_dd_item(mut v, "s-ap", "Appearance...", "⌘,", s, Msg.OpenSettings { section: SettingsSection.Appearance })
+                                draw_dd_item(mut v, "s-gn", "General...", "", s, Msg.OpenSettings { section: SettingsSection.General })
+                                draw_dd_item(mut v, "s-nt", "TV & Network...", "", s, Msg.OpenSettings { section: SettingsSection.Network })
+                                v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                v.row("s-lh", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 4.0) }, { mut v =>
+                                    v.text("h", "APPEARANCE — LOOKS", s.dd_hdr)
+                                })
+                                for i in 0u64..st.looks.len() {
+                                    let lk = st.looks[i]
+                                    let is_cur = lk.id == st.env.look_id
+                                    let lbl = if is_cur { "✓ ${lk.name}" } else { "   ${lk.name}" }
+                                    let tag = if lk.builtin { "Built-in" } else { "Custom" }
+                                    draw_dd_item(mut v, "s-lk-$i", lbl, tag, s, if is_cur { Msg.CloseMenu } else { Msg.SwitchLook { id: lk.id.clone() } })
+                                }
+                                v.rect("s2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                draw_dd_item(mut v, "s-m", "Cycle Retro Palette", "⇧⌘L", s, Msg.CycleRetroMode)
+                                draw_dd_item(mut v, "s-rs", "Reset to Default Look", "", s, Msg.ResetLook)
+                            },
+                            .None => (),
+                        }
+                    })
+                })
+            })
+        })
+    })
+}
+
+// ============================================================================
+// Left Navigation Pane inside the Classic Mac Window
+// ============================================================================
+
+priv fn draw_sb_item(
+    mut v: ui.View<Msg>,
+    key: str,
+    icon: ui.ImageId,
+    label: str,
+    count_s: str,
+    selected: bool,
+    s: RetroStyles,
+    move msg: Msg,
+) {
+    v.row(key, ui.Box { style: if selected { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+            if selected {
+                v.row("ip", ui.Box { style: s.sb_icon_plate, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                    draw_sprite(mut v, "ic", icon, 14.0)
+                })
+            } else {
+                draw_sprite(mut v, "ic", icon, 15.0)
+            }
+            v.text("t", label, if selected { s.sb_txt_sel } else { s.sb_txt })
+        })
+        if !count_s.is_empty() {
+            v.text("c", count_s, if selected { s.sb_cnt_sel } else { s.sb_cnt })
+        }
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_window_sidebar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let in_prog_n = count_in_progress(st)
+
+    v.col("win-sb", ui.Box { style: s.sidebar_pane, w: .Fixed { pt: SIDEBAR_W }, h: .Fill }, { mut v =>
+        v.scroll("sb-scroll", ui.Box { style: s.scroll, w: .Fill, h: .Fill, pad: ui.Insets.xy(8.0, 8.0), gap: 7.0 }, { mut v =>
+            // VIEWS
+            v.col("sec-views", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                v.row("h", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 3.0) }, { mut v =>
+                    v.text("t", "VIEWS", s.sb_hdr)
+                })
+                draw_sb_item(mut v, "nv-dl", st.art.floppy, "Downloads", if st.transfers.len() > 0u64 { "${st.transfers.len()}" } else { "" }, st.nav == NavView.Downloads, s, Msg.SelectNav { nav: NavView.Downloads })
+                draw_sb_item(mut v, "nv-ip", st.art.floppy, "In Progress", if in_prog_n > 0u64 { "$in_prog_n" } else { "" }, st.nav == NavView.InProgress, s, Msg.SelectNav { nav: NavView.InProgress })
+                draw_sb_item(mut v, "nv-lb", st.art.folder, "Library", if st.library.len() > 0u64 { "${st.library.len()}" } else { "" }, st.nav == NavView.Library, s, Msg.SelectNav { nav: NavView.Library })
+            })
+
+            v.rect("sp1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+            // MEDIA KIND
+            v.col("sec-kind", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                v.row("h", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 3.0) }, { mut v =>
+                    v.text("t", "KIND", s.sb_hdr)
+                })
+                draw_sb_item(mut v, "kf-all", st.art.folder, "All Media", "", st.nav != NavView.Settings && st.kind_filter == KindFilter.All, s, Msg.SelectKind { kind: KindFilter.All })
+                draw_sb_item(mut v, "kf-vid", st.art.video, "Video", "", st.nav != NavView.Settings && st.kind_filter == KindFilter.Video, s, Msg.SelectKind { kind: KindFilter.Video })
+                draw_sb_item(mut v, "kf-aud", st.art.audio, "Audio", "", st.nav != NavView.Settings && st.kind_filter == KindFilter.Audio, s, Msg.SelectKind { kind: KindFilter.Audio })
+                draw_sb_item(mut v, "kf-bk", st.art.book, "Books", "", st.nav != NavView.Settings && st.kind_filter == KindFilter.Books, s, Msg.SelectKind { kind: KindFilter.Books })
+                draw_sb_item(mut v, "kf-fl", st.art.files, "Files", "", st.nav != NavView.Settings && st.kind_filter == KindFilter.Files, s, Msg.SelectKind { kind: KindFilter.Files })
+            })
+
+            v.rect("sp2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+            // OUTPUT TARGETS
+            v.col("sec-dev", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                v.row("h", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(6.0, 3.0) }, { mut v =>
+                    v.text("t", "PLAY ON", s.sb_hdr)
+                    v.button_styled("sc", if st.scanning_tvs { "..." } else { "Scan" }, s.btn_sm, Msg.ScanDevices)
+                })
+                draw_sb_item(mut v, "dv-mac", st.art.happy_mac, "This Mac", if !is_tv { "●" } else { "" }, !is_tv, s, Msg.SelectMac)
+                for i in 0u64..st.devices.len() {
+                    let d = st.devices[i]
+                    let sel = d.ip == st.target_ip
+                    draw_sb_item(mut v, "dv-tv-$i", st.art.tv, opul_sdk.fmt.trunc_label(d.name, 14u64), if sel { "●" } else { "" }, sel, s, Msg.SelectTv { ip: d.ip.clone(), name: d.name.clone(), port: d.port, proto: d.protocol.clone(), busy: d.busy, status: d.status.clone() })
+                }
+                let ap_sel = st.target_proto == "airplay" && st.target_ip == "airplay"
+                draw_sb_item(mut v, "dv-ap", st.art.tv, "AirPlay", if ap_sel { "●" } else { "" }, ap_sel, s, Msg.SelectAirPlay)
+            })
+
+            v.rect("sp3", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+            // SETTINGS (CONTROL PANELS) WITH APPEARANCE SUBMENU
+            v.col("sec-set", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                v.row("h", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 3.0) }, { mut v =>
+                    v.text("t", "SETTINGS", s.sb_hdr)
+                })
+                let in_set = st.nav == NavView.Settings
+                draw_sb_item(mut v, "nv-set", st.art.control_panel, "Control Panels", if in_set { "▾" } else { "▸" }, in_set, s, Msg.OpenSettings { section: st.settings_section })
+
+                if in_set {
+                    v.col("set-sub", ui.Box { w: .Fill, h: .Hug, gap: 1.0, pad: ui.Insets { left: 12.0, top: 2.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                        let app_s = st.settings_section == SettingsSection.Appearance
+                        draw_sb_item(mut v, "sub-app", st.art.appearance, "Appearance", "", app_s, s, Msg.SelectSettingsSection { section: SettingsSection.Appearance })
+                        let gen_s = st.settings_section == SettingsSection.General
+                        draw_sb_item(mut v, "sub-gen", st.art.control_panel, "General", "", gen_s, s, Msg.SelectSettingsSection { section: SettingsSection.General })
+                        let net_s = st.settings_section == SettingsSection.Network
+                        draw_sb_item(mut v, "sub-net", st.art.tv, "TV & Network", "", net_s, s, Msg.SelectSettingsSection { section: SettingsSection.Network })
+                    })
+                }
+            })
+        })
+
+        // Classic footer bar
+        v.rect("sb-fr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.row("sb-ft", ui.Box { style: s.info_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 4.0 }, { mut v =>
+            v.text("st", if st.daemon_online { "Engine OK" } else { "Starting..." }, s.mono)
+            v.button_styled("fd", "Folder", s.btn_sm, Msg.OpenDownloadsFolder)
+        })
+    })
+}
+
+// ============================================================================
+// Right-Side Classic Macintosh Desktop Icons
+// ============================================================================
+
+priv fn draw_desk_icon(
+    mut v: ui.View<Msg>,
+    key: str,
+    img: ui.ImageId,
+    label: str,
+    selected: bool,
+    s: RetroStyles,
+    move msg: Msg,
+) {
+    v.col(key, ui.Box { style: s.desk_icon_wrap, w: .Fill, h: .Hug, align: .Center, gap: 3.0 }, { mut v =>
+        draw_sprite(mut v, "ic", img, 32.0)
+        v.row("lbb", ui.Box { style: if selected { s.desk_icon_box_sel } else { s.desk_icon_box }, w: .Hug, h: .Hug, align: .Center, justify: .Center }, { mut v =>
+            v.text("lb", label, if selected { s.desk_icon_lbl_sel } else { s.desk_icon_lbl })
+        })
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_desktop_icons(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if st.window_zoomed { return }
+    v.col("desk-icons", ui.Box { w: .Fixed { pt: DESK_ICONS_W }, h: .Fill, justify: .SpaceBetween, pad: ui.Insets { left: 4.0, top: 8.0, right: 8.0, bottom: 8.0 } }, { mut v =>
+        v.col("di-top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
+            draw_desk_icon(mut v, "di-dl", st.art.floppy, "Downloads", st.nav == NavView.Downloads, s, Msg.SelectNav { nav: NavView.Downloads })
+            draw_desk_icon(mut v, "di-lb", st.art.folder, "Library", st.nav == NavView.Library, s, Msg.SelectNav { nav: NavView.Library })
+            draw_desk_icon(mut v, "di-ap", st.art.appearance, "Appearance", st.nav == NavView.Settings && st.settings_section == SettingsSection.Appearance, s, Msg.OpenSettings { section: SettingsSection.Appearance })
+            draw_desk_icon(mut v, "di-cp", st.art.control_panel, "Settings", st.nav == NavView.Settings && st.settings_section != SettingsSection.Appearance, s, Msg.OpenSettings { section: SettingsSection.General })
+            draw_desk_icon(mut v, "di-tv", st.art.tv, "Cast TVs", false, s, Msg.ScanDevices)
+        })
+        v.col("di-bot", ui.Box { w: .Fill, h: .Hug, align: .Center }, { mut v =>
+            draw_desk_icon(mut v, "di-tr", st.art.trash, "Trash", false, s, Msg.OpenDownloadsFolder)
+        })
+    })
+}
+
+// ============================================================================
+// Finder Info Bar, Banners, & Add Bar
+// ============================================================================
+
+priv fn draw_finder_info_bar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let count_s = if st.nav == NavView.Library {
+        "${st.library.len()} items in library"
+    } else if st.nav == NavView.Settings {
+        "${st.looks.len()} Look(s) installed"
+    } else {
+        "${st.transfers.len()} transfer(s)"
+    }
+    let disk_s = if st.stats.disk_free_bytes > 0u64 {
+        "  ·  ${opul_sdk.fmt.fmt_size(st.stats.disk_free_bytes)} available"
+    } else {
+        ""
+    }
+
+    v.row("info-bar", ui.Box { style: s.info_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+        v.row("il", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.text("ct", "$count_s$disk_s", s.mono)
+            if !st.busy_action.is_empty() {
+                v.row("bs", ui.Box { style: s.badge_inv, w: .Hug, h: .Hug }, { mut v =>
+                    v.text("bt", st.busy_action, s.badge_inv_txt)
+                })
+            }
+        })
+
+        v.row("ir", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+            if st.nav != NavView.Settings {
+                v.row("srch", ui.Box { w: .Fixed { pt: 150.0 }, h: .Hug, align: .Center, gap: 3.0 }, { mut v =>
+                    v.text_field("f-in", "Find...", st.search_field, ui.FieldSpec {
+                        w: .Fill, h: .Fixed { pt: 24.0 }, style: s.search_input,
+                    }, { move ch => Msg.SearchEdit { change: move ch } })
+                    if !st.search_field.value.is_empty() {
+                        v.button_styled("f-x", "×", s.btn_sm, Msg.ClearSearch)
+                    }
+                })
+                v.button_styled("ib-add", "+ Add", if st.show_add_bar { s.btn_active } else { s.btn_sm }, Msg.ToggleAddBar)
+                v.button_styled("ib-ps", "Paste", s.btn_sm, Msg.PasteAndWatch)
+            }
+            v.button_styled("ib-set", "Appearance", if st.nav == NavView.Settings && st.settings_section == SettingsSection.Appearance { s.btn_active } else { s.btn_sm }, Msg.OpenSettings { section: SettingsSection.Appearance })
+        })
+    })
+    // Authentic Classic Finder double-rule under info header!
+    v.rect("ib-r1", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.spacer("ib-rg", .Fill, .Fixed { pt: 1.5 })
+    v.rect("ib-r2", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+}
+
+priv fn draw_banners(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if st.last_crash is .Some(cr) {
+        v.row("crash-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 0.0 } }, { mut v =>
+            v.row("crash-box", ui.Box { style: s.alert_box, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                    draw_sprite(mut v, "bm", st.art.bomb, 28.0)
+                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                        v.text("t", "System Error Recovery — '${cr.look_name}'", s.h2)
+                        v.text("s", "${cr.reason} · Active transfers kept running.", s.sub)
+                    })
+                })
+                v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }, { mut v =>
+                    if !cr.log_path.is_empty() {
+                        v.button_styled("lg", "View Log", s.btn_sm, Msg.ViewCrashLog { path: cr.log_path.clone() })
+                    }
+                    v.button_styled("ok", "Dismiss", s.btn_sm, Msg.DismissCrashBanner)
+                })
+            })
+        })
+    }
+
+    if st.local_net_denied && !st.perm_dismissed && !st.cast_active {
+        v.row("perm-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 0.0 } }, { mut v =>
+            v.row("perm-box", ui.Box { style: s.alert_box, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                    draw_sprite(mut v, "al", st.art.alert, 24.0)
+                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                        v.text("t", "Local Network Access Needed", s.h2)
+                        v.text("s", "Enable Opul in System Settings > Local Network to cast to TVs.", s.sub)
+                    })
+                })
+                v.row("r", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }, { mut v =>
+                    if st.perm_opened_settings {
+                        v.button_styled("rl", "Relaunch", s.btn_sm, Msg.RelaunchApp)
+                    }
+                    v.button_styled("op", "Open Settings", s.btn_sm, Msg.OpenLocalNetSettings)
+                    v.button_styled("x", "Dismiss", s.btn_sm, Msg.DismissPermBanner)
+                })
+            })
+        })
+    }
+}
+
+priv fn draw_add_bar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    v.row("add-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 4.0 } }, { mut v =>
+        v.row("add-box", ui.Box { style: s.group_box_pad, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.text_field("src-in", "Paste magnet link, info hash, or .torrent path...", st.input_field, ui.FieldSpec {
+                w: .Fill, h: .Fixed { pt: 28.0 }, style: s.input,
+            }, { move ch => Msg.FieldEdit { change: move ch } })
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.WatchInput)
+            draw_default_btn(mut v, "go", if is_tv { "Cast" } else { "Add" }, true, s, Msg.WatchInput)
+            v.button_styled("fl", "Open...", s.btn_sm, Msg.OpenFilePicker)
+        })
+    })
+}
+
+priv fn draw_continue_watching(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if st.cast_active || !st.last_cast.available || st.last_cast.title.is_empty() { return }
+    v.row("cw-box", ui.Box { style: s.group_box_pad, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+            draw_sprite(mut v, "tv", st.art.tv, 26.0)
+            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                v.text("k", "CONTINUE WATCHING", s.sb_hdr)
+                v.text("t", opul_sdk.fmt.trunc_label(st.last_cast.title, 54u64), s.h2)
+                let dur_s = if st.last_cast.duration > 1.0 { " / ${opul_sdk.fmt.fmt_clock(st.last_cast.duration)}" } else { "" }
+                let dev_s = if st.last_cast.device_name.is_empty() { "" } else { " · ${st.last_cast.device_name}" }
+                v.text("m", "${opul_sdk.fmt.fmt_clock(st.last_cast.current_time)}$dur_s$dev_s", s.mono)
+            })
+        })
+        draw_default_btn(mut v, "cw-go", "Resume", true, s, Msg.ResumeLastCast)
+    })
+}
+
+// ============================================================================
+// Main Content: Transfers, Library, & Classic Control Panels (Settings)
+// ============================================================================
+
+priv fn draw_empty_state(
+    st: AppState,
+    s: RetroStyles,
+    title: str,
+    subtitle: str,
+    has_filter: bool,
+    is_library: bool,
+    mut v: ui.View<Msg>,
+) {
+    v.col("empty-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0), gap: 12.0 }, { mut v =>
+        if !is_library {
+            v.col("ecw", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug }, { mut v =>
+                draw_continue_watching(st, s, mut v)
+            })
+        }
+        v.stack("em-sh-w", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug }, { mut v =>
+            v.row("sh-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 3.0, top: 3.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                v.rect("sh", ui.Box { style: s.hard_shadow, w: .Fill, h: .Fill })
+            })
+            v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 3.0 } }, { mut v =>
+                v.col("em-card", ui.Box { style: s.group_box_pad, w: .Fill, h: .Hug, align: .Center, gap: 12.0, pad: ui.Insets.all(22.0) }, { mut v =>
+                    draw_sprite(mut v, "hm", if is_library { st.art.folder } else { st.art.happy_mac }, 48.0)
+                    v.col("tx", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }, { mut v =>
+                        v.text("t", title, s.h1)
+                        v.text("s", subtitle, s.sub)
+                    })
+                    if !has_filter && !is_library {
+                        let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+                        v.row("em-in", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                            v.text_field("ei", "Paste a magnet link or info hash...", st.input_field, ui.FieldSpec {
+                                w: .Fill, h: .Fixed { pt: 28.0 }, style: s.input,
+                            }, { move ch => Msg.FieldEdit { change: move ch } })
+                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.WatchInput)
+                            draw_default_btn(mut v, "ego", if is_tv { "Cast" } else { "Add" }, true, s, Msg.WatchInput)
+                        })
+                    }
+                    v.row("ea", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                        if has_filter {
+                            draw_default_btn(mut v, "clr", "Reset Filter", true, s, Msg.ClearSearch)
+                        } else if is_library {
+                            v.button_styled("eo", "Open Downloads Folder", s.btn, Msg.OpenDownloadsFolder)
+                        } else {
+                            v.button_styled("ep", "Paste Clipboard", s.btn, Msg.PasteAndWatch)
+                            v.button_styled("ef", "Open File or Torrent...", s.btn, Msg.OpenFilePicker)
+                        }
+                    })
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_transfers_list(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let q_low = opul_sdk.fmt.ascii_lower(st.search_field.value.trim())
+    let only_ip = st.nav == NavView.InProgress
+
+    let idxs: Vec<u64> = []
+    for i in 0u64..st.transfers.len() {
+        let t = st.transfers[i]
+        if only_ip && !opul_sdk.core.is_transfer_in_progress(t) { continue }
+        if !matches_kind_filter(st.kind_filter, t.content_kind) { continue }
+        if !transfer_matches_search(q_low, t) { continue }
+        idxs.push(i)
+    }
+
+    if idxs.is_empty() {
+        let has_filter = !q_low.is_empty() || st.kind_filter != KindFilter.All
+        let title = if has_filter { "No Matching Transfers" } else if only_ip { "No Active Downloads" } else { "Welcome to Opul Classic" }
+        let sub = if has_filter {
+            "Clear the Find box or select All Media on the left."
+        } else {
+            "Paste a magnet link, open a .torrent file, or drag media into this window."
+        }
+        draw_empty_state(st, s, title, sub, has_filter, false, mut v)
+        return
+    }
+
+    v.scroll("tr-scroll", ui.Box { style: s.scroll, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 }, { mut v =>
+        draw_continue_watching(st, s, mut v)
+
+        v.col("tr-table", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+            v.row("th", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+                v.text("n", "NAME & STATUS", s.sb_hdr)
+                v.text("a", "ACTIONS", s.sb_hdr)
+            })
+            v.rect("thr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+            for k in 0u64..idxs.len() {
+                let idx = idxs[k]
+                let t = st.transfers[idx]
+                let done = t.state == "seeding" || t.progress_pct >= 99.9
+                let resolving = t.state == "resolving" || t.content_kind == "resolving"
+                let pct = if t.progress_pct < 0.0 { 0.0 } else if t.progress_pct > 100.0 { 100.0 } else { t.progress_pct }
+                let badge = opul_sdk.fmt.kind_badge_text(t.content_kind, t.format_label, t.file_count)
+                let status_txt = if t.paused {
+                    "PAUSED · ${opul_sdk.fmt.format_f64_1(pct)}%"
+                } else if done {
+                    "${opul_sdk.fmt.kind_done_verb(t.content_kind)} · ${opul_sdk.fmt.fmt_size(t.total_bytes)}"
+                } else if resolving {
+                    "Finding peers..."
+                } else if t.download_bps > 0u64 {
+                    let eta_s = opul_sdk.fmt.fmt_eta(t.eta_secs)
+                    if eta_s.is_empty() {
+                        "${opul_sdk.fmt.format_f64_1(pct)}% · ${opul_sdk.fmt.fmt_speed(t.download_bps)} · ${opul_sdk.fmt.fmt_size(t.total_bytes)}"
+                    } else {
+                        "${opul_sdk.fmt.format_f64_1(pct)}% · ${opul_sdk.fmt.fmt_speed(t.download_bps)} · $eta_s"
+                    }
+                } else {
+                    "Connecting · ${opul_sdk.fmt.format_f64_1(pct)}%"
+                }
+
+                if k > 0u64 {
+                    v.rect("sep-${t.info_hash}", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+
+                v.row("tr-${t.info_hash}", ui.Box { style: if k % 2u64 == 1u64 { s.list_row_alt } else { s.list_row }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                        draw_sprite(mut v, "ki", kind_sprite(st, t.content_kind), 24.0)
+                        v.col("m", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, { mut v =>
+                            v.row("nr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                                v.text("nm", opul_sdk.fmt.trunc_label(t.name, 50u64), s.h2)
+                                if !badge.is_empty() {
+                                    v.row("bg", ui.Box { style: s.badge, w: .Hug, h: .Hug }, { mut v =>
+                                        v.text("bt", badge, s.badge_txt)
+                                    })
+                                }
+                            })
+                            v.text("st", status_txt, s.mono)
+                            if !done {
+                                draw_mac_progress(mut v, "pg", pct, s)
+                            }
+                        })
+                    })
+
+                    v.row("act", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                        if st.confirm_remove == t.info_hash {
+                            v.button_styled("rk", "Keep Files", s.btn_sm, Msg.ConfirmRemove { hash: t.info_hash.clone(), delete_files: false })
+                            draw_default_btn(mut v, "rd", "Trash", true, s, Msg.ConfirmRemove { hash: t.info_hash.clone(), delete_files: true })
+                            v.button_styled("rc", "Cancel", s.btn_sm, Msg.CancelRemove)
+                        } else {
+                            if !resolving {
+                                if t.content_kind == "video" {
+                                    draw_default_btn(mut v, "p", if is_tv { "Cast" } else { "Watch" }, true, s, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                } else if t.content_kind == "audio" {
+                                    draw_default_btn(mut v, "p", if is_tv { "Cast" } else { "Listen" }, true, s, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                } else if (t.content_kind == "book" || t.content_kind == "comic") && done {
+                                    draw_default_btn(mut v, "p", "Read", true, s, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                }
+                                if !t.output_folder.is_empty() {
+                                    v.button_styled("fd", "Finder", s.btn_sm, Msg.RevealPath { path: t.output_folder.clone(), select_file: true })
+                                }
+                            }
+                            v.button_styled("ps", if t.paused { "Resume" } else { "Pause" }, s.btn_sm, Msg.TogglePause { hash: t.info_hash.clone(), paused: t.paused })
+                            v.button_styled("rm", "Remove", s.btn_sm, Msg.AskRemove { hash: t.info_hash.clone() })
+                        }
+                    })
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_library_list(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let q_low = opul_sdk.fmt.ascii_lower(st.search_field.value.trim())
+
+    let idxs: Vec<u64> = []
+    for i in 0u64..st.library.len() {
+        let it = st.library[i]
+        if !matches_kind_filter(st.kind_filter, it.content_kind) { continue }
+        if !library_matches_search(q_low, it) { continue }
+        idxs.push(i)
+    }
+
+    if idxs.is_empty() {
+        let has_filter = !q_low.is_empty() || st.kind_filter != KindFilter.All
+        let title = if has_filter { "No Matching Library Items" } else { "Your Library Folder is Empty" }
+        let sub = if has_filter {
+            "Try clearing Find or picking All Media on the left."
+        } else {
+            "Completed movies, albums, books, and files will appear here."
+        }
+        draw_empty_state(st, s, title, sub, has_filter, true, mut v)
+        return
+    }
+
+    v.scroll("lib-scroll", ui.Box { style: s.scroll, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 }, { mut v =>
+        v.col("lib-table", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+            v.row("lh", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+                v.text("n", "ITEM", s.sb_hdr)
+                v.text("a", "ACTIONS", s.sb_hdr)
+            })
+            v.rect("lhr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+            for k in 0u64..idxs.len() {
+                let idx = idxs[k]
+                let item = st.library[idx]
+                let badge = opul_sdk.fmt.kind_badge_text(item.content_kind, item.format_label, item.file_count)
+                let size_str = if item.completed {
+                    opul_sdk.fmt.fmt_size(item.total_bytes)
+                } else {
+                    "Incomplete (${opul_sdk.fmt.fmt_size(item.downloaded_bytes)} / ${opul_sdk.fmt.fmt_size(item.total_bytes)})"
+                }
+                let meta = if badge.is_empty() { size_str } else { "$size_str · $badge" }
+                let act_lbl = if item.content_kind == "video" {
+                    if is_tv { "Cast" } else { "Watch" }
+                } else if item.content_kind == "audio" {
+                    if is_tv { "Cast" } else { "Listen" }
+                } else if item.content_kind == "book" || (item.content_kind == "comic" && !item.main_file.is_empty()) {
+                    "Read"
+                } else {
+                    "Open"
+                }
+
+                if k > 0u64 {
+                    v.rect("ls-$idx", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+
+                v.row("li-$idx", ui.Box { style: if k % 2u64 == 1u64 { s.list_row_alt } else { s.list_row }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                        draw_sprite(mut v, "ki", kind_sprite(st, item.content_kind), 24.0)
+                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                            v.row("nr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                                v.text("n", opul_sdk.fmt.trunc_label(item.name, 48u64), s.h2)
+                                if item.pinned { draw_sprite(mut v, "pi", st.art.pin, 13.0) }
+                            })
+                            v.text("s", meta, s.mono)
+                        })
+                    })
+                    v.row("r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                        if !item.dir.is_empty() {
+                            v.button_styled("pin", if item.pinned { "Pinned" } else { "Pin" }, if item.pinned { s.btn_active } else { s.btn_sm }, Msg.TogglePinLibrary { dir: item.dir.clone(), pinned: !item.pinned })
+                        }
+                        if act_lbl != "Open" && (!item.main_file.is_empty() || !item.dir.is_empty()) {
+                            let rp = if !item.main_file.is_empty() { item.main_file.clone() } else { item.dir.clone() }
+                            v.button_styled("fd", "Finder", s.btn_sm, Msg.RevealPath { path: move rp, select_file: true })
+                        }
+                        draw_default_btn(mut v, "w", act_lbl, true, s, Msg.WatchLibrary { hash: item.info_hash.clone(), file_path: item.main_file.clone(), dir_path: item.dir.clone(), content_kind: item.content_kind.clone() })
+                    })
+                })
+            }
+        })
+    })
+}
+
+// ============================================================================
+// Classic System 7 Control Panels (Settings -> Appearance / General / Network)
+// ============================================================================
+
+priv fn draw_look_mini_swatch(mut v: ui.View<Msg>, key: str, look_id: str, p: RetroPalette) {
+    let frame = v.style(ui.Style {
+        bg: .Some(if look_id == "default" { ui.Color.from_rgb(0x202026u32, 1.0) } else if look_id == "classic-mac" { p.chrome } else { ui.Color.from_rgb(0x10182au32, 1.0) }),
+        border: .Some(p.rule),
+        border_w: 1.5,
+        corners: .Sharp,
+        clip_children: true,
+    })
+    let bar = v.style(ui.Style {
+        bg: .Some(if look_id == "default" { ui.Color.from_rgb(0x0a84ffu32, 1.0) } else { p.ink }),
+        corners: .Sharp,
+    })
+    let card = v.style(ui.Style {
+        bg: .Some(if look_id == "default" { ui.Color.from_rgb(0x32323bu32, 1.0) } else { p.paper }),
+        border: .Some(p.rule),
+        border_w: 1.0,
+        corners: .Sharp,
+    })
+    v.col(key, ui.Box { style: frame, w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 44.0 }, pad: ui.Insets.all(4.0), gap: 3.0 }, { mut v =>
+        v.rect("t", ui.Box { style: bar, w: .Fill, h: .Fixed { pt: 6.0 } })
+        v.rect("b", ui.Box { style: card, w: .Fill, h: .Fill })
+    })
+}
+
+priv fn draw_settings_view(st: AppState, p: RetroPalette, s: RetroStyles, mut v: ui.View<Msg>) {
+    v.col("cp-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        // Top Control Panel Section Submenu Bar (always accessible even when window is narrow)
+        v.row("cp-tabs", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+            v.row("tl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                v.button_styled("tb-app", "Appearance", if st.settings_section == SettingsSection.Appearance { s.btn_active } else { s.btn_sm }, Msg.SelectSettingsSection { section: SettingsSection.Appearance })
+                v.button_styled("tb-gen", "General", if st.settings_section == SettingsSection.General { s.btn_active } else { s.btn_sm }, Msg.SelectSettingsSection { section: SettingsSection.General })
+                v.button_styled("tb-net", "TV & Network", if st.settings_section == SettingsSection.Network { s.btn_active } else { s.btn_sm }, Msg.SelectSettingsSection { section: SettingsSection.Network })
+            })
+            v.text("tr", "Control Panels", s.mono)
+        })
+        v.rect("cp-r", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        v.scroll("cp-scroll", ui.Box { style: s.scroll, w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 14.0 }, { mut v =>
+            match st.settings_section {
+                .Appearance => {
+                    v.row("ap-h", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                        draw_sprite(mut v, "ic", st.art.appearance, 32.0)
+                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                            v.text("t", "Appearance", s.h1)
+                            v.text("s", "Switch Opul Looks or customize your Macintosh desktop style. Transfers & TV casts stay running.", s.sub)
+                        })
+                    })
+
+                    // LOOKS GROUP BOX
+                    v.col("lk-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                        v.row("lh", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+                            v.text("t", "INSTALLED LOOKS", s.sb_hdr)
+                            v.row("ra", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }, { mut v =>
+                                if st.env.managed {
+                                    v.button_styled("rl", "Reload", s.btn_sm, Msg.ReloadLook)
+                                }
+                                v.button_styled("fd", "Open Looks Folder...", s.btn_sm, Msg.RevealLooksFolder)
+                            })
+                        })
+                        v.rect("lr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                        if st.looks.is_empty() {
+                            v.row("lk-fb", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+                                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                                    draw_look_mini_swatch(mut v, "sw", st.env.look_id, p)
+                                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                        v.text("n", st.env.look_name, s.h2)
+                                        v.text("d", "Active Look (${st.env.look_id})", s.sub)
+                                    })
+                                })
+                                v.row("act", ui.Box { style: s.badge_inv, w: .Hug, h: .Hug }, { mut v =>
+                                    v.text("t", "✓ ACTIVE", s.badge_inv_txt)
+                                })
+                            })
+                        } else {
+                            for i in 0u64..st.looks.len() {
+                                let lk = st.looks[i]
+                                let is_cur = lk.id == st.env.look_id
+                                if i > 0u64 {
+                                    v.rect("lks-$i", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                                }
+                                v.row("lkr-$i", ui.Box { style: if i % 2u64 == 1u64 { s.list_row_alt } else { s.list_row }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+                                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                                        draw_look_mini_swatch(mut v, "sw", lk.id, p)
+                                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                            v.row("nr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                                                v.text("n", lk.name, s.h2)
+                                                v.row("bg", ui.Box { style: s.badge, w: .Hug, h: .Hug }, { mut v =>
+                                                    v.text("bt", if lk.builtin { "BUILT-IN" } else { "CUSTOM" }, s.badge_txt)
+                                                })
+                                                if !lk.version.is_empty() {
+                                                    v.text("vr", "v${lk.version}", s.mono)
+                                                }
+                                            })
+                                            let desc = if lk.description.is_empty() { "Self-contained Blood Look (${lk.id})" } else { lk.description.clone() }
+                                            v.text("d", desc, s.sub)
+                                        })
+                                    })
+                                    v.row("r", ui.Box { w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                                        if is_cur {
+                                            v.row("act", ui.Box { style: s.badge_inv, w: .Hug, h: .Hug }, { mut v =>
+                                                v.text("t", "✓ ACTIVE", s.badge_inv_txt)
+                                            })
+                                        } else {
+                                            draw_default_btn(mut v, "use", if st.switching_look { "Switching..." } else { "Use Look" }, true, s, Msg.SwitchLook { id: lk.id.clone() })
+                                        }
+                                    })
+                                })
+                            }
+                        }
+                    })
+
+                    // RETRO DISPLAY & DESKTOP PATTERN BOX
+                    v.row("retro-opts", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, { mut v =>
+                        v.col("mode-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                            v.row("mh", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug }, { mut v =>
+                                v.text("t", "DISPLAY MONITOR", s.sb_hdr)
+                            })
+                            v.rect("mr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                            v.col("mb", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 8.0 }, { mut v =>
+                                draw_radio(mut v, "rm-bw", "Macintosh Plus (1987 B&W)", st.retro_mode == RetroMode.ClassicBW, s, Msg.SetRetroMode { mode: RetroMode.ClassicBW })
+                                draw_radio(mut v, "rm-pl", "System 7.5 Platinum", st.retro_mode == RetroMode.Platinum, s, Msg.SetRetroMode { mode: RetroMode.Platinum })
+                                draw_radio(mut v, "rm-ph", "Green Phosphor CRT", st.retro_mode == RetroMode.Phosphor, s, Msg.SetRetroMode { mode: RetroMode.Phosphor })
+                            })
+                        })
+
+                        v.col("pat-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                            v.row("ph", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug }, { mut v =>
+                                v.text("t", "DESKTOP PATTERN", s.sb_hdr)
+                            })
+                            v.rect("pr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                            v.col("pb", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 8.0 }, { mut v =>
+                                draw_radio(mut v, "dp-st", "50% Classic Stipple", st.desk_pattern == DeskPattern.Stipple, s, Msg.SetDeskPattern { pattern: DeskPattern.Stipple })
+                                draw_radio(mut v, "dp-wv", "System 7 Diagonal Weave", st.desk_pattern == DeskPattern.Weave, s, Msg.SetDeskPattern { pattern: DeskPattern.Weave })
+                                draw_radio(mut v, "dp-dt", "25% Dot Matrix", st.desk_pattern == DeskPattern.Dots, s, Msg.SetDeskPattern { pattern: DeskPattern.Dots })
+                            })
+                        })
+                    })
+
+                    // WINDOW CHROME / TRAFFIC LIGHTS BOX
+                    v.col("chr-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                        v.row("ch", ui.Box { style: s.col_hdr_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+                            v.text("t", "WINDOW CHROME", s.sb_hdr)
+                            v.text("k", "macOS Traffic Lights", s.mono)
+                        })
+                        v.rect("cr", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                        v.col("cb", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 8.0 }, { mut v =>
+                            draw_radio(mut v, "wc-ov", "Integrated Menu Bar (native traffic lights padded to the left)", st.window_chrome == opul_desktop.WindowChrome.Overlay, s, Msg.SetWindowChrome { chrome: opul_desktop.WindowChrome.Overlay })
+                            draw_radio(mut v, "wc-tb", "macOS Title Bar (native title bar above the Classic desktop)", st.window_chrome == opul_desktop.WindowChrome.StandardTitlebar, s, Msg.SetWindowChrome { chrome: opul_desktop.WindowChrome.StandardTitlebar })
+                            draw_radio(mut v, "wc-hd", "Pure Classic (hide traffic lights; use ⌘W or File menu to close)", st.window_chrome == opul_desktop.WindowChrome.HiddenTrafficLights, s, Msg.SetWindowChrome { chrome: opul_desktop.WindowChrome.HiddenTrafficLights })
+                        })
+                    })
+                },
+                .General => {
+                    v.row("gn-h", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                        draw_sprite(mut v, "ic", st.art.control_panel, 32.0)
+                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                            v.text("t", "General Controls", s.h1)
+                            v.text("s", "Startup preferences, downloads folder, and Opul Core engine status.", s.sub)
+                        })
+                    })
+
+                    v.col("gn-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                        if st.login_status != 3u64 {
+                            v.row("g-log", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+                                draw_checkbox(mut v, "chk-lg", "Launch Opul quietly at macOS login", st.login_status == 1u64, s, Msg.ToggleLoginItem)
+                            })
+                            v.rect("gs1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+                        }
+
+                        v.row("g-dir", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                            v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                v.text("t", "Downloads Folder", s.h2)
+                                let dp = if st.download_dir.is_empty() { "~/Downloads/torr" } else { st.download_dir.clone() }
+                                v.text("s", dp, s.mono)
+                            })
+                            v.button_styled("rv", "Reveal in Finder", s.btn_sm, Msg.OpenDownloadsFolder)
+                        })
+                        v.rect("gs2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                        v.row("g-eng", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                            v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                v.text("t", "Opul Core Engine", s.h2)
+                                let sline = if st.daemon_online {
+                                    "ONLINE · ${st.transfers.len()} transfer(s) · ${st.stats.peers_live} live peer(s)"
+                                } else {
+                                    "STARTING BACKGROUND ENGINE..."
+                                }
+                                v.text("s", sline, s.mono)
+                            })
+                            v.button_styled("rl", "Relaunch Opul", s.btn_sm, Msg.RelaunchApp)
+                        })
+                    })
+                },
+                .Network => {
+                    v.row("nt-h", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                        draw_sprite(mut v, "ic", st.art.tv, 32.0)
+                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                            v.text("t", "TV & Network", s.h1)
+                            v.text("s", "Manage Local Network permissions and Chromecast / AirPlay TVs.", s.sub)
+                        })
+                    })
+
+                    v.col("nt-box", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                        v.row("n-p", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                            v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                v.text("t", "Local Network Access", s.h2)
+                                v.text("s", if st.local_net_denied { "BLOCKED — allow Opul in System Settings." } else { "READY for Wi-Fi TV casting." }, s.mono)
+                            })
+                            v.button_styled("op", "Open System Settings", s.btn_sm, Msg.OpenLocalNetSettings)
+                        })
+                        v.rect("ns1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                        v.row("n-s", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                            v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                v.text("t", "Playback Output", s.h2)
+                                v.text("s", "Selected: ${st.target_name} · ${st.devices.len()} TV(s) found", s.mono)
+                            })
+                            draw_default_btn(mut v, "sc", if st.scanning_tvs { "Scanning..." } else { "Scan Wi-Fi" }, true, s, Msg.ScanDevices)
+                        })
+                    })
+                },
+            }
+        })
+    })
+}
+
+// ============================================================================
+// TV Remote Desk Accessory (DA) at Bottom of Window when Casting
+// ============================================================================
+
+priv fn draw_remote_da(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !st.cast_active { return }
+    v.rect("da-sep", ui.Box { style: s.rule, w: .Fill, h: .Fixed { pt: 1.5 } })
+    v.col("da-wrap", ui.Box { w: .Fill, h: .Hug }, { mut v =>
+        // Authentic inverted black Desk Accessory title strip
+        v.row("da-hdr", ui.Box { style: s.da_titlebar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+            v.text("t", "TV REMOTE DA  —  ${opul_sdk.fmt.trunc_label(st.cast_title, 44u64)}", s.inv_txt)
+            let state_lbl = if st.cast_state == "PAUSED" { "PAUSED" } else if st.cast_state == "PREPARING" { "CONNECTING" } else { st.cast_state }
+            v.text("s", "${st.cast_device} · $state_lbl", s.inv_mono)
+        })
+
+        v.col("da-body", ui.Box { style: s.da_body, w: .Fill, h: .Hug, gap: 6.0 }, { mut v =>
+            if st.cast_duration > 1.0 {
+                let vp_w = v.vp().w
+                let side_w: f32 = SIDEBAR_W + (if st.window_zoomed { 32.0 } else { DESK_ICONS_W + 40.0 })
+                let raw_w = vp_w - side_w - 140.0
+                let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
+                let dur_f = st.cast_duration
+                let disp_time = if st.scrub_dragging { st.scrub_hover_secs } else { st.cast_time }
+                let disp_ratio = ui.clamp01((disp_time / dur_f).to_f32())
+                let thumb_w: f32 = 10.0
+                let travel = if scrub_w > thumb_w { scrub_w - thumb_w } else { 1.0 }
+                let thumb_x = travel * disp_ratio
+                let fill_w = if disp_ratio > 0.0 { thumb_x + thumb_w * 0.5 } else { 0.0 }
+
+                v.row("da-scrub-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                    v.text("t0", opul_sdk.fmt.fmt_clock(disp_time), s.mono)
+                    v.stack("da-scrub", ui.Box { w: .Fixed { pt: scrub_w }, h: .Fixed { pt: 18.0 } }, { mut v =>
+                        v.stack("vis", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                            v.decorative()
+                            v.row("tr-r", ui.Box { w: .Fill, h: .Fill, align: .Center }, { mut v =>
+                                v.stack("tr", ui.Box { style: s.scrub_track, w: .Fill, h: .Fixed { pt: 8.0 } }, { mut v =>
+                                    if fill_w > 0.5 {
+                                        v.rect("fl", ui.Box { style: s.scrub_fill, w: .Fixed { pt: fill_w }, h: .Fill })
+                                    }
+                                })
+                            })
+                            v.row("th-r", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                v.rect("th", ui.Box { style: s.scrub_thumb, w: .Fixed { pt: thumb_w }, h: .Fixed { pt: 14.0 } })
+                            })
+                        })
+                        v.rect("hit", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+                        v.on_input({ move ev =>
+                            let span = if ev.rect.w > 12.0 { ev.rect.w - 12.0 } else { 1.0 }
+                            let r = ui.clamp01((ev.x - 6.0) / span)
+                            let secs = r.to_f64() * dur_f
+                            match ev.kind {
+                                .Move => ui.Reply.Send(Msg.ScrubMove { secs, ratio: r, tx: ev.rect.x, ty: ev.rect.y, tw: ev.rect.w }),
+                                .Leave => ui.Reply.Send(Msg.ScrubLeave),
+                                .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(Msg.ScrubDown { secs, ratio: r, tx: ev.rect.x, ty: ev.rect.y, tw: ev.rect.w }) } else { ui.Reply.Pass },
+                                .Up { button } => if button is .Left { ui.Reply.Send(Msg.ScrubUp { secs, ratio: r }) } else { ui.Reply.Pass },
+                                .Cancel => ui.Reply.Send(Msg.ScrubCancel),
+                                _ => ui.Reply.Pass,
+                            }
+                        })
+                    })
+                    v.text("t1", opul_sdk.fmt.fmt_clock(st.cast_duration), s.mono)
+                })
+            }
+
+            v.row("da-ctrl", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                v.row("dl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                    let seek_back = if st.cast_time > 30.0 { st.cast_time - 30.0 } else { 0.0 }
+                    let paused = st.cast_state == "PAUSED"
+                    v.button_styled("bk", "« -30s", s.btn_sm, Msg.CastControl { action: "seek", val: seek_back })
+                    draw_default_btn(mut v, "pp", if paused { "Play" } else { "Pause" }, true, s, Msg.CastControl { action: if paused { "resume" } else { "pause" }, val: 0.0 })
+                    v.button_styled("fw", "+30s »", s.btn_sm, Msg.CastControl { action: "seek", val: st.cast_time + 30.0 })
+                    if !st.cast_next_title.is_empty() {
+                        v.button_styled("nx", "Next", s.btn_sm, Msg.CastPlayNext)
+                    }
+                })
+                v.row("dr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                    if st.cast_airplay {
+                        v.button_styled("ap", "AirPlay", s.btn_sm, Msg.OpenAirPlayPicker)
+                    }
+                    if st.cast_sub_count > 0u64 || st.cast_audio_tracks.len() > 1u64 {
+                        v.button_styled("cc", if st.cast_active_sub > 0u64 { "CC On" } else { "CC / Audio" }, if st.cast_active_sub > 0u64 { s.btn_active } else { s.btn_sm }, Msg.ToggleCcMenu)
+                    }
+                    v.button_styled("st", "Stop", s.btn_sm, Msg.CastControl { action: "stop", val: 0.0 })
+                })
+            })
+        })
+    })
+}
+
+// ============================================================================
+// Modal Dialogs & Overlays (About, Cmd+K, CC/Audio, Thumb, Drop, Toast)
+// ============================================================================
+
+priv fn draw_about_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !st.show_about { return }
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.22)) })
+
+    v.stack("about-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ToggleAbout)
+        v.rect("ab-scrim", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+        v.on_click(Msg.ToggleAbout)
+        v.decorative()
+
+        v.col("ab-pos", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+            v.stack("ab-sh", ui.Box { w: .Fixed { pt: 380.0 }, h: .Hug }, { mut v =>
+                v.row("sh-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                    v.rect("sh", ui.Box { style: s.hard_shadow, w: .Fill, h: .Fill })
+                })
+                v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 4.0 } }, { mut v =>
+                    v.col("ab-box", ui.Box { style: s.win_frame, w: .Fill, h: .Hug, pad: ui.Insets.all(4.0) }, { mut v =>
+                        v.col("ab-in", ui.Box { style: s.group_box_pad, w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                            draw_sprite(mut v, "hm", st.art.happy_mac, 48.0)
+                            v.text("t", "Opul — Classic Mac Look", s.h1)
+                            v.text("v", "System Software 7.1 Edition · Pure Blood", s.mono)
+                            v.text("d", "Built strictly on opul_sdk + opul_desktop. Switch Looks anytime from Settings -> Appearance.", s.sub)
+                            v.row("ab-btns", ui.Box { w: .Hug, h: .Hug, gap: 10.0, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                v.button_styled("ap", "Appearance...", s.btn, Msg.OpenSettings { section: SettingsSection.Appearance })
+                                draw_default_btn(mut v, "ok", "OK", false, s, Msg.ToggleAbout)
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_cmdk_dialog(st: AppState, rows: Vec<CmdKEntry>, p: RetroPalette, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !st.cmdk_open { return }
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.20)) })
+    v.stack("cmdk-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCmdK)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.CmdKMove { delta: -1i64 })
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.CmdKMove { delta: 1i64 })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.CmdKRunSelected)
+        v.rect("ck-scrim", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseCmdK)
+        v.decorative()
+
+        v.col("ck-pos", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 68.0, right: 20.0, bottom: 20.0 } }, { mut v =>
+            v.stack("ck-sh", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug }, { mut v =>
+                v.row("sh-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 4.0, top: 4.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                    v.rect("sh", ui.Box { style: s.hard_shadow, w: .Fill, h: .Fill })
+                })
+                v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 4.0 } }, { mut v =>
+                    v.col("ck-win", ui.Box { style: s.win_frame, w: .Fill, h: .Hug }, { mut v =>
+                        draw_striped_titlebar(mut v, "ck-tb", "Quick Jump (⌘K)", 472.0, p, s, false)
+                        v.col("ck-bd", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(10.0), gap: 8.0 }, { mut v =>
+                            v.text_field("cmdk-in", "Find downloads, library, TVs, Looks, or Settings...", st.cmdk_field, ui.FieldSpec {
+                                w: .Fill, h: .Fixed { pt: 28.0 }, style: s.input,
+                            }, { move ch => Msg.CmdKFieldEdit { change: move ch } })
+                            v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.CmdKMove { delta: -1i64 })
+                            v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.CmdKMove { delta: 1i64 })
+                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CmdKRunSelected)
+                            v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCmdK)
+
+                            v.col("ck-list", ui.Box { style: s.group_box, w: .Fill, h: .Hug }, { mut v =>
+                                if rows.is_empty() {
+                                    v.row("ce", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.all(14.0) }, { mut v =>
+                                        v.text("et", "No matching commands", s.muted)
+                                    })
+                                } else {
+                                    for i in 0u64..rows.len() {
+                                        let r = rows[i]
+                                        let sel = i == st.cmdk_selected
+                                        v.row("cr-$i", ui.Box { style: if sel { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                                            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                                v.text("t", opul_sdk.fmt.trunc_label(r.title, 44u64), if sel { s.sb_txt_sel } else { s.h2 })
+                                                v.text("s", opul_sdk.fmt.trunc_label(r.subtitle, 52u64), if sel { s.inv_mono } else { s.muted })
+                                            })
+                                            v.text("tg", r.tag, if sel { s.inv_mono } else { s.mono })
+                                        })
+                                        v.on_click(Msg.CmdKRunIdx { idx: i })
+                                    }
+                                }
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_cc_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !(st.show_cc_menu && st.cast_active) { return }
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.16)) })
+    v.stack("cc-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCcMenu)
+        v.rect("cc-scrim", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseCcMenu)
+        v.decorative()
+
+        v.col("cc-pos", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 16.0, top: 16.0, right: 120.0, bottom: 72.0 } }, { mut v =>
+            v.col("cc-box", ui.Box { style: s.win_frame, w: .Fixed { pt: 268.0 }, h: .Hug, pad: ui.Insets.all(10.0), gap: 6.0 }, { mut v =>
+                if !st.cast_subtitles.is_empty() {
+                    v.text("sh", "SUBTITLES", s.sb_hdr)
+                    let off_s = st.cast_active_sub == 0u64
+                    v.row("s-off", ui.Box { style: if off_s { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Hug }, { mut v =>
+                        v.text("t", if off_s { "✓ Off" } else { "   Off" }, if off_s { s.sb_txt_sel } else { s.sb_txt })
+                    })
+                    v.on_click(Msg.CastSubtitleSelect { track_id: 0u64 })
+                    let max_s = if st.cast_subtitles.len() > 6u64 { 6u64 } else { st.cast_subtitles.len() }
+                    for i in 0u64..max_s {
+                        let tr = st.cast_subtitles[i]
+                        let sel = st.cast_active_sub == tr.id
+                        v.row("s-$i", ui.Box { style: if sel { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Hug }, { mut v =>
+                            v.text("t", if sel { "✓ ${opul_sdk.fmt.trunc_label(tr.name, 22u64)}" } else { "   ${opul_sdk.fmt.trunc_label(tr.name, 22u64)}" }, if sel { s.sb_txt_sel } else { s.sb_txt })
+                        })
+                        v.on_click(Msg.CastSubtitleSelect { track_id: tr.id })
+                    }
+                }
+                if !st.cast_audio_tracks.is_empty() {
+                    v.text("ah", "AUDIO TRACKS", s.sb_hdr)
+                    let max_a = if st.cast_audio_tracks.len() > 5u64 { 5u64 } else { st.cast_audio_tracks.len() }
+                    for i in 0u64..max_a {
+                        let at = st.cast_audio_tracks[i]
+                        let sel = st.cast_active_audio == at.ord
+                        let lbl = "Track ${at.ord + 1u64} · ${at.codec}"
+                        v.row("a-$i", ui.Box { style: if sel { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Hug }, { mut v =>
+                            v.text("t", if sel { "✓ $lbl" } else { "   $lbl" }, if sel { s.sb_txt_sel } else { s.sb_txt })
+                        })
+                        v.on_click(Msg.CastAudioSelect { ord: at.ord })
+                    }
+                }
+            })
+        })
+    })
+}
+
+priv fn draw_thumb_preview(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !(st.cast_active && st.cast_duration > 1.0 && (st.scrub_hovering || st.scrub_dragging) && !st.cmdk_open && !st.show_cc_menu && st.open_menu == OpenMenu.None) { return }
+    let vp = v.vp()
+    let card_w: f32 = 170.0
+    let card_h: f32 = 114.0
+    let ptr_x = st.scrub_track_x + st.scrub_hover_ratio * (if st.scrub_track_w > 12.0 { st.scrub_track_w - 12.0 } else { 1.0 }) + 6.0
+    let raw_left = ptr_x - card_w * 0.5
+    let max_left = if vp.w > card_w + 14.0 { vp.w - card_w - 14.0 } else { 14.0 }
+    let left_pt = if raw_left < 14.0 { 14.0 } else if raw_left > max_left { max_left } else { raw_left }
+    let raw_top = if st.scrub_track_y > card_h + 10.0 { st.scrub_track_y - card_h - 10.0 } else { vp.h - card_h - 100.0 }
+    let top_pt = if raw_top < 30.0 { 30.0 } else { raw_top }
+
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col("th-layer", ui.Box { style: layer_st, w: .Fill, h: .Fill, pad: ui.Insets { left: left_pt, top: top_pt, right: 0.0, bottom: 0.0 } }, { mut v =>
+        v.decorative()
+        v.col("th-card", ui.Box { style: s.win_frame, w: .Fixed { pt: card_w }, h: .Hug, align: .Center, pad: ui.Insets.all(4.0), gap: 3.0 }, { mut v =>
+            if !st.thumb_img_id.is_none() && st.thumb_has_frame && !st.thumb_unbuffered {
+                v.image("th-img", ui.Size { w: 160.0, h: 90.0 }, st.thumb_img_id)
+            } else {
+                v.row("th-ph", ui.Box { style: s.info_bar, w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 90.0 }, align: .Center, justify: .Center }, { mut v =>
+                    v.text("t", if st.thumb_unbuffered { "Click to jump" } else { "Loading..." }, s.mono)
+                })
+            }
+            v.text("ts", opul_sdk.fmt.fmt_clock(st.scrub_hover_secs), s.mono)
+        })
+    })
+}
+
+priv fn draw_drop_overlay(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if !st.drop_hovering { return }
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.25)), pad: ui.Insets.all(40.0) })
+    v.col("drop-layer", ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+        v.col("drop-box", ui.Box { style: s.win_frame, w: .Fixed { pt: 420.0 }, h: .Hug, align: .Center, pad: ui.Insets.all(24.0), gap: 10.0 }, { mut v =>
+            draw_sprite(mut v, "fl", st.art.floppy, 48.0)
+            v.text("t", "Drop onto Opul Desktop", s.h1)
+            v.text("s", "Release a .torrent file, magnet link, movie, music, or book.", s.sub)
+        })
+    })
+}
+
+priv fn draw_toast_overlay(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
+    if st.toast_msg.is_empty() { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let bottom_pad: f32 = if st.cast_active { 104.0 } else { 22.0 }
+    v.col("toast-layer", ui.Box { style: layer, w: .Fill, h: .Fill, justify: .End, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: bottom_pad } }, { mut v =>
+        v.row("toast", ui.Box { style: s.toast_box, w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.text("t", st.toast_msg, s.mono)
+            v.text("x", "[×]", s.mono_bold)
+        })
+        v.on_click(Msg.DismissToast)
+    })
+}
+
+// ============================================================================
+// Root Draw Entrypoint
+// ============================================================================
+
+pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Downloads })
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.InProgress })
+    v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Library })
+    v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { section: SettingsSection.Appearance })
+    v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.CycleRetroMode)
+    v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.ToggleAddBar)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleCmdK)
+    v.key(ui.KeyIn.Char { ch: 109u32 }, ui.Mods { cmd: true }, Msg.WindowMinimize)
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, Msg.OpenFilePicker)
+    v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
+
+    if st.cast_active && !st.cmdk_open {
+        v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })
+        v.key(ui.KeyIn.Left, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: -60.0 })
+        v.key(ui.KeyIn.Right, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: 60.0 })
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.CastUndoSeek)
+        v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.CastSubtitleToggle)
+    }
+
+    let vp = v.vp()
+    let cw = if vp.w > 320.0 { vp.w } else { 1080.0 }
+    let ch = if vp.h > 240.0 { vp.h } else { 680.0 }
+    let p = retro_palette(st.retro_mode)
+    let s = build_styles(mut v, p)
+    let win_w_est = if st.window_zoomed { cw - 20.0 } else { cw - DESK_ICONS_W - 34.0 }
+
+    v.stack("classic-root", ui.Box { style: s.desk_bg, w: .Fill, h: .Fill }, { mut v =>
+        // Layer 1: Pixel-crisp Classic Macintosh stippled desktop canvas
+        if !st.art.desk_id.is_none() {
+            v.image("desk-pat", ui.Size { w: cw, h: ch }, st.art.desk_id)
+        }
+
+        // Layer 2: Top Menu Bar + Framed Classic Mac Window + Right Desktop Icons
+        v.col("desk-layout", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            draw_top_menubar(st, s, mut v)
+
+            v.row("desk-body", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                pad: ui.Insets {
+                    left: if st.window_zoomed { 6.0 } else { 14.0 },
+                    top: if st.window_zoomed { 6.0 } else { 12.0 },
+                    right: if st.window_zoomed { 6.0 } else { 8.0 },
+                    bottom: if st.window_zoomed { 6.0 } else { 14.0 },
+                },
+                gap: 10.0,
+            }, { mut v =>
+                // Main Classic Mac Window with hard 3pt offset black drop shadow
+                v.stack("main-win-wrap", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                    v.row("wsh-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 3.0, top: 3.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                        v.rect("wsh", ui.Box { style: s.hard_shadow, w: .Fill, h: .Fill })
+                    })
+                    v.row("win-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 3.0 } }, { mut v =>
+                        v.col("mac-win", ui.Box { style: s.win_frame, w: .Fill, h: .Fill }, { mut v =>
+                            draw_striped_titlebar(mut v, "win-tb", window_title_for(st), win_w_est, p, s, true)
+                            draw_finder_info_bar(st, s, mut v)
+
+                            v.row("win-split", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                                draw_window_sidebar(st, s, mut v)
+                                v.rect("sb-vrule", ui.Box { style: s.rule, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+                                v.col("doc-pane", ui.Box { style: s.paper_pane, w: .Fill, h: .Fill }, { mut v =>
+                                    draw_banners(st, s, mut v)
+
+                                    if st.nav == NavView.Settings {
+                                        draw_settings_view(st, p, s, mut v)
+                                    } else {
+                                        if st.show_add_bar || (st.nav != NavView.Library && !st.transfers.is_empty()) {
+                                            draw_add_bar(st, s, mut v)
+                                        }
+                                        if st.nav == NavView.Library {
+                                            draw_library_list(st, s, mut v)
+                                        } else {
+                                            draw_transfers_list(st, s, mut v)
+                                        }
+                                    }
+                                })
+                            })
+
+                            draw_remote_da(st, s, mut v)
+                        })
+                    })
+                })
+
+                draw_desktop_icons(st, s, mut v)
+            })
+        })
+
+        // Layer 3: Pull-down menus, overlays, and classic dialogs
+        draw_toast_overlay(st, s, mut v)
+        draw_dropdown_menus(st, s, mut v)
+        draw_about_dialog(st, s, mut v)
+        draw_cmdk_dialog(st, cmdk_rows, p, s, mut v)
+        draw_thumb_preview(st, s, mut v)
+        draw_cc_dialog(st, s, mut v)
+        draw_drop_overlay(st, s, mut v)
+    })
+}

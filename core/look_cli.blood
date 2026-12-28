@@ -70,7 +70,7 @@ priv fn remove_dir_recursive(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn print_look_help() needs { std.sys.Stdio } {
-    let h = "Opul Looks — swappable, self-contained Blood experiences\n\nUsage: opul look <command> [args]\n\nCommands:\n  list [--json]                   List installed built-in and custom Looks\n  current [--json]                Show the active Look\n  status [--json]                 Show Shell & Look supervisor status (including any crash notice)\n  path [id]                       Print the Looks folder or a specific Look's directory\n  new <id> [--name NAME] [--template starter|orbit]\n                                  Scaffold a new self-contained Blood Look\n  install <dir>                   Install a Look folder (e.g. looks/examples/orbit) into user Looks\n  check <id>                      Run `blood check` in a Look's package\n  test <id>                       Run `blood test` in a Look's package\n  build <id> [--dev|--release]    Build a Look's executable\n  use <id>                        Switch to a Look live (or set active if Shell is closed)\n  reload                          Rebuild and live-reload the active Look\n  reset                           Recover immediately back to the built-in Default Look\n  logs [id]                       Show the runtime/build log and any crash report for a Look\n  sync-sdk <id>                   Refresh vendored opul_sdk and opul_desktop inside a custom Look\n  remove <id>                     Remove a custom Look (cannot remove 'default')\n"
+    let h = "Opul Looks — swappable, self-contained Blood experiences\n\nUsage: opul look <command> [args]\n\nCommands:\n  list [--json]                   List installed built-in and custom Looks\n  current [--json]                Show the active Look\n  status [--json]                 Show Shell & Look supervisor status (including any crash notice)\n  guide                           Print the Look authoring & macOS window-chrome guide for humans/agents\n  path [id]                       Print the Looks folder or a specific Look's directory\n  new <id> [--name NAME] [--template starter|orbit]\n                                  Scaffold a new self-contained Blood Look (includes AGENTS.md)\n  install <dir>                   Install a Look folder (e.g. looks/examples/orbit) into user Looks\n  check <id>                      Run `blood check` and macOS traffic-light clearance checks\n  test <id>                       Run `blood test` in a Look's package\n  build <id> [--dev|--release]    Build a Look's executable\n  use <id>                        Switch to a Look live (or set active if Shell is closed)\n  reload                          Rebuild and live-reload the active Look\n  reset                           Recover immediately back to the built-in Default Look\n  logs [id]                       Show the runtime/build log and any crash report for a Look\n  sync-sdk <id>                   Refresh vendored opul_sdk and opul_desktop inside a custom Look\n  remove <id>                     Remove a custom Look (cannot remove 'default')\n"
     write_out(h)
 }
 
@@ -117,6 +117,11 @@ pub fn run_look_cmd(args: [str], start: u64) -> u8 needs { std.sys.Env, std.sys.
     let cmd = if start < args.len() { args[start].clone() } else { "list" }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         print_look_help()
+        return 0u8
+    }
+
+    if cmd == "guide" {
+        write_out("${opul_sdk.looks.load_look_agents_md(template_dir)}\n")
         return 0u8
     }
 
@@ -226,7 +231,7 @@ pub fn run_look_cmd(args: [str], start: u64) -> u8 needs { std.sys.Env, std.sys.
             std.sys.Stdio.eprintln("error: ${res.error}")
             return 1u8
         }
-        write_out("Created Look '$new_id' at:\n  ${res.dir}\n\nNext steps:\n  opul look check $new_id\n  opul look build $new_id\n  opul look use $new_id\n")
+        write_out("Created Look '$new_id' at:\n  ${res.dir}\n\nAuthoring guide:\n  ${res.dir}/AGENTS.md  (or run `opul look guide`)\n\nNext steps:\n  opul look check $new_id\n  opul look build $new_id\n  opul look use $new_id\n")
         return 0u8
     }
 
@@ -251,7 +256,13 @@ pub fn run_look_cmd(args: [str], start: u64) -> u8 needs { std.sys.Env, std.sys.
             std.sys.Stdio.eprintln("Look not found: $target_id")
             return 1u8
         }
-        return run_blood_in(m.dir, home, [cmd.clone()])
+        let rc = run_blood_in(m.dir, home, [cmd.clone()])
+        if rc == 0u8 && cmd == "check" {
+            if opul_sdk.looks.check_look_chrome_guard(m.dir) is .Some(warn) {
+                std.sys.Stdio.eprintln("$warn")
+            }
+        }
+        return rc
     }
 
     if cmd == "build" {
@@ -277,6 +288,9 @@ pub fn run_look_cmd(args: [str], start: u64) -> u8 needs { std.sys.Env, std.sys.
         bargs.push(bin_path.clone())
         let rc = run_blood_in(m.dir, home, bargs)
         if rc == 0u8 {
+            if opul_sdk.looks.check_look_chrome_guard(m.dir) is .Some(warn) {
+                std.sys.Stdio.eprintln("$warn")
+            }
             write_out("Built Look '${m.id}' -> $bin_path\n")
         }
         return rc

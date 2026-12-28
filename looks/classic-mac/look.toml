@@ -1,0 +1,8 @@
+id = "classic-mac"
+name = "Classic Mac"
+version = "0.2.0"
+author = "Opul"
+description = "Early retro Macintosh System 6/7 desktop with stippled canvas, striped title bars, pixel icons, and Control Panels."
+package = "opul_look_classic_mac"
+entry = "opul_look_classic_mac.main"
+binary = "build/look"

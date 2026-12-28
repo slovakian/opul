@@ -81,6 +81,11 @@ priv fn render_commands_json(cmds: [opul_sdk.shell.ShellCommand]) -> str {
             .Show => out.push_str("{\"kind\":\"show\"}"),
             .Shutdown => out.push_str("{\"kind\":\"shutdown\"}"),
             .ToggleTheme => out.push_str("{\"kind\":\"toggle_theme\"}"),
+            .OpenSettings { section } => {
+                out.push_str("{\"kind\":\"open_settings\",\"section\":")
+                opul_sdk.ipc.push_json_str(mut out, section)
+                out.push_byte('}')
+            },
             .OpenSource { source } => {
                 out.push_str("{\"kind\":\"open_source\",\"source\":")
                 opul_sdk.ipc.push_json_str(mut out, source)

@@ -1,0 +1,341 @@
+/// Classic Mac Look state, navigation, retro display presets, and messages (`looks/classic-mac/model.blood`).
+/// Built strictly on `opul_sdk` + `opul_desktop` with zero privileged APIs.
+namespace opul_look_classic_mac
+
+/// Top-level window views.
+@derive(Copy, Eq)
+pub enum NavView {
+    Downloads
+    InProgress
+    Library
+    Settings
+}
+
+/// Settings (Control Panels) submenu sections.
+@derive(Copy, Eq)
+pub enum SettingsSection {
+    Appearance
+    General
+    Network
+}
+
+/// Content-kind filter.
+@derive(Copy, Eq)
+pub enum KindFilter {
+    All
+    Video
+    Audio
+    Books
+    Files
+}
+
+/// Early Macintosh display presets selectable in Settings -> Appearance.
+@derive(Copy, Eq)
+pub enum RetroMode {
+    ClassicBW   // 1987 Macintosh Plus / System 6 crisp monochrome
+    Platinum    // 1991 System 7.5 Platinum gray & royal Mac accent
+    Phosphor    // Vintage CRT green phosphor monochrome
+}
+
+/// Classic Macintosh desktop stipple patterns selectable in Settings -> Appearance.
+@derive(Copy, Eq)
+pub enum DeskPattern {
+    Stipple     // Susan Kare 50% checkerboard dither
+    Weave       // System 7 diagonal pinstripe tweed
+    Dots        // Clean 25% retro dot grid
+}
+
+/// Active pull-down menu in the classic top Menu Bar.
+@derive(Copy, Eq)
+pub enum OpenMenu {
+    None
+    Apple
+    File
+    Transfers
+    Cast
+    Settings
+}
+
+pub struct ThumbCacheEntry {
+    pub bucket: u64
+    pub rgba: Vec<u8>
+}
+
+pub struct CmdKEntry {
+    pub title: str
+    pub subtitle: str
+    pub tag: str
+    pub kind: str
+    pub arg1: str
+    pub arg2: str
+    pub arg3: str
+    pub port: u64
+    pub busy: bool
+    pub score: u64
+}
+
+/// Uploaded pixel-art 1-bit icons and desktop pattern textures.
+pub struct ArtBank {
+    pub uploaded_mode: RetroMode
+    pub uploaded_pat: DeskPattern
+    pub icons_ready: bool
+    pub desk_id: ui.ImageId
+    pub desk_w: u64
+    pub desk_h: u64
+    pub apple: ui.ImageId
+    pub happy_mac: ui.ImageId
+    pub floppy: ui.ImageId
+    pub folder: ui.ImageId
+    pub video: ui.ImageId
+    pub audio: ui.ImageId
+    pub book: ui.ImageId
+    pub files: ui.ImageId
+    pub tv: ui.ImageId
+    pub control_panel: ui.ImageId
+    pub appearance: ui.ImageId
+    pub trash: ui.ImageId
+    pub bomb: ui.ImageId
+    pub alert: ui.ImageId
+    pub pin: ui.ImageId
+}
+
+pub fn empty_art_bank() -> ArtBank {
+    ArtBank {
+        uploaded_mode: RetroMode.ClassicBW,
+        uploaded_pat: DeskPattern.Stipple,
+        icons_ready: false,
+        desk_id: ui.ImageId.none(),
+        desk_w: 0u64,
+        desk_h: 0u64,
+        apple: ui.ImageId.none(),
+        happy_mac: ui.ImageId.none(),
+        floppy: ui.ImageId.none(),
+        folder: ui.ImageId.none(),
+        video: ui.ImageId.none(),
+        audio: ui.ImageId.none(),
+        book: ui.ImageId.none(),
+        files: ui.ImageId.none(),
+        tv: ui.ImageId.none(),
+        control_panel: ui.ImageId.none(),
+        appearance: ui.ImageId.none(),
+        trash: ui.ImageId.none(),
+        bomb: ui.ImageId.none(),
+        alert: ui.ImageId.none(),
+        pin: ui.ImageId.none(),
+    }
+}
+
+pub struct AppState {
+    pub env: opul_sdk.shell.ShellEnv
+    pub daemon_online: bool
+    pub shell_online: bool
+    pub fonts_registered: bool
+
+    pub retro_mode: RetroMode
+    pub desk_pattern: DeskPattern
+    pub window_chrome: opul_desktop.WindowChrome
+    pub chrome_insets: opul_desktop.WindowChromeInsets
+    pub nav: NavView
+    pub settings_section: SettingsSection
+    pub kind_filter: KindFilter
+    pub open_menu: OpenMenu
+    pub show_about: bool
+    pub window_zoomed: bool
+    pub show_add_bar: bool
+    pub search_field: ui.TextField
+    pub art: ArtBank
+
+    // Looks & crash recovery state synced from Shell
+    pub looks: Vec<opul_sdk.shell.LookSummary>
+    pub last_crash: Option<opul_sdk.looks.CrashReport>
+    pub switching_look: bool
+
+    pub local_net_denied: bool
+    pub perm_dismissed: bool
+    pub perm_deny_streak: u64
+    pub perm_opened_settings: bool
+    pub perm_denied_polls: u64
+    pub drop_hovering: bool
+    pub reduce_motion: bool
+    pub login_status: u64
+    pub want_quit: bool
+
+    pub cmdk_open: bool
+    pub cmdk_field: ui.TextField
+    pub cmdk_selected: u64
+    pub download_dir: str
+    pub input_field: ui.TextField
+    pub show_cc_menu: bool
+    pub scanning_tvs: bool
+    pub user_picked_output: bool
+    pub target_ip: str
+    pub target_name: str
+    pub target_port: u64
+    pub target_proto: str
+    pub target_busy: bool
+    pub target_status: str
+    pub allow_busy_tv: bool
+
+    pub stats: opul_sdk.core.EngineStats
+    pub transfers: Vec<opul_sdk.core.Transfer>
+    pub devices: Vec<opul_sdk.core.CastDevice>
+    pub library: Vec<opul_sdk.core.LibraryItem>
+    pub last_cast: opul_sdk.core.LastCastSnap
+
+    pub cast_active: bool
+    pub cast_device: str
+    pub cast_device_ip: str
+    pub cast_title: str
+    pub cast_state: str
+    pub cast_time: f64
+    pub cast_duration: f64
+    pub cast_hls_base: f64
+    pub cast_hls_end: f64
+    pub cast_streaming: bool
+    pub cast_sub_count: u64
+    pub cast_active_sub: u64
+    pub cast_sub_offset: f64
+    pub cast_sub_scale: f64
+    pub cast_subtitles: Vec<opul_sdk.core.CastSubTrack>
+    pub cast_audio_tracks: Vec<opul_sdk.core.CastAudioTrack>
+    pub cast_active_audio: u64
+    pub cast_audio_passthrough: bool
+    pub cast_chapters: Vec<opul_sdk.core.CastChapter>
+    pub cast_airplay: bool
+    pub cast_airplay_url: str
+    pub cast_airplay_ext: bool
+    pub cast_next_title: str
+    pub cast_next_path: str
+    pub cast_next_torrent: str
+    pub cast_next_file_idx: Option<u64>
+    pub last_pre_seek_secs: Option<f64>
+    pub cast_optimistic_until_ns: u64
+    pub pending_seek_secs: Option<f64>
+    pub seek_settle_ticks: u64
+
+    pub scrub_hovering: bool
+    pub scrub_dragging: bool
+    pub scrub_pre_drag_secs: f64
+    pub scrub_hover_secs: f64
+    pub scrub_hover_ratio: f32
+    pub scrub_track_x: f32
+    pub scrub_track_y: f32
+    pub scrub_track_w: f32
+    pub thumb_img_id: ui.ImageId
+    pub thumb_rgba: Vec<u8>
+    pub thumb_dirty: bool
+    pub thumb_release_needed: bool
+    pub thumb_has_frame: bool
+    pub thumb_unbuffered: bool
+    pub thumb_shown_bucket: u64
+    pub thumb_req_bucket: u64
+    pub thumb_cache_title: str
+    pub thumb_cache: Vec<ThumbCacheEntry>
+
+    pub busy_action: str
+    pub confirm_remove: str
+    pub toast_msg: str
+    pub toast_is_err: bool
+    pub toast_ticks: u64
+}
+
+pub enum Msg {
+    WorkerReady
+    UiTick
+    SeekDebounce
+    SelectNav { nav: NavView }
+    OpenSettings { section: SettingsSection }
+    SelectSettingsSection { section: SettingsSection }
+    SelectKind { kind: KindFilter }
+    SetRetroMode { mode: RetroMode }
+    CycleRetroMode
+    SetDeskPattern { pattern: DeskPattern }
+    SetWindowChrome { chrome: opul_desktop.WindowChrome }
+    WindowClose
+    WindowMinimize
+    WindowZoom
+    ToggleMenu { menu: OpenMenu }
+    CloseMenu
+    ToggleAbout
+    ToggleZoom
+    ToggleAddBar
+    SearchEdit { change: ui.FieldChange }
+    ClearSearch
+    ToggleCcMenu
+    CloseCcMenu
+    SelectMac
+    SelectAirPlay
+    SelectTv { ip: str, name: str, port: u64, proto: str, busy: bool, status: str }
+    OpenAirPlayPicker
+    ToggleAllowBusy
+    ScanDevices
+    FieldEdit { change: ui.FieldChange }
+    PasteAndWatch
+    OpenFilePicker
+    WatchInput
+    ResumeLastCast
+    WatchTransfer { hash: str, content_kind: str }
+    RevealPath { path: str, select_file: bool }
+    TogglePause { hash: str, paused: bool }
+    PauseAll
+    ResumeAll
+    AskRemove { hash: str }
+    ConfirmRemove { hash: str, delete_files: bool }
+    CancelRemove
+    WatchLibrary { hash: str, file_path: str, dir_path: str, content_kind: str }
+    TogglePinLibrary { dir: str, pinned: bool }
+    OpenDownloadsFolder
+    CastControl { action: str, val: f64 }
+    ScrubMove { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubLeave
+    ScrubDown { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubUp { secs: f64, ratio: f32 }
+    ScrubCancel
+    CastTogglePlayPause
+    CastSeekDelta { delta: f64 }
+    CastUndoSeek
+    CastJumpTenth { tenth: u64 }
+    CastChapterJump { dir: i64 }
+    CastPlayNext
+    CastSubtitleToggle
+    CastSubtitleSelect { track_id: u64 }
+    CastSubOffset { delta: f64, reset: bool }
+    CastSubScale { scale: f64 }
+    CastAudioSelect { ord: u64 }
+    CastAudioPassthroughToggle
+    OpenLocalNetSettings
+    DismissPermBanner
+    RelaunchApp
+    ToggleLoginItem
+    SwitchLook { id: str }
+    ReloadLook
+    ResetLook
+    RevealLooksFolder
+    ViewCrashLog { path: str }
+    DismissCrashBanner
+    ToggleCmdK
+    CloseCmdK
+    CmdKFieldEdit { change: ui.FieldChange }
+    CmdKMove { delta: i64 }
+    CmdKRunSelected
+    CmdKRunIdx { idx: u64 }
+    DismissAll
+    DismissToast
+}
+
+pub fn matches_kind_filter(filter: KindFilter, content_kind: str) -> bool {
+    match filter {
+        .All => true,
+        .Video => content_kind == "video",
+        .Audio => content_kind == "audio",
+        .Books => content_kind == "book" || content_kind == "comic",
+        .Files => content_kind != "video" && content_kind != "audio" && content_kind != "book" && content_kind != "comic",
+    }
+}
+
+pub fn is_our_cast_target(st: AppState) -> bool {
+    if st.cast_active && (st.cast_device == st.target_name || (!st.cast_device_ip.is_empty() && st.cast_device_ip == st.target_ip)) {
+        return true
+    }
+    st.target_status.starts_with("Casting:") || st.target_status == "Default Media Receiver"
+}

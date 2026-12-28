@@ -8,6 +8,15 @@ pub enum NavView {
     Downloads   // All active transfers + quick-add bar
     InProgress  // Only active/downloading/paused transfers
     Library     // Downloaded catalog items
+    Settings    // App settings with Appearance, General, and TV & Network submenu
+}
+
+/// Submenu sections inside Settings.
+@derive(Copy, Eq)
+pub enum SettingsSection {
+    Appearance  // Looks switcher + color scheme
+    General     // Launch at Login, Downloads folder, Core engine
+    Network     // Local Network permissions & TV discovery
 }
 
 /// Content-kind filter selectable from the sidebar.
@@ -44,7 +53,9 @@ pub struct AppState {
     pub shell_online: bool
     pub is_light: bool
     pub sidebar_open: bool
+    pub chrome_insets: opul_desktop.WindowChromeInsets
     pub nav: NavView
+    pub settings_section: SettingsSection
     pub kind_filter: KindFilter
     pub search_field: ui.TextField
     pub show_add_bar: bool
@@ -152,6 +163,8 @@ pub enum Msg {
     UiTick
     SeekDebounce
     SelectNav { nav: NavView }
+    OpenSettings { section: SettingsSection }
+    SelectSettingsSection { section: SettingsSection }
     SelectKind { kind: KindFilter }
     ToggleSidebar
     SetTheme { is_light: bool }
@@ -210,6 +223,7 @@ pub enum Msg {
     ToggleLoginItem
     SwitchLook { id: str }
     ReloadLook
+    ResetLook
     RevealLooksFolder
     ViewCrashLog { path: str }
     DismissCrashBanner

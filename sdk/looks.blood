@@ -528,6 +528,73 @@ pub fn sync_look_sdk(template_root: str, look_dir: str) -> bool needs { std.sys.
     true
 }
 
+/// Embedded fallback `AGENTS.md` scaffolded into every new Look and printed by `opul look guide`.
+pub fn default_look_agents_md() -> str {
+    "# AGENTS.md — Building This Opul Look\n\nThis directory is a self-contained, compile-isolated Blood Look for Opul. Edit `main.blood` (or add sibling `.blood` modules) and iterate with the `opul look` CLI.\n\n## Build, Verify, and Live-Switch Loop\n\n```bash\nopul look check <id>\nopul look test <id>\nopul look build <id>\n\"$(opul look path <id>)/build/look\" --headless-render /tmp/look-preview.png --frames 5\nopul look use <id>\nopul look reload\nopul look logs <id>\nopul look reset\n```\n\n## macOS Window Chrome & Traffic Lights\n\n`ui.app.WindowKind.Standard` opens with `NSWindowStyleMaskFullSizeContentView` and a transparent titlebar, so macOS composites the red/yellow/green traffic lights over the top-left of your UI. `--headless-render` does not draw OS traffic lights.\n\nPick one explicit strategy via `vendor/opul_desktop/desktop.blood` for every `WindowKind.Standard` Look:\n\n1. **Integrated transparent titlebar (default `WindowChrome.Overlay`)**: query `opul_desktop.window_chrome_insets(title, unified_toolbar)` in `.Draw` and reserve `insets.traffic_left` + `insets.titlebar_h` (or `insets.traffic_bottom`).\n2. **Dedicated native macOS titlebar (`WindowChrome.StandardTitlebar`)**: call `opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.StandardTitlebar)` right after opening so `(0, 0)` starts cleanly below the traffic lights.\n3. **Custom / retro / game chrome (`WindowChrome.HiddenTrafficLights`)**: call `opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.HiddenTrafficLights)` and wire `window_close`, `window_minimize`, `window_zoom`, or `start_window_drag` as needed.\n\n## SDK & Platform Reference\n\n- Read `vendor/opul_sdk/` (`live.blood`, `core.blood`, `shell.blood`, `fmt.blood`) and `vendor/opul_desktop/desktop.blood` for full typed APIs.\n- Call `opul_sdk.shell.ShellEnv.from_env()` on the main thread before `scope { ... }`.\n- Handle `ShellCommand.Shutdown`, `ShellCommand.Show`, and `ShellCommand.OpenSource` cleanly.\n"
+}
+
+/// Loads the bundled Look authoring `AGENTS.md` template from `template_root`, falling back to
+/// `default_look_agents_md()` when unavailable.
+pub fn load_look_agents_md(template_root: str) -> str needs { std.sys.Fs } {
+    if !template_root.is_empty() {
+        let p1 = std.path.join(template_root, "AGENTS.md")
+        if std.sys.Fs.exists(p1) ?? false {
+            if try { Option<str>.Some(std.sys.Fs.read_text(p1)?) } catch { _ => Option<str>.None } is .Some(t) {
+                if !t.trim().is_empty() { return t }
+            }
+        }
+        let p2 = std.path.join(template_root, "starter/AGENTS.md")
+        if std.sys.Fs.exists(p2) ?? false {
+            if try { Option<str>.Some(std.sys.Fs.read_text(p2)?) } catch { _ => Option<str>.None } is .Some(t) {
+                if !t.trim().is_empty() { return t }
+            }
+        }
+        let p3 = std.path.join(template_root, "looks/starter/AGENTS.md")
+        if std.sys.Fs.exists(p3) ?? false {
+            if try { Option<str>.Some(std.sys.Fs.read_text(p3)?) } catch { _ => Option<str>.None } is .Some(t) {
+                if !t.trim().is_empty() { return t }
+            }
+        }
+    }
+    default_look_agents_md()
+}
+
+priv fn scan_look_chrome_flags(dir: str, depth: u64) -> (bool, bool) needs { std.sys.Fs } {
+    if depth > 4u64 || dir.is_empty() { return (false, false) }
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return (false, false) }
+    let uses_standard = false
+    let handles_chrome = false
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        if e.name.starts_with(".") || e.name == "vendor" || e.name == "build" || e.name == "target" {
+            continue
+        }
+        let full = std.path.join(dir, e.name)
+        if e.kind is std.sys.FileKind.Dir {
+            let (s, h) = scan_look_chrome_flags(full, depth + 1u64)
+            if s { uses_standard = true }
+            if h { handles_chrome = true }
+        } else if e.name.ends_with(".blood") && !e.name.ends_with("_tests.blood") && !e.name.ends_with("_spec.blood") {
+            let txt = try { std.sys.Fs.read_text(full)? } catch { _ => continue }
+            if txt.contains("WindowKind.Standard") { uses_standard = true }
+            if txt.contains("window_chrome_insets") || txt.contains("set_window_chrome") {
+                handles_chrome = true
+            }
+        }
+    }
+    (uses_standard, handles_chrome)
+}
+
+/// Static guardrail for `opul look check` / `opul look build`: warns if a Look opens a
+/// `WindowKind.Standard` window without calling `window_chrome_insets` or `set_window_chrome`.
+pub fn check_look_chrome_guard(look_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let (uses_standard, handles_chrome) = scan_look_chrome_flags(look_dir, 0u64)
+    if uses_standard && !handles_chrome {
+        return .Some("warning: macOS traffic-light clearance check: this Look opens WindowKind.Standard without calling opul_desktop.window_chrome_insets(...) or opul_desktop.set_window_chrome(...).\n  On macOS, WindowKind.Standard composites native red/yellow/green traffic lights over the top-left of your UI (not shown in --headless-render).\n  Prevent overlap with one of:\n    1. Reserve live insets: opul_desktop.window_chrome_insets(title, unified_toolbar)\n    2. Dedicated native titlebar: opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.StandardTitlebar)\n    3. Custom chrome (hide traffic lights): opul_desktop.set_window_chrome(title, opul_desktop.WindowChrome.HiddenTrafficLights)")
+    }
+    .None
+}
+
 /// Scaffolds a brand-new, self-contained, compile-isolated Blood Look in `<user_looks_dir>/<id>/`.
 pub fn scaffold_look(
     template_root: str,
@@ -593,6 +660,8 @@ pub fn scaffold_look(
     }
     let rewritten = main_src.replace(old_ns, "namespace $pkg").replace("Opul Starter", nice_name)
     let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "main.blood"), rewritten)?; true } catch { _ => false }
+    let agents_md = load_look_agents_md(template_root)
+    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "AGENTS.md"), agents_md)?; true } catch { _ => false }
 
     ScaffoldResult { ok: true, dir: move dest, error: "" }
 }
@@ -639,6 +708,11 @@ pub fn install_look_from_dir(template_root: str, user_looks_dir: str, src_dir: s
     if !(std.sys.Fs.exists(ws_path) ?? false) {
         let ws_txt = "Workspace {\n    members: [\".\", \"vendor/opul_sdk\", \"vendor/opul_desktop\"]\n}\n"
         let _ = try { std.sys.Fs.write_atomic(ws_path, ws_txt)?; true } catch { _ => false }
+    }
+    let agents_path = std.path.join(dest, "AGENTS.md")
+    if !(std.sys.Fs.exists(agents_path) ?? false) {
+        let agents_md = load_look_agents_md(template_root)
+        let _ = try { std.sys.Fs.write_atomic(agents_path, agents_md)?; true } catch { _ => false }
     }
     ScaffoldResult { ok: true, dir: move dest, error: "" }
 }
