@@ -198,6 +198,7 @@ priv fn launch_source_async(mut st: AppState, tx: std.sync.Sink<opul_sdk.live.Li
     }
     st.input_field.set("")
     st.nav = NavView.Downloads
+    st.prev_nav = NavView.Downloads
     st.kind_filter = KindFilter.All
     st.open_menu = OpenMenu.None
     st.busy_action = "Adding..."
@@ -233,6 +234,7 @@ priv fn apply_live_events(
             .LastCastSync { last } => { st.last_cast = move last },
             .ShellSync { status } => {
                 st.shell_online = status.online
+                st.shell_synced = true
                 st.looks = move status.looks
                 st.last_crash = move status.last_crash
                 st.switching_look = status.switching
@@ -263,8 +265,11 @@ priv fn apply_live_events(
                         },
                         .OpenSettings { section } => {
                             opul_desktop.activate_window()
+                            if st.nav != NavView.Settings { st.prev_nav = st.nav }
                             st.nav = NavView.Settings
                             st.open_menu = OpenMenu.None
+                            st.show_about = false
+                            st.confirm_remove = ""
                             st.settings_section = if section == "general" {
                                 SettingsSection.General
                             } else if section == "network" {
@@ -272,6 +277,7 @@ priv fn apply_live_events(
                             } else {
                                 SettingsSection.Appearance
                             }
+                            dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
                         },
                         .OpenSource { source } => {
                             opul_desktop.activate_window()
@@ -487,6 +493,7 @@ priv fn exec_cmdk(
         else { start_playback_request(mut st, tx, .Some(entry.arg1.clone()), .None, ckind) }
     } else if entry.kind == "action" {
         if entry.arg1 == "set_app" {
+            if st.nav != NavView.Settings { st.prev_nav = st.nav }
             st.nav = NavView.Settings
             st.settings_section = SettingsSection.Appearance
             dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
@@ -548,6 +555,11 @@ priv fn handle_msg(
             }
         },
         .SelectNav { nav } => {
+            if nav == NavView.Settings {
+                if st.nav != NavView.Settings { st.prev_nav = st.nav }
+            } else {
+                st.prev_nav = nav
+            }
             st.nav = nav
             st.open_menu = OpenMenu.None
             st.confirm_remove = ""
@@ -555,6 +567,7 @@ priv fn handle_msg(
             if nav == NavView.Settings { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
         },
         .OpenSettings { section } => {
+            if st.nav != NavView.Settings { st.prev_nav = st.nav }
             st.nav = NavView.Settings
             st.settings_section = section
             st.open_menu = OpenMenu.None
@@ -562,14 +575,24 @@ priv fn handle_msg(
             st.confirm_remove = ""
             dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
         },
+        .CloseSettings => {
+            let back = if st.prev_nav == NavView.Settings { NavView.Downloads } else { st.prev_nav }
+            st.nav = back
+            st.open_menu = OpenMenu.None
+            st.confirm_remove = ""
+            if back == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
+        },
         .SelectSettingsSection { section } => {
+            if st.nav != NavView.Settings { st.prev_nav = st.nav }
             st.nav = NavView.Settings
             st.settings_section = section
             st.open_menu = OpenMenu.None
             if section == SettingsSection.Appearance { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
         },
         .SelectKind { kind } => {
-            if st.nav == NavView.Settings { st.nav = NavView.Downloads }
+            if st.nav == NavView.Settings {
+                st.nav = if st.prev_nav == NavView.Settings { NavView.Downloads } else { st.prev_nav }
+            }
             st.kind_filter = kind
             st.confirm_remove = ""
         },
@@ -620,7 +643,13 @@ priv fn handle_msg(
         .ToggleZoom => { st.window_zoomed = !st.window_zoomed },
         .ToggleAddBar => {
             st.open_menu = OpenMenu.None
-            st.show_add_bar = !st.show_add_bar
+            if st.nav == NavView.Settings {
+                st.nav = NavView.Downloads
+                st.prev_nav = NavView.Downloads
+                st.show_add_bar = true
+            } else {
+                st.show_add_bar = !st.show_add_bar
+            }
         },
         .SearchEdit { change } => { let _ = st.search_field.apply_change(change) },
         .ClearSearch => {
@@ -940,6 +969,11 @@ priv fn handle_msg(
             else if st.show_cc_menu { st.show_cc_menu = false }
             else if !st.confirm_remove.is_empty() { st.confirm_remove = "" }
             else if !st.toast_msg.is_empty() { st.toast_msg = ""; st.toast_ticks = 0u64 }
+            else if st.nav == NavView.Settings {
+                let back = if st.prev_nav == NavView.Settings { NavView.Downloads } else { st.prev_nav }
+                st.nav = back
+                if back == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
+            }
         },
         .DismissToast => {
             st.toast_msg = ""
@@ -988,12 +1022,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
         let init_mode = str_to_mode(std.sys.Env.var("OPUL_RETRO_MODE") ?? (opul_sdk.shell.load_pref(env.look_data_dir, "retro_mode") ?? "bw"))
         let init_pat = str_to_pat(opul_sdk.shell.load_pref(env.look_data_dir, "desk_pattern") ?? "stipple")
         let init_chrome = str_to_chrome(std.sys.Env.var("OPUL_WINDOW_CHROME") ?? (opul_sdk.shell.load_pref(env.look_data_dir, "window_chrome") ?? "overlay"))
-        let init_nav = if (std.sys.Env.var("OPUL_INITIAL_VIEW") ?? "") == "settings" { NavView.Settings } else { NavView.Downloads }
+        let init_view_env = std.sys.Env.var("OPUL_INITIAL_VIEW") ?? ""
+        let init_nav = if init_view_env == "settings" || init_view_env.starts_with("settings:") {
+            NavView.Settings
+        } else if init_view_env == "library" {
+            NavView.Library
+        } else if init_view_env == "in-progress" {
+            NavView.InProgress
+        } else {
+            NavView.Downloads
+        }
+        let init_sec = if init_view_env == "settings:general" {
+            SettingsSection.General
+        } else if init_view_env == "settings:network" {
+            SettingsSection.Network
+        } else {
+            SettingsSection.Appearance
+        }
 
         let st = AppState {
             env: env.clone(),
             daemon_online: false,
             shell_online: false,
+            shell_synced: false,
             fonts_registered: false,
 
             retro_mode: init_mode,
@@ -1001,7 +1052,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             window_chrome: init_chrome,
             chrome_insets: opul_desktop.empty_chrome_insets(),
             nav: init_nav,
-            settings_section: SettingsSection.Appearance,
+            prev_nav: if init_nav == NavView.Settings { NavView.Downloads } else { init_nav },
+            settings_section: init_sec,
             kind_filter: KindFilter.All,
             open_menu: OpenMenu.None,
             show_about: false,

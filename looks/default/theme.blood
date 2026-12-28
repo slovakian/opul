@@ -178,12 +178,16 @@ pub struct UiStyles {
     pub sb_seg_wrap: ui.StyleId
     pub sb_seg_on: ui.StyleId
     pub sb_seg_off: ui.StyleId
+    pub seg_txt_on: ui.StyleId
+    pub seg_txt_off: ui.StyleId
 
     pub wordmark: ui.StyleId
     pub view_title: ui.StyleId
     pub toolbar_icon_btn: ui.StyleId
+    pub toolbar_icon_btn_sm: ui.StyleId
     pub toolbar_pill: ui.StyleId
     pub toolbar_pill_tv: ui.StyleId
+    pub search_wrap: ui.StyleId
     pub search_input: ui.StyleId
     pub input: ui.StyleId
     pub btn_primary: ui.StyleId
@@ -192,6 +196,7 @@ pub struct UiStyles {
     pub btn_sm_primary: ui.StyleId
     pub btn_sm_danger: ui.StyleId
     pub btn_sm_active: ui.StyleId
+    pub active_pill: ui.StyleId
     pub chip_on: ui.StyleId
     pub chip_off: ui.StyleId
 
@@ -226,8 +231,10 @@ pub struct UiStyles {
     pub sel_sub: ui.StyleId
     pub muted_txt: ui.StyleId
     pub mono_time: ui.StyleId
+    pub mono_time_right: ui.StyleId
     pub speed_txt: ui.StyleId
     pub green_txt: ui.StyleId
+    pub green_mono: ui.StyleId
     pub amber_txt: ui.StyleId
 
     pub dot_green: ui.StyleId
@@ -282,7 +289,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             pressed_bg: .Some(sb_press),
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 6.0),
+            pad: ui.Insets.xy(10.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -292,7 +299,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             pressed_bg: .Some(sb_press),
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 6.0),
+            pad: ui.Insets.xy(10.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -302,7 +309,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             pressed_bg: .Some(sb_press),
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 6.0),
+            pad: ui.Insets.xy(10.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -338,7 +345,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 5.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 4.0),
+            pad: ui.Insets.xy(8.0, 0.0),
             shadow_blur: 3.0,
             shadow_dy: 1.0,
             shadow_alpha: p.shadow_a,
@@ -348,11 +355,23 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
         sb_seg_off: v.style(ui.Style {
             bg: .Some(ui.Color.clear()),
             hover_bg: .Some(sb_hover),
+            border: .Some(ui.Color.clear()),
+            border_w: 1.0,
             radius: 5.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 4.0),
+            pad: ui.Insets.xy(8.0, 0.0),
             animate: anim,
             transition: quick_t,
+        }),
+        seg_txt_on: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            inherit_hover: true,
+        }),
+        seg_txt_off: v.style(ui.Style {
+            color: .Some(p.muted),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM },
+            inherit_hover: true,
         }),
 
         wordmark: v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD } }),
@@ -361,9 +380,21 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             bg: .Some(ui.Color.clear()),
             hover_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.06) } else { ui.Color.from_rgb(0xffffffu32, 0.08) }),
             pressed_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.11) } else { ui.Color.from_rgb(0xffffffu32, 0.13) }),
+            border: .Some(ui.Color.clear()),
+            border_w: 1.0,
             radius: 6.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(7.0, 6.0),
+            pad: ui.Insets.all(0.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        toolbar_icon_btn_sm: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.06) } else { ui.Color.from_rgb(0xffffffu32, 0.08) }),
+            pressed_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.11) } else { ui.Color.from_rgb(0xffffffu32, 0.13) }),
+            radius: 5.0,
+            corners: .Rounded,
+            pad: ui.Insets.all(0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -376,7 +407,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -388,19 +419,23 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
-        search_input: v.style(ui.Style {
+        search_wrap: v.style(ui.Style {
             bg: .Some(p.input),
             border: .Some(p.border),
             hover_border: .Some(p.border_hi),
-            pressed_border: .Some(p.accent),
             border_w: 1.0,
             radius: 7.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 5.0),
+            pad: ui.Insets { left: 8.0, top: 0.0, right: 3.0, bottom: 0.0 },
+        }),
+        search_input: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            border_w: 0.0,
+            pad: ui.Insets.xy(2.0, 4.0),
             color: .Some(p.text),
             caret_ink: .Some(p.accent),
             font: ui.Font { size_pt: 12.5, face: ui.FACE_REGULAR },
@@ -422,9 +457,13 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             bg: .Some(p.accent),
             hover_bg: .Some(p.accent_hi),
             pressed_bg: .Some(p.accent_deep),
+            border: .Some(p.accent),
+            hover_border: .Some(p.accent_hi),
+            pressed_border: .Some(p.accent_deep),
+            border_w: 1.0,
             radius: 7.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(14.0, 7.0),
+            pad: ui.Insets.xy(12.0, 0.0),
             shadow_blur: 4.0,
             shadow_dy: 1.0,
             shadow_alpha: p.shadow_a,
@@ -440,7 +479,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 7.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(12.0, 7.0),
+            pad: ui.Insets.xy(12.0, 0.0),
             shadow_blur: 2.0,
             shadow_dy: 1.0,
             shadow_alpha: if p.is_light { 0.05 } else { 0.14 },
@@ -456,9 +495,10 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 6.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             color: .Some(p.text),
-            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM },
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
             animate: anim,
             transition: quick_t,
@@ -467,11 +507,16 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             bg: .Some(p.accent),
             hover_bg: .Some(p.accent_hi),
             pressed_bg: .Some(p.accent_deep),
+            border: .Some(p.accent),
+            hover_border: .Some(p.accent_hi),
+            pressed_border: .Some(p.accent_deep),
+            border_w: 1.0,
             radius: 6.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(11.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             color: .Some(p.on_accent),
-            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
             animate: anim,
             transition: quick_t,
@@ -480,11 +525,16 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             bg: .Some(p.red),
             hover_bg: .Some(p.red_hi),
             pressed_bg: .Some(p.red_deep),
+            border: .Some(p.red),
+            hover_border: .Some(p.red_hi),
+            pressed_border: .Some(p.red_deep),
+            border_w: 1.0,
             radius: 6.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(11.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             color: .Some(p.on_accent),
-            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
             animate: anim,
             transition: quick_t,
@@ -496,12 +546,21 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 6.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(10.0, 5.0),
+            pad: ui.Insets.xy(9.0, 0.0),
             color: .Some(p.accent_text),
-            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
             animate: anim,
             transition: quick_t,
+        }),
+        active_pill: v.style(ui.Style {
+            bg: .Some(p.green_soft),
+            border: .Some(ui.Color.from_rgb(0x30d158u32, 0.35)),
+            border_w: 1.0,
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(8.0, 0.0),
         }),
         chip_on: v.style(ui.Style {
             bg: .Some(p.accent_soft),
@@ -509,9 +568,10 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 5.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(8.0, 4.0),
+            pad: ui.Insets.xy(4.0, 0.0),
             color: .Some(p.accent_text),
-            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD },
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
         chip_off: v.style(ui.Style {
@@ -521,9 +581,10 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 5.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(8.0, 4.0),
+            pad: ui.Insets.xy(4.0, 0.0),
             color: .Some(p.sub),
-            font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM },
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, align: ui.TextAlign.Center },
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
 
@@ -534,6 +595,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             radius: 10.0,
             corners: .Rounded,
             clip_children: true,
+            snap_children: true,
             shadow_blur: 6.0,
             shadow_dy: 1.0,
             shadow_alpha: if p.is_light { 0.05 } else { 0.16 },
@@ -614,7 +676,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 8.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(11.0, 8.0),
+            pad: ui.Insets.xy(11.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -626,7 +688,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
             border_w: 1.0,
             radius: 8.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(11.0, 8.0),
+            pad: ui.Insets.xy(11.0, 0.0),
             animate: anim,
             transition: quick_t,
         }),
@@ -641,8 +703,10 @@ pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
         sel_sub: v.style(ui.Style { color: .Some(p.accent_text), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } }),
         muted_txt: v.style(ui.Style { color: .Some(p.muted), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } }),
         mono_time: v.style(ui.Style { color: .Some(p.sub), font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO } }),
+        mono_time_right: v.style(ui.Style { color: .Some(p.sub), font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, align: ui.TextAlign.Right }, text_align: .Some(ui.TextAlign.Right) }),
         speed_txt: v.style(ui.Style { color: .Some(p.accent_text), font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO } }),
         green_txt: v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } }),
+        green_mono: v.style(ui.Style { color: .Some(p.green), font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO } }),
         amber_txt: v.style(ui.Style { color: .Some(p.amber), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } }),
 
         dot_green: v.style(ui.Style { bg: .Some(p.green), corners: .Circle }),

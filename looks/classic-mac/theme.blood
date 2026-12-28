@@ -130,6 +130,7 @@ pub struct RetroStyles {
     pub desk_icon_lbl: ui.StyleId
     pub desk_icon_lbl_sel: ui.StyleId
     pub sb_icon_plate: ui.StyleId
+    pub sb_icon_plate_off: ui.StyleId
 
     pub btn: ui.StyleId
     pub btn_sm: ui.StyleId
@@ -138,8 +139,10 @@ pub struct RetroStyles {
     pub btn_sm_def_outer: ui.StyleId
     pub btn_sm_def_inner: ui.StyleId
     pub btn_active: ui.StyleId
+    pub clear_btn_sm: ui.StyleId
 
     pub input: ui.StyleId
+    pub search_wrap: ui.StyleId
     pub search_input: ui.StyleId
     pub group_box: ui.StyleId
     pub group_box_pad: ui.StyleId
@@ -154,12 +157,18 @@ pub struct RetroStyles {
     pub h1: ui.StyleId
     pub h2: ui.StyleId
     pub body: ui.StyleId
+    pub body_sel: ui.StyleId
     pub sub: ui.StyleId
     pub muted: ui.StyleId
     pub mono: ui.StyleId
+    pub mono_right: ui.StyleId
     pub mono_bold: ui.StyleId
     pub inv_txt: ui.StyleId
     pub inv_mono: ui.StyleId
+    pub cmdk_title: ui.StyleId
+    pub cmdk_title_sel: ui.StyleId
+    pub cmdk_sub: ui.StyleId
+    pub cmdk_sub_sel: ui.StyleId
 
     pub prog_track: ui.StyleId
     pub prog_fill: ui.StyleId
@@ -181,10 +190,14 @@ pub struct RetroStyles {
 pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
     let f_body = ui.Font { size_pt: 12.5, face: FACE_GENEVA, explicit_face: true }
     let f_body_sm = ui.Font { size_pt: 11.5, face: FACE_GENEVA, explicit_face: true }
+    let f_body_sm_c = ui.Font { size_pt: 11.5, face: FACE_GENEVA, explicit_face: true, align: ui.TextAlign.Center }
     let f_title = ui.Font { size_pt: 12.5, face: FACE_TITLE, explicit_face: true }
+    let f_title_c = ui.Font { size_pt: 12.5, face: FACE_TITLE, explicit_face: true, align: ui.TextAlign.Center }
+    let f_title_sm_c = ui.Font { size_pt: 11.5, face: FACE_TITLE, explicit_face: true, align: ui.TextAlign.Center }
     let f_h1 = ui.Font { size_pt: 16.0, face: FACE_TITLE, explicit_face: true }
     let f_h2 = ui.Font { size_pt: 13.0, face: FACE_TITLE, explicit_face: true }
     let f_mono = ui.Font { size_pt: 11.0, face: FACE_MONACO, explicit_face: true }
+    let f_mono_r = ui.Font { size_pt: 11.0, face: FACE_MONACO, explicit_face: true, align: ui.TextAlign.Right }
     let f_mono_sm = ui.Font { size_pt: 10.5, face: FACE_MONACO, explicit_face: true }
     let f_sec = ui.Font { size_pt: 10.0, face: FACE_TITLE, explicit_face: true }
 
@@ -228,7 +241,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             hover_bg: .Some(p.inv_bg),
             pressed_bg: .Some(p.inv_bg),
             corners: .Sharp,
-            pad: ui.Insets.xy(12.0, 5.0),
+            pad: ui.Insets.xy(12.0, 0.0),
         }),
         dd_row_txt: v.style(ui.Style {
             color: .Some(p.ink),
@@ -281,7 +294,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
 
         info_bar: v.style(ui.Style {
             bg: .Some(p.chrome),
-            pad: ui.Insets.xy(12.0, 5.0),
+            pad: ui.Insets.xy(12.0, 0.0),
         }),
         col_hdr_bar: v.style(ui.Style {
             bg: .Some(p.chrome),
@@ -299,12 +312,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             hover_bg: .Some(p.chrome_deep),
             pressed_bg: .Some(p.inv_bg),
             corners: .Sharp,
-            pad: ui.Insets.xy(9.0, 3.5),
+            pad: ui.Insets.xy(8.0, 0.0),
         }),
         sb_row_sel: v.style(ui.Style {
             bg: .Some(p.inv_bg),
             corners: .Sharp,
-            pad: ui.Insets.xy(9.0, 3.5),
+            pad: ui.Insets.xy(8.0, 0.0),
         }),
         sb_txt: v.style(ui.Style {
             color: .Some(p.ink),
@@ -327,7 +340,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border: .Some(p.rule),
             border_w: 1.0,
             corners: .Sharp,
-            pad: ui.Insets.xy(5.0, 1.5),
+            pad: ui.Insets.xy(4.0, 0.0),
             inherit_hover: true,
         }),
         desk_icon_box_sel: v.style(ui.Style {
@@ -335,7 +348,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border: .Some(p.rule),
             border_w: 1.0,
             corners: .Sharp,
-            pad: ui.Insets.xy(5.0, 1.5),
+            pad: ui.Insets.xy(4.0, 0.0),
         }),
         desk_icon_lbl: v.style(ui.Style {
             color: .Some(p.ink),
@@ -350,7 +363,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
         sb_icon_plate: v.style(ui.Style {
             bg: .Some(p.paper),
             corners: .Sharp,
-            pad: ui.Insets.all(1.0),
+            pad: ui.Insets.all(0.0),
+        }),
+        sb_icon_plate_off: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            corners: .Sharp,
+            pad: ui.Insets.all(0.0),
         }),
 
         btn: v.style(ui.Style {
@@ -361,11 +379,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border_w: 1.0,
             radius: 5.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(11.0, 4.5),
+            pad: ui.Insets.xy(10.0, 0.0),
             color: .Some(p.ink),
             hover_color: .Some(p.inv_fg),
             pressed_color: .Some(p.inv_fg),
-            font: f_title,
+            font: f_title_c,
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
         btn_sm: v.style(ui.Style {
@@ -376,11 +395,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border_w: 1.0,
             radius: 4.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(8.5, 3.5),
+            pad: ui.Insets.xy(6.0, 0.0),
             color: .Some(p.ink),
             hover_color: .Some(p.inv_fg),
             pressed_color: .Some(p.inv_fg),
-            font: f_body_sm,
+            font: f_body_sm_c,
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
         btn_def_outer: v.style(ui.Style {
@@ -399,11 +419,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border_w: 1.0,
             radius: 5.0,
             corners: .Rounded,
-            pad: ui.Insets.xy(12.0, 4.5),
+            pad: ui.Insets.xy(10.0, 0.0),
             color: .Some(p.ink),
             hover_color: .Some(p.inv_fg),
             pressed_color: .Some(p.inv_fg),
-            font: f_title,
+            font: f_title_c,
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
         btn_sm_def_outer: v.style(ui.Style {
@@ -422,11 +443,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border_w: 1.0,
             radius: 4.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(9.0, 3.0),
+            pad: ui.Insets.xy(6.0, 0.0),
             color: .Some(p.ink),
             hover_color: .Some(p.inv_fg),
             pressed_color: .Some(p.inv_fg),
-            font: f_title,
+            font: f_title_sm_c,
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
         btn_active: v.style(ui.Style {
@@ -435,9 +457,23 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border_w: 1.0,
             radius: 4.5,
             corners: .Rounded,
-            pad: ui.Insets.xy(8.5, 3.5),
+            pad: ui.Insets.xy(6.0, 0.0),
             color: .Some(p.inv_fg),
-            font: f_title,
+            font: f_title_sm_c,
+            text_align: .Some(ui.TextAlign.Center),
+            text_trim: .Cap,
+        }),
+        clear_btn_sm: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(p.inv_bg),
+            pressed_bg: .Some(p.inv_bg),
+            corners: .Sharp,
+            pad: ui.Insets.all(0.0),
+            color: .Some(p.muted_ink),
+            hover_color: .Some(p.inv_fg),
+            pressed_color: .Some(p.inv_fg),
+            font: f_title_sm_c,
+            text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
 
@@ -451,12 +487,18 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             caret_ink: .Some(p.ink),
             font: f_body,
         }),
-        search_input: v.style(ui.Style {
+        search_wrap: v.style(ui.Style {
             bg: .Some(p.paper),
             border: .Some(p.rule),
             border_w: 1.0,
             corners: .Sharp,
-            pad: ui.Insets.xy(7.0, 3.0),
+            pad: ui.Insets { left: 6.0, top: 0.0, right: 2.0, bottom: 0.0 },
+        }),
+        search_input: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            border_w: 0.0,
+            corners: .Sharp,
+            pad: ui.Insets.xy(2.0, 3.0),
             color: .Some(p.ink),
             caret_ink: .Some(p.ink),
             font: f_body_sm,
@@ -514,12 +556,18 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
         h1: v.style(ui.Style { color: .Some(p.ink), font: f_h1 }),
         h2: v.style(ui.Style { color: .Some(p.ink), font: f_h2 }),
         body: v.style(ui.Style { color: .Some(p.ink), font: f_body }),
+        body_sel: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
         sub: v.style(ui.Style { color: .Some(p.sub_ink), font: f_body_sm }),
         muted: v.style(ui.Style { color: .Some(p.muted_ink), font: f_body_sm }),
         mono: v.style(ui.Style { color: .Some(p.ink), font: f_mono }),
+        mono_right: v.style(ui.Style { color: .Some(p.ink), font: f_mono_r, text_align: .Some(ui.TextAlign.Right) }),
         mono_bold: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
         inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
         inv_mono: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+        cmdk_title: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
+        cmdk_title_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
+        cmdk_sub: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm }),
+        cmdk_sub_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
 
         prog_track: v.style(ui.Style {
             bg: .Some(p.paper),

@@ -129,6 +129,7 @@ pub struct AppState {
     pub env: opul_sdk.shell.ShellEnv
     pub daemon_online: bool
     pub shell_online: bool
+    pub shell_synced: bool
     pub fonts_registered: bool
 
     pub retro_mode: RetroMode
@@ -136,6 +137,7 @@ pub struct AppState {
     pub window_chrome: opul_desktop.WindowChrome
     pub chrome_insets: opul_desktop.WindowChromeInsets
     pub nav: NavView
+    pub prev_nav: NavView
     pub settings_section: SettingsSection
     pub kind_filter: KindFilter
     pub open_menu: OpenMenu
@@ -245,6 +247,7 @@ pub enum Msg {
     SeekDebounce
     SelectNav { nav: NavView }
     OpenSettings { section: SettingsSection }
+    CloseSettings
     SelectSettingsSection { section: SettingsSection }
     SelectKind { kind: KindFilter }
     SetRetroMode { mode: RetroMode }
