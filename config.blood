@@ -1,0 +1,459 @@
+/// Configuration parser, writer, and defaults compatible with `~/.config/torr/config.toml`.
+namespace torr.config
+
+pub struct Config {
+    pub download_dir: str
+    pub api_bind: str
+    pub api_allowed_hosts: Vec<str>
+    pub listen_port: u16
+    pub enable_tcp: bool
+    pub enable_utp: bool
+    pub enable_dht: bool
+    pub enable_lsd: bool
+    pub enable_upnp: bool
+    pub bind_interface: Option<str>
+    pub peer_connect_timeout_ms: u64
+    pub peer_read_write_timeout_ms: u64
+    pub peer_request_window: u64
+    pub max_peers_per_torrent: u64
+    pub max_peers_total: u64
+    pub download_limit_bps: Option<u64>
+    pub upload_limit_bps: Option<u64>
+    pub concurrent_init_limit: u64
+    pub worker_threads: u64
+    pub auto_inject_trackers: bool
+    pub extra_trackers: Vec<str>
+    pub stream_head_mib: u64
+    pub stream_tail_mib: u64
+    pub stream_readahead_mib: u64
+    pub stream_chunk_kib: u64
+    pub stream_request_window: u64
+    pub default_player: str
+    pub watch_dir: Option<str>
+    pub catalog_max_gb: Option<u64>
+}
+
+pub fn default_trackers() -> Vec<str> {
+    [
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://explodie.org:6969/announce",
+        "udp://tracker.qu.ax:6969/announce",
+        "udp://tracker-udp.gbitt.info:80/announce",
+    ]
+}
+
+pub fn Config.defaults() -> Config needs { std.sys.Env } {
+    let dl = torr.sys.expand_home("~/Downloads/torr")
+    Config {
+        download_dir: move dl,
+        api_bind: "127.0.0.1:7878",
+        api_allowed_hosts: [],
+        listen_port: 51413u16,
+        enable_tcp: true,
+        enable_utp: false,
+        enable_dht: true,
+        enable_lsd: true,
+        enable_upnp: true,
+        bind_interface: .None,
+        peer_connect_timeout_ms: 3000u64,
+        peer_read_write_timeout_ms: 10000u64,
+        peer_request_window: 128u64,
+        max_peers_per_torrent: 80u64,
+        max_peers_total: 250u64,
+        download_limit_bps: .None,
+        upload_limit_bps: .None,
+        concurrent_init_limit: 8u64,
+        worker_threads: 1u64,
+        auto_inject_trackers: true,
+        extra_trackers: default_trackers(),
+        stream_head_mib: 2u64,
+        stream_tail_mib: 4u64,
+        stream_readahead_mib: 32u64,
+        stream_chunk_kib: 256u64,
+        stream_request_window: 256u64,
+        default_player: "auto",
+        watch_dir: .None,
+        catalog_max_gb: .None,
+    }
+}
+
+pub fn default_config_path() -> str needs { std.sys.Env } {
+    torr.sys.expand_home("~/.config/torr/config.toml")
+}
+
+priv fn unquote_toml_str(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2u64 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) {
+        let inner = t[1..(t.len() - 1u64)].clone()
+        inner.replace("\\\"", "\"").replace("\\\\", "\\")
+    } else {
+        t.clone()
+    }
+}
+
+priv fn strip_toml_comment(line: str) -> str {
+    let raw: [u8] = line
+    let in_dq = false
+    let in_sq = false
+    let esc = false
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if esc {
+            esc = false
+            continue
+        }
+        if in_dq {
+            if b == '\\' { esc = true } else if b == '"' { in_dq = false }
+        } else if in_sq {
+            if b == '\'' { in_sq = false }
+        } else if b == '"' {
+            in_dq = true
+        } else if b == '\'' {
+            in_sq = true
+        } else if b == '#' {
+            return line[0..i].trim()
+        }
+    }
+    line.trim()
+}
+
+priv fn parse_toml_list(raw: str) -> Vec<str> {
+    let t = raw.trim()
+    if t.len() < 2u64 || !t.starts_with("[") || !t.ends_with("]") {
+        return []
+    }
+    let inner = t[1..(t.len() - 1u64)].trim()
+    if inner.is_empty() {
+        return []
+    }
+    let parts = inner.split(",")
+    let out: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let item = unquote_toml_str(parts[i])
+        if !item.is_empty() {
+            out.push(move item)
+        }
+    }
+    out
+}
+
+/// Parse TOML config text onto a default `Config` (handles both single-line and multi-line arrays).
+pub fn parse_toml(text: str) -> Config needs { std.sys.Env } {
+    let cfg = Config.defaults()
+    let lines = text.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let clean = strip_toml_comment(lines[i])
+        i += 1u64
+        if clean.is_empty() || clean.starts_with("[") {
+            continue
+        }
+        let eq = try { clean.find("=")? } catch { _ => continue }
+        let key = clean[0..eq].trim()
+        let val = clean[(eq + 1u64)..clean.len()].trim()
+        if val.starts_with("[") && !val.ends_with("]") {
+            while i < lines.len() {
+                let next_clean = strip_toml_comment(lines[i])
+                i += 1u64
+                if !next_clean.is_empty() {
+                    val.push(" ")
+                    val.push(next_clean)
+                    if next_clean.ends_with("]") {
+                        break
+                    }
+                }
+            }
+        }
+        let home = std.sys.Env.var("HOME") ?? ""
+        apply_kv_with_home(mut cfg, key, val, home)
+    }
+    cfg
+}
+
+pub fn apply_kv(mut cfg: Config, key: str, val: str) needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    apply_kv_with_home(mut cfg, key, val, home)
+}
+
+pub fn apply_kv_with_home(mut cfg: Config, key: str, val: str, home: str) {
+    let s = unquote_toml_str(val)
+    let b = s == "true"
+    let n = try { std.num.parse_u64(s)? } catch { _ => 0u64 }
+    if key == "download_dir" {
+        cfg.download_dir = torr.sys.expand_home_with(s, home)
+    } else if key == "api_bind" {
+        cfg.api_bind = move s
+    } else if key == "api_allowed_hosts" {
+        cfg.api_allowed_hosts = parse_toml_list(val)
+    } else if key == "listen_port" {
+        if n <= 65535u64 { cfg.listen_port = n.to_u16() }
+    } else if key == "enable_tcp" {
+        cfg.enable_tcp = b
+    } else if key == "enable_utp" {
+        cfg.enable_utp = b
+    } else if key == "enable_dht" {
+        cfg.enable_dht = b
+    } else if key == "enable_lsd" {
+        cfg.enable_lsd = b
+    } else if key == "enable_upnp" {
+        cfg.enable_upnp = b
+    } else if key == "bind_interface" {
+        cfg.bind_interface = if s.is_empty() || s == "none" || s == "null" { .None } else { .Some(move s) }
+    } else if key == "peer_connect_timeout_ms" {
+        if n > 0u64 { cfg.peer_connect_timeout_ms = n }
+    } else if key == "peer_read_write_timeout_ms" {
+        if n > 0u64 { cfg.peer_read_write_timeout_ms = n }
+    } else if key == "peer_request_window" {
+        if n > 0u64 { cfg.peer_request_window = n }
+    } else if key == "max_peers_per_torrent" {
+        if n > 0u64 { cfg.max_peers_per_torrent = n }
+    } else if key == "max_peers_total" {
+        if n > 0u64 { cfg.max_peers_total = n }
+    } else if key == "download_limit_bps" {
+        cfg.download_limit_bps = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+    } else if key == "upload_limit_bps" {
+        cfg.upload_limit_bps = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+    } else if key == "concurrent_init_limit" {
+        cfg.concurrent_init_limit = n
+    } else if key == "worker_threads" {
+        if n > 0u64 { cfg.worker_threads = n }
+    } else if key == "auto_inject_trackers" {
+        cfg.auto_inject_trackers = b
+    } else if key == "extra_trackers" {
+        cfg.extra_trackers = parse_toml_list(val)
+    } else if key == "stream_head_mib" {
+        cfg.stream_head_mib = n
+    } else if key == "stream_tail_mib" {
+        cfg.stream_tail_mib = n
+    } else if key == "stream_readahead_mib" {
+        cfg.stream_readahead_mib = if n < 32u64 { 32u64 } else { n }
+    } else if key == "stream_chunk_kib" {
+        if n > 0u64 { cfg.stream_chunk_kib = n }
+    } else if key == "stream_request_window" {
+        if n > 0u64 { cfg.stream_request_window = n }
+    } else if key == "default_player" {
+        cfg.default_player = move s
+    } else if key == "watch_dir" {
+        cfg.watch_dir = if s.is_empty() || s == "none" || s == "null" { .None } else { .Some(torr.sys.expand_home_with(s, home)) }
+    } else if key == "catalog_max_gb" {
+        cfg.catalog_max_gb = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+    }
+}
+
+pub fn load_or_default(path: str) -> Config needs { std.sys.Fs, std.sys.Env } {
+    let exists = std.sys.Fs.exists(path) ?? false
+    if exists {
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => return Config.defaults() }
+        parse_toml(text)
+    } else {
+        Config.defaults()
+    }
+}
+
+pub fn Config.to_toml(c: Config) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("download_dir = ")
+    torr.sys.push_json_str(mut out, c.download_dir)
+    out.push_str("\napi_bind = ")
+    torr.sys.push_json_str(mut out, c.api_bind)
+    out.push_str("\napi_allowed_hosts = [")
+    for i in 0u64..c.api_allowed_hosts.len() {
+        if i > 0u64 { out.push_str(", ") }
+        torr.sys.push_json_str(mut out, c.api_allowed_hosts[i])
+    }
+    out.push_str("]\nlisten_port = ")
+    out.push_u64(c.listen_port.to_u64())
+    out.push_str("\nenable_tcp = ")
+    out.push_str(if c.enable_tcp { "true" } else { "false" })
+    out.push_str("\nenable_utp = ")
+    out.push_str(if c.enable_utp { "true" } else { "false" })
+    out.push_str("\nenable_dht = ")
+    out.push_str(if c.enable_dht { "true" } else { "false" })
+    out.push_str("\nenable_lsd = ")
+    out.push_str(if c.enable_lsd { "true" } else { "false" })
+    out.push_str("\nenable_upnp = ")
+    out.push_str(if c.enable_upnp { "true" } else { "false" })
+    if c.bind_interface is .Some(bi) {
+        out.push_str("\nbind_interface = ")
+        torr.sys.push_json_str(mut out, bi)
+    }
+    out.push_str("\npeer_connect_timeout_ms = ")
+    out.push_u64(c.peer_connect_timeout_ms)
+    out.push_str("\npeer_read_write_timeout_ms = ")
+    out.push_u64(c.peer_read_write_timeout_ms)
+    out.push_str("\npeer_request_window = ")
+    out.push_u64(c.peer_request_window)
+    out.push_str("\nmax_peers_per_torrent = ")
+    out.push_u64(c.max_peers_per_torrent)
+    out.push_str("\nmax_peers_total = ")
+    out.push_u64(c.max_peers_total)
+    if c.download_limit_bps is .Some(dl) {
+        out.push_str("\ndownload_limit_bps = ")
+        out.push_u64(dl)
+    }
+    if c.upload_limit_bps is .Some(ul) {
+        out.push_str("\nupload_limit_bps = ")
+        out.push_u64(ul)
+    }
+    out.push_str("\nconcurrent_init_limit = ")
+    out.push_u64(c.concurrent_init_limit)
+    out.push_str("\nworker_threads = ")
+    out.push_u64(c.worker_threads)
+    out.push_str("\nauto_inject_trackers = ")
+    out.push_str(if c.auto_inject_trackers { "true" } else { "false" })
+    out.push_str("\nextra_trackers = [\n")
+    for i in 0u64..c.extra_trackers.len() {
+        out.push_str("    ")
+        torr.sys.push_json_str(mut out, c.extra_trackers[i])
+        out.push_str(",\n")
+    }
+    out.push_str("]\nstream_head_mib = ")
+    out.push_u64(c.stream_head_mib)
+    out.push_str("\nstream_tail_mib = ")
+    out.push_u64(c.stream_tail_mib)
+    out.push_str("\nstream_readahead_mib = ")
+    out.push_u64(c.stream_readahead_mib)
+    out.push_str("\nstream_chunk_kib = ")
+    out.push_u64(c.stream_chunk_kib)
+    out.push_str("\nstream_request_window = ")
+    out.push_u64(c.stream_request_window)
+    out.push_str("\ndefault_player = ")
+    torr.sys.push_json_str(mut out, c.default_player)
+    if c.watch_dir is .Some(wd) {
+        out.push_str("\nwatch_dir = ")
+        torr.sys.push_json_str(mut out, wd)
+    }
+    if c.catalog_max_gb is .Some(cm) {
+        out.push_str("\ncatalog_max_gb = ")
+        out.push_u64(cm)
+    }
+    out.push_str("\n")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn Config.to_json(c: Config) -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"download_dir\":")
+    torr.sys.push_json_str(mut out, c.download_dir)
+    out.push_str(",\"api_bind\":")
+    torr.sys.push_json_str(mut out, c.api_bind)
+    out.push_str(",\"api_allowed_hosts\":[")
+    for i in 0u64..c.api_allowed_hosts.len() {
+        if i > 0u64 { out.push_byte(',') }
+        torr.sys.push_json_str(mut out, c.api_allowed_hosts[i])
+    }
+    out.push_str("],\"listen_port\":")
+    out.push_u64(c.listen_port.to_u64())
+    out.push_str(",\"enable_tcp\":")
+    out.push_str(if c.enable_tcp { "true" } else { "false" })
+    out.push_str(",\"enable_utp\":")
+    out.push_str(if c.enable_utp { "true" } else { "false" })
+    out.push_str(",\"enable_dht\":")
+    out.push_str(if c.enable_dht { "true" } else { "false" })
+    out.push_str(",\"enable_lsd\":")
+    out.push_str(if c.enable_lsd { "true" } else { "false" })
+    out.push_str(",\"enable_upnp\":")
+    out.push_str(if c.enable_upnp { "true" } else { "false" })
+    out.push_str(",\"bind_interface\":")
+    match c.bind_interface {
+        .Some(bi) => torr.sys.push_json_str(mut out, bi),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"peer_connect_timeout_ms\":")
+    out.push_u64(c.peer_connect_timeout_ms)
+    out.push_str(",\"peer_read_write_timeout_ms\":")
+    out.push_u64(c.peer_read_write_timeout_ms)
+    out.push_str(",\"peer_request_window\":")
+    out.push_u64(c.peer_request_window)
+    out.push_str(",\"max_peers_per_torrent\":")
+    out.push_u64(c.max_peers_per_torrent)
+    out.push_str(",\"max_peers_total\":")
+    out.push_u64(c.max_peers_total)
+    out.push_str(",\"download_limit_bps\":")
+    match c.download_limit_bps {
+        .Some(dl) => out.push_u64(dl),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"upload_limit_bps\":")
+    match c.upload_limit_bps {
+        .Some(ul) => out.push_u64(ul),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"concurrent_init_limit\":")
+    out.push_u64(c.concurrent_init_limit)
+    out.push_str(",\"worker_threads\":")
+    out.push_u64(c.worker_threads)
+    out.push_str(",\"auto_inject_trackers\":")
+    out.push_str(if c.auto_inject_trackers { "true" } else { "false" })
+    out.push_str(",\"extra_trackers\":[")
+    for i in 0u64..c.extra_trackers.len() {
+        if i > 0u64 { out.push_byte(',') }
+        torr.sys.push_json_str(mut out, c.extra_trackers[i])
+    }
+    out.push_str("],\"stream_head_mib\":")
+    out.push_u64(c.stream_head_mib)
+    out.push_str(",\"stream_tail_mib\":")
+    out.push_u64(c.stream_tail_mib)
+    out.push_str(",\"stream_readahead_mib\":")
+    out.push_u64(c.stream_readahead_mib)
+    out.push_str(",\"stream_chunk_kib\":")
+    out.push_u64(c.stream_chunk_kib)
+    out.push_str(",\"stream_request_window\":")
+    out.push_u64(c.stream_request_window)
+    out.push_str(",\"default_player\":")
+    torr.sys.push_json_str(mut out, c.default_player)
+    out.push_str(",\"watch_dir\":")
+    match c.watch_dir {
+        .Some(wd) => torr.sys.push_json_str(mut out, wd),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"catalog_max_gb\":")
+    match c.catalog_max_gb {
+        .Some(cm) => out.push_u64(cm),
+        .None => out.push_str("null"),
+    }
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// JSON Schema field descriptors powering the Settings tab of the Astra Web UI.
+pub fn fields_json(home_dir: str) -> str {
+    let def_dir = torr.sys.expand_home_with("~/Downloads/torr", home_dir)
+    let out = std.bytes.Bytes.with_capacity(4096u64)
+    out.push_str("[{\"apply\":\"reload\",\"default\":")
+    torr.sys.push_json_str(mut out, def_dir)
+    out.push_str(",\"key\":\"download_dir\",\"schema\":{\"description\":\"Library folder. Each torrent gets its own subfolder.\",\"type\":\"string\"}},")
+    out.push_str("{\"apply\":\"restart\",\"default\":\"127.0.0.1:7878\",\"key\":\"api_bind\",\"schema\":{\"description\":\"Address of the HTTP API, web UI and MCP endpoint.\",\"type\":\"string\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":[],\"key\":\"api_allowed_hosts\",\"schema\":{\"description\":\"Extra host names the API answers to.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":51413,\"key\":\"listen_port\",\"schema\":{\"description\":\"Port for incoming peers. 0 picks a free one.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":true,\"key\":\"enable_tcp\",\"schema\":{\"description\":\"Peer connections over TCP.\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":false,\"key\":\"enable_utp\",\"schema\":{\"description\":\"Peer connections over uTP (UDP).\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":true,\"key\":\"enable_dht\",\"schema\":{\"description\":\"Find peers through the DHT. Needed for magnets without trackers.\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":true,\"key\":\"enable_lsd\",\"schema\":{\"description\":\"Find peers on the local network.\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":true,\"key\":\"enable_upnp\",\"schema\":{\"description\":\"Ask the router to forward listen_port.\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":null,\"key\":\"bind_interface\",\"schema\":{\"description\":\"Only use this network interface for torrent traffic.\",\"type\":[\"string\",\"null\"]}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":3000,\"key\":\"peer_connect_timeout_ms\",\"schema\":{\"description\":\"Give up on a connection attempt after this long.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":10000,\"key\":\"peer_read_write_timeout_ms\",\"schema\":{\"description\":\"Drop a peer that is silent for this long.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":128,\"key\":\"peer_request_window\",\"schema\":{\"description\":\"Outstanding 16 KiB requests per peer.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":80,\"key\":\"max_peers_per_torrent\",\"schema\":{\"description\":\"Most connected peers of one torrent.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":250,\"key\":\"max_peers_total\",\"schema\":{\"description\":\"Connected peers of all downloads together.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"download_limit_bps\",\"schema\":{\"description\":\"Download limit in bytes per second. Unset means unlimited.\",\"minimum\":0,\"type\":[\"integer\",\"null\"]}},")
+    out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"upload_limit_bps\",\"schema\":{\"description\":\"Upload limit in bytes per second. Unset means unlimited.\",\"minimum\":0,\"type\":[\"integer\",\"null\"]}},")
+    out.push_str("{\"apply\":\"reload\",\"default\":8,\"key\":\"concurrent_init_limit\",\"schema\":{\"description\":\"Torrents that may check their files at the same time.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"restart\",\"default\":1,\"key\":\"worker_threads\",\"schema\":{\"description\":\"Threads driving the network reactor.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":true,\"key\":\"auto_inject_trackers\",\"schema\":{\"description\":\"Add extra_trackers to new public torrents.\",\"type\":\"boolean\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":[\"udp://tracker.opentrackr.org:1337/announce\",\"udp://open.demonii.com:1337/announce\",\"udp://open.stealth.si:80/announce\",\"udp://tracker.torrent.eu.org:451/announce\",\"udp://exodus.desync.com:6969/announce\",\"udp://explodie.org:6969/announce\",\"udp://tracker.qu.ax:6969/announce\",\"udp://tracker-udp.gbitt.info:80/announce\"],\"key\":\"extra_trackers\",\"schema\":{\"description\":\"Trackers used by auto_inject_trackers.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":2,\"key\":\"stream_head_mib\",\"schema\":{\"description\":\"MiB fetched first from the start of a file being played.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":4,\"key\":\"stream_tail_mib\",\"schema\":{\"description\":\"MiB fetched first from the end of a file being played.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":32,\"key\":\"stream_readahead_mib\",\"schema\":{\"description\":\"MiB kept ahead of playback.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":256,\"key\":\"stream_chunk_kib\",\"schema\":{\"description\":\"Size of one read while serving a stream.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":32,\"key\":\"stream_request_window\",\"schema\":{\"description\":\"Requests per streaming peer.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":\"auto\",\"key\":\"default_player\",\"schema\":{\"description\":\"Player for stream and Open buttons.\",\"enum\":[\"auto\",\"iina\",\"vlc\",\"mpv\",\"browser\"],\"type\":\"string\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"watch_dir\",\"schema\":{\"description\":\"Watch directory for .torrent and .magnet files.\",\"type\":[\"string\",\"null\"]}},")
+    out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"catalog_max_gb\",\"schema\":{\"description\":\"Keep library below this many GB.\",\"minimum\":0,\"type\":[\"integer\",\"null\"]}}]")
+    std.bytes.Bytes.into_str_lossy(move out)
+}

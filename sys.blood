@@ -1,0 +1,535 @@
+namespace torr.sys
+
+@repr(C)
+@derive(Copy)
+pub struct Timeval {
+    pub tv_sec: i64 = 0i64
+    pub tv_usec: i64 = 0i64
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Rusage {
+    pub ru_utime: Timeval = Timeval {}
+    pub ru_stime: Timeval = Timeval {}
+    pub ru_maxrss: i64 = 0i64
+    pub ru_ixrss: i64 = 0i64
+    pub ru_idrss: i64 = 0i64
+    pub ru_isrss: i64 = 0i64
+    pub ru_minflt: i64 = 0i64
+    pub ru_majflt: i64 = 0i64
+    pub ru_nswap: i64 = 0i64
+    pub ru_inblock: i64 = 0i64
+    pub ru_oublock: i64 = 0i64
+    pub ru_msgsnd: i64 = 0i64
+    pub ru_msgrcv: i64 = 0i64
+    pub ru_nsignals: i64 = 0i64
+    pub ru_nvcsw: i64 = 0i64
+    pub ru_nivcsw: i64 = 0i64
+}
+
+pub shareable extern service OsExt {
+    fn getrusage(who: i32, mut usage: Rusage) -> i32 = "getrusage"
+    fn ftruncate(fd: i32, length: i64) -> i32 = "ftruncate"
+    fn if_nametoindex(ifname: std.ffi.CStr) -> u32 = "if_nametoindex"
+    fn setsid() -> i32 = "setsid"
+    fn cast_tls_connect(host: [u8], port: u16, timeout_ms: i32) -> i32 = "cast_tls_connect"
+    fn cast_tls_send(handle: i32, buf: [u8], timeout_ms: i32) -> i32 = "cast_tls_send"
+    fn cast_tls_recv_exact(handle: i32, mut buf: [u8], timeout_ms: i32) -> i32 = "cast_tls_recv_exact"
+    fn cast_tls_close(handle: i32) = "cast_tls_close"
+    fn cast_local_network_check(host: [u8], port: u16, timeout_ms: i32) -> i32 = "cast_local_network_check"
+    fn cast_local_ipv4_for(peer_ip: [u8], mut out_buf: [u8]) -> i32 = "cast_local_ipv4_for"
+    fn cast_disk_free_bytes(path: [u8]) -> u64 = "cast_disk_free_bytes"
+    fn cast_file_allocated_bytes(path: [u8]) -> u64 = "cast_file_allocated_bytes"
+    fn cast_discover_json(mut out_buf: [u8], timeout_ms: i32) -> i32 = "cast_discover_json"
+    fn unix_listen(path: [u8]) -> i32 = "unix_listen"
+    fn unix_accept_nb(lfd: i32) -> i32 = "unix_accept_nb"
+    fn unix_connect(path: [u8]) -> i32 = "unix_connect"
+    fn cast_kill_pgroup(pid: i32) = "cast_kill_pgroup"
+    fn cast_pid_alive(pid: i32) -> i32 = "cast_pid_alive"
+    fn cast_trash_path(path: [u8]) -> i32 = "cast_trash_path"
+    fn cast_power_stay_awake(enable: i32) = "cast_power_stay_awake"
+}
+
+/// Default owner-only Unix domain socket path (`~/.local/state/torr/torr.sock`, zero open TCP ports!).
+pub fn default_sock_path(home_dir: str) -> str {
+    if home_dir.is_empty() { "/tmp/torr.sock" } else { "$home_dir/.local/state/torr/torr.sock" }
+}
+
+pub fn unix_listen_path(path: str) -> i32 needs { OsExt } {
+    let raw: [u8] = path
+    OsExt.unix_listen(raw)
+}
+
+pub fn unix_connect_path(path: str) -> i32 needs { OsExt } {
+    let raw: [u8] = path
+    OsExt.unix_connect(raw)
+}
+
+/// Passive mDNS discovery of Chromecast devices on LAN via macOS mDNSResponder (zero Cast traffic!).
+pub fn discover_cast_devices_json(timeout_ms: i32) -> str needs { OsExt } {
+    let out = std.bytes.Bytes.zeroed(16384u64)
+    let n = OsExt.cast_discover_json(mut out.slice_mut(0u64, 16384u64), timeout_ms)
+    if n <= 0i32 {
+        return "{\"devices\":[]}"
+    }
+    std.text.from_utf8_lossy(out.view_range(0u64, n.to_u64()))
+}
+
+/// Available bytes on the filesystem containing `path` (0 on error).
+pub fn disk_free_bytes(path: str) -> u64 needs { OsExt } {
+    let raw: [u8] = path
+    OsExt.cast_disk_free_bytes(raw)
+}
+
+/// Physical bytes allocated on disk for `path` (`st_blocks * 512`), used to detect sparse unfinished files.
+pub fn file_allocated_bytes(path: str) -> u64 needs { OsExt } {
+    let raw: [u8] = path
+    OsExt.cast_file_allocated_bytes(raw)
+}
+
+/// Determine this machine's local LAN IPv4 address routing to `peer_ip` (sends zero packets).
+pub fn local_ipv4_for(peer_ip: str) -> Option<str> needs { OsExt } {
+    let out = std.bytes.Bytes.zeroed(64u64)
+    let raw: [u8] = peer_ip
+    let n = OsExt.cast_local_ipv4_for(raw, mut out.slice_mut(0u64, 64u64))
+    if n <= 0i32 {
+        return .None
+    }
+    .Some(std.text.from_utf8_lossy(out.view_range(0u64, n.to_u64())))
+}
+
+/// Open a native macOS Network.framework TLS connection to `host:port` (accepting LAN device self-signed certs).
+pub fn cast_tls_open(host: str, port: u16, timeout_ms: i32) -> i32 needs { OsExt } {
+    let raw: [u8] = host
+    OsExt.cast_tls_connect(raw, port, timeout_ms)
+}
+
+/// Check macOS Local Network privacy without sending packets: 1=allowed, 0=denied, -1=unknown.
+pub fn local_network_perm(peer_ip: str, port: u16) -> i32 needs { OsExt } {
+    let raw: [u8] = peer_ip
+    OsExt.cast_local_network_check(raw, port, 600i32)
+}
+
+/// Move a file or folder safely to macOS Trash via NSFileManager (returns true on success).
+pub fn trash_path(path: str) -> bool needs { OsExt } {
+    let raw: [u8] = path
+    OsExt.cast_trash_path(raw) == 1i32
+}
+
+/// Prevent system idle sleep while actively casting media to a TV.
+pub fn set_stay_awake(enable: bool) needs { OsExt } {
+    OsExt.cast_power_stay_awake(if enable { 1i32 } else { 0i32 })
+}
+
+/// Process CPU time (user + system) in seconds.
+pub fn cpu_secs() -> f64 needs { OsExt } {
+    let ru = Rusage {}
+    let _ = OsExt.getrusage(0i32, mut ru)
+    let u = ru.ru_utime.tv_sec.to_f64() + ru.ru_utime.tv_usec.to_f64() / 1_000_000.0
+    let s = ru.ru_stime.tv_sec.to_f64() + ru.ru_stime.tv_usec.to_f64() / 1_000_000.0
+    u + s
+}
+
+/// Peak resident set size in bytes (macOS reports bytes directly).
+pub fn peak_rss_bytes() -> u64 needs { OsExt } {
+    let ru = Rusage {}
+    let _ = OsExt.getrusage(0i32, mut ru)
+    if ru.ru_maxrss > 0i64 { ru.ru_maxrss.to_u64() } else { 0u64 }
+}
+
+/// Truncate or extend an open file descriptor to `length` bytes.
+pub fn ftruncate_fd(fd: i32, length: u64) -> bool needs { OsExt } {
+    OsExt.ftruncate(fd, length.to_i64()) == 0i32
+}
+
+/// Enable TCP_NODELAY and tune socket buffers for high-throughput loopback and WAN links.
+pub fn tune_tcp_socket(raw_fd: i32, rcvbuf: i32, sndbuf: i32) needs { std.os.Libc } {
+    let one = std.os.SockOpt { value: 1i32 }
+    let _ = try { std.os.Libc.setsockopt(raw_fd, std.os.IPPROTO_TCP, std.os.TCP_NODELAY, one, 4u32)?; 0i32 } catch { _ => 0i32 }
+    if rcvbuf > 0i32 {
+        let opt = std.os.SockOpt { value: rcvbuf }
+        let _ = try { std.os.Libc.setsockopt(raw_fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF, opt, 4u32)?; 0i32 } catch { _ => 0i32 }
+    }
+    if sndbuf > 0i32 {
+        let opt = std.os.SockOpt { value: sndbuf }
+        let _ = try { std.os.Libc.setsockopt(raw_fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF, opt, 4u32)?; 0i32 } catch { _ => 0i32 }
+    }
+}
+
+/// Hint macOS kernel sequential read-ahead on an open file descriptor (`F_RDAHEAD = 45`).
+pub fn enable_rdahead(raw_fd: i32) needs { std.os.Libc } {
+    let _ = try { std.os.Libc.fcntl(raw_fd, 45i32, 1i32)?; 0i32 } catch { _ => 0i32 }
+}
+
+/// 20-byte BitTorrent SHA-1 info hash.
+@derive(Copy, Eq)
+pub struct InfoHash {
+    pub bytes: [u8; 20]
+}
+
+pub fn InfoHash.zero() -> InfoHash {
+    InfoHash { bytes: [0u8; 20] }
+}
+
+pub fn InfoHash.to_hex(h: InfoHash) -> str {
+    std.enc.hex_str(h.bytes)
+}
+
+pub fn InfoHash.short8(h: InfoHash) -> str {
+    let full = h.to_hex()
+    full[0..8].clone()
+}
+
+pub fn InfoHash.from_hex(s: str) -> Option<InfoHash> {
+    if s.len() != 40u64 {
+        return .None
+    }
+    let out: [u8; 20] = [0u8; 20]
+    let ok = try {
+        let n = std.enc.hex_decode(s, mut out)?
+        n == 20u64
+    } catch {
+        _ => false,
+    }
+    if ok { .Some(InfoHash { bytes: out }) } else { .None }
+}
+
+/// Decode 32-character RFC 4648 base32 (used in older magnet links) into a 20-byte InfoHash.
+pub fn InfoHash.from_base32(s: str) -> Option<InfoHash> {
+    if s.len() != 32u64 {
+        return .None
+    }
+    let out: [u8; 20] = [0u8; 20]
+    let bitbuf: u64 = 0u64
+    let bits: u64 = 0u64
+    let oi: u64 = 0u64
+    let raw: [u8] = s
+    for i in 0u64..32u64 {
+        let c = raw[i]
+        let val: u64 = if c >= 'A' && c <= 'Z' {
+            (c - 'A').to_u64()
+        } else if c >= 'a' && c <= 'z' {
+            (c - 'a').to_u64()
+        } else if c >= '2' && c <= '7' {
+            (c - '2').to_u64() + 26u64
+        } else {
+            return .None
+        }
+        bitbuf = (bitbuf << 5u64) | val
+        bits += 5u64
+        if bits >= 8u64 {
+            bits -= 8u64
+            out[oi] = ((bitbuf >> bits) & 255u64).to_u8()
+            oi += 1u64
+        }
+    }
+    if oi == 20u64 { .Some(InfoHash { bytes: out }) } else { .None }
+}
+
+pub fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { '0' + n } else { 'a' + (n - 10u8) }
+}
+
+/// Percent-encode arbitrary bytes for BitTorrent HTTP tracker queries (`info_hash`, `peer_id`).
+pub fn percent_encode_raw(data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(data.len() * 3u64)
+    for i in 0u64..data.len() {
+        let b = data[i]
+        let safe = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+        if safe {
+            out.push_byte(b)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex_nibble(b >> 4u8))
+            out.push_byte(hex_nibble(b & 15u8))
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn hex_val(b: u8) -> i32 {
+    if b >= '0' && b <= '9' {
+        (b - '0').to_i32()
+    } else if b >= 'a' && b <= 'f' {
+        (b - 'a').to_i32() + 10i32
+    } else if b >= 'A' && b <= 'F' {
+        (b - 'A').to_i32() + 10i32
+    } else {
+        -1i32
+    }
+}
+
+/// Percent-decode a URL query value (`+` treated as space when `plus_space` is true).
+pub fn percent_decode(s: str, plus_space: bool) -> str {
+    let raw: [u8] = s
+    let n = raw.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw[i]
+        if plus_space && b == '+' {
+            out.push_byte(' ')
+            i += 1u64
+        } else if b == '%' && i + 2u64 < n {
+            let hi = hex_val(raw[i + 1u64])
+            let lo = hex_val(raw[i + 2u64])
+            if hi >= 0i32 && lo >= 0i32 {
+                out.push_byte(((hi << 4i32) | lo).to_u8())
+                i += 3u64
+            } else {
+                out.push_byte(b)
+                i += 1u64
+            }
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Parse an IPv4 dotted-quad string like `"127.0.0.1"` into a `u32` host-order address.
+pub fn parse_ipv4(s: str) -> Option<u32> {
+    let parts = s.split(".")
+    if parts.len() != 4u64 {
+        return .None
+    }
+    let acc: u32 = 0u32
+    for i in 0u64..4u64 {
+        let p = parts[i]
+        if p.is_empty() || p.len() > 3u64 {
+            return .None
+        }
+        let v = try { std.num.parse_u64(p)? } catch { _ => return .None }
+        if v > 255u64 {
+            return .None
+        }
+        acc = (acc << 8u32) | v.to_u32()
+    }
+    .Some(acc)
+}
+
+pub fn format_ipv4(ip: u32) -> str {
+    let a = (ip >> 24u32) & 255u32
+    let b = (ip >> 16u32) & 255u32
+    let c = (ip >> 8u32) & 255u32
+    let d = ip & 255u32
+    "$a.$b.$c.$d"
+}
+
+pub fn is_loopback_v4(ip: u32) -> bool {
+    ((ip >> 24u32) & 255u32) == 127u32
+}
+
+/// Parsed `host:port` endpoint.
+pub struct HostPort {
+    pub host: str
+    pub port: u16
+}
+
+pub fn parse_host_port(s: str, default_port: u16) -> Option<HostPort> {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let colon = try { trimmed.find(":")? } catch { _ => trimmed.len() }
+    if colon == trimmed.len() {
+        return .Some(HostPort { host: trimmed.clone(), port: default_port })
+    }
+    let host = trimmed[0..colon].clone()
+    let port_str = trimmed[(colon + 1u64)..trimmed.len()]
+    let p = try { std.num.parse_u64(port_str)? } catch { _ => return .None }
+    if p > 65535u64 {
+        return .None
+    }
+    .Some(HostPort { host, port: p.to_u16() })
+}
+
+/// Parsed URL (`scheme://host[:port][/path[?query]]`).
+pub struct ParsedUrl {
+    pub scheme: str
+    pub host: str
+    pub port: u16
+    pub path_and_query: str
+}
+
+pub fn parse_url(raw: str) -> Option<ParsedUrl> {
+    let s = raw.trim()
+    let sep = try { s.find("://")? } catch { _ => return .None }
+    let scheme = ascii_lower(s[0..sep].clone())
+    let rest = s[(sep + 3u64)..s.len()]
+    let slash = try { rest.find("/")? } catch { _ => rest.len() }
+    let authority = rest[0..slash].clone()
+    let path_and_query = if slash < rest.len() {
+        rest[slash..rest.len()].clone()
+    } else {
+        "/"
+    }
+    let def_port: u16 = if scheme == "https" { 443u16 } else if scheme == "http" { 80u16 } else { 0u16 }
+    let .Some(hp) = parse_host_port(authority, def_port) else { return .None }
+    if hp.port == 0u16 {
+        return .None
+    }
+    .Some(ParsedUrl { scheme, host: hp.host, port: hp.port, path_and_query })
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Push a JSON-escaped string including surrounding quotes into `out`.
+pub fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let raw: [u8] = s
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b < 32u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex_nibble(b >> 4u8))
+            out.push_byte(hex_nibble(b & 15u8))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+}
+
+/// Format an `f64` rounded to 2 decimal places (always finite, e.g. `12.34`).
+pub fn format_f64_2(v: f64) -> str {
+    if v != v {
+        return "0.0"
+    }
+    let neg = v < 0.0
+    let mag = if neg { -v } else { v }
+    let scaled = (mag * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100u64
+    let frac = scaled % 100u64
+    let sign = if neg && scaled > 0u64 { "-" } else { "" }
+    if frac < 10u64 {
+        "$sign$whole.0$frac"
+    } else {
+        "$sign$whole.$frac"
+    }
+}
+
+/// Expand leading `~/` using an explicit `home` directory string (thread-safe).
+pub fn expand_home_with(p: str, home: str) -> str {
+    if p == "~" {
+        return if home.is_empty() { p.clone() } else { home.clone() }
+    }
+    if p.starts_with("~/") && !home.is_empty() {
+        let tail = p[1..p.len()]
+        return "$home$tail"
+    }
+    p.clone()
+}
+
+/// Expand leading `~/` using `$HOME`.
+pub fn expand_home(p: str) -> str needs { std.sys.Env } {
+    expand_home_with(p, std.sys.Env.var("HOME") ?? "")
+}
+
+/// Sanitize a torrent name into a safe single directory slug component.
+pub fn slug_name(name: str) -> str {
+    let raw: [u8] = name
+    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 64u64))
+    let prev_dash = true
+    for i in 0u64..raw.len() {
+        if out.len() >= 64u64 {
+            break
+        }
+        let b = raw[i]
+        let lower = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') {
+            out.push_byte(lower)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte('-')
+            prev_dash = true
+        }
+    }
+    while out.len() > 0u64 && out.byte(out.len() - 1u64) == '-' {
+        out.truncate(out.len() - 1u64)
+    }
+    if out.is_empty() {
+        "torrent"
+    } else {
+        std.bytes.Bytes.into_str_lossy(move out)
+    }
+}
+
+/// Generate a 20-byte BitTorrent peer_id (`-TB0023-<12 random bytes>`).
+pub fn make_peer_id() -> [u8; 20] needs { std.sys.Random } {
+    let id: [u8; 20] = [0u8; 20]
+    let prefix = b"-TB0023-"
+    for i in 0u64..8u64 {
+        id[i] = prefix[i]
+    }
+    let rnd = try { std.sys.Random.bytes(12u64)? } catch { _ => Vec.filled<u8>(12u64, 0x42u8) }
+    for i in 0u64..12u64 {
+        if i < rnd.len() {
+            id[8u64 + i] = rnd[i]
+        }
+    }
+    id
+}
+
+/// Current UTC timestamp formatted as RFC 3339 (`2026-12-26T04:30:00Z`).
+pub fn now_rfc3339() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    let dt = std.time.utc(ts)
+    let out = ""
+    std.time.push_date(mut out, dt.date)
+    out.push("T")
+    std.time.push_time(mut out, dt.time)
+    out.push("Z")
+    out
+}
+
+/// Current UTC Unix timestamp in whole seconds (0 if system clock predates epoch).
+pub fn now_unix_secs() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0i64 { (ns / 1_000_000_000i64).to_u64() } else { 0u64 }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn read_u32_be(buf: [u8], at: u64) -> u32 {
+    (buf[at].to_u32() << 24u32)
+        | (buf[at + 1u64].to_u32() << 16u32)
+        | (buf[at + 2u64].to_u32() << 8u32)
+        | buf[at + 3u64].to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn read_u16_be(buf: [u8], at: u64) -> u16 {
+    (buf[at].to_u16() << 8u16) | buf[at + 1u64].to_u16()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn read_u64_be(buf: [u8], at: u64) -> u64 {
+    (read_u32_be(buf, at).to_u64() << 32u64) | read_u32_be(buf, at + 4u64).to_u64()
+}

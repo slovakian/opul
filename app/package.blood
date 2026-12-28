@@ -1,0 +1,30 @@
+Package {
+    name: "torr_app"
+    entry: "torr_app.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "motion", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "unix_connect",
+            "pick_media_file",
+            "wake_pipe_open",
+            "wake_pipe_signal",
+            "wake_pipe_drain",
+            "wake_pipe_close",
+            "read_clipboard_native",
+            "open_local_network_settings",
+            "bt_*",
+        ]
+        common: Link {
+            c_sources: ["unix_ipc.c"]
+        }
+        macos: Link {
+            c_sources: ["mac_bridge.m"]
+            c_flags: ["-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Foundation", "ServiceManagement", "AVFoundation", "AVKit", "MediaPlayer", "CoreMedia"]
+        }
+    }
+}

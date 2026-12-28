@@ -1,0 +1,450 @@
+/// Opul Desktop state models, navigation views, and message protocol (`app/model.blood`).
+namespace torr_app
+
+/// Top-level sidebar navigation destinations.
+@derive(Copy, Eq)
+pub enum NavView {
+    Downloads   // All active transfers + quick-add bar
+    InProgress  // Only active/downloading/paused transfers
+    Library     // Downloaded catalog items
+}
+
+/// Content-kind filter selectable from the sidebar.
+@derive(Copy, Eq)
+pub enum KindFilter {
+    All
+    Video
+    Audio
+    Books
+    Files
+}
+
+pub struct TransferItem {
+    pub info_hash: str
+    pub name: str
+    pub state: str
+    pub content_kind: str
+    pub format_label: str
+    pub output_folder: str
+    pub file_count: u64
+    pub paused: bool
+    pub progress_pct: f64
+    pub download_bps: u64
+    pub total_bytes: u64
+    pub eta_secs: u64
+}
+
+pub struct CastDeviceItem {
+    pub name: str
+    pub ip: str
+    pub port: u64
+    pub protocol: str
+    pub status: str
+    pub busy: bool
+}
+
+pub struct LibraryItem {
+    pub info_hash: str
+    pub name: str
+    pub content_kind: str
+    pub format_label: str
+    pub file_count: u64
+    pub total_bytes: u64
+    pub downloaded_bytes: u64
+    pub completed: bool
+    pub pinned: bool
+    pub dir: str
+    pub main_file: str
+}
+
+pub struct CastSubItem {
+    pub id: u64
+    pub name: str
+    pub language: str
+}
+
+pub struct CastAudioItem {
+    pub ord: u64
+    pub codec: str
+    pub channels: u64
+    pub language: str
+    pub title: str
+}
+
+pub struct CastChapterItem {
+    pub start: f64
+    pub end: f64
+    pub title: str
+}
+
+pub struct LastCastSnap {
+    pub available: bool
+    pub title: str
+    pub device_name: str
+    pub current_time: f64
+    pub duration: f64
+}
+
+pub struct ThumbCacheEntry {
+    pub bucket: u64
+    pub rgba: Vec<u8>
+}
+
+pub struct ThumbReqState {
+    pub seq: u64
+    pub bucket: u64
+    pub title: str
+}
+
+pub struct CastSnap {
+    pub active: bool
+    pub device: str
+    pub device_ip: str
+    pub title: str
+    pub state: str
+    pub current_time: f64
+    pub duration: f64
+    pub hls_base: f64
+    pub hls_end: f64
+    pub streaming: bool
+    pub sub_count: u64
+    pub active_sub: u64
+    pub sub_offset: f64
+    pub sub_scale: f64
+    pub subtitles: Vec<CastSubItem>
+    pub audio_tracks: Vec<CastAudioItem>
+    pub active_audio: u64
+    pub audio_passthrough: bool
+    pub chapters: Vec<CastChapterItem>
+    pub airplay: bool
+    pub media_url: str
+    pub next_episode_title: str
+    pub next_episode_path: str
+    pub next_episode_torrent: str
+    pub next_episode_file_index: Option<u64>
+}
+
+pub struct CmdKEntry {
+    pub icon: str
+    pub title: str
+    pub subtitle: str
+    pub kind: str       // "transfer" | "library" | "tv" | "mac" | "action"
+    pub arg1: str
+    pub arg2: str
+    pub arg3: str
+    pub port: u64
+    pub busy: bool
+    pub score: u64
+}
+
+pub enum WorkerJob {
+    Startup
+    ScanTvs { notify: bool }
+    SyncLibrary
+    LaunchSource { source: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayTransfer { hash: str, content_kind: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayFile { path: str, content_kind: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    PlayNextEpisode { torrent_id: str, file_index: Option<u64>, file_path: str, target_ip: str, target_name: str, target_port: u64, target_proto: str }
+    ResumeLastCast
+    PinLibraryItem { dir: str, pinned: bool }
+    TogglePause { hash: str, paused: bool }
+    RemoveTransfer { hash: str, delete_files: bool }
+    CastControl { action: str, val: f64, seek_seq: u64 }
+    CastSubtitle { track_id: u64 }
+    CastAudio { ord: u64, passthrough: bool }
+    CastSubOffset { delta: f64, reset: bool }
+    CastSubScale { scale: f64 }
+    AirPlaySync { current_time: f64, duration: f64, state: str }
+    OpenPath { path: str }
+    CheckPermissions { ip: str }
+    StopDaemonForRelaunch
+    Shutdown
+}
+
+pub enum WorkerEvent {
+    FastSync { online: bool, dl_bps: u64, transfers: Vec<TransferItem> }
+    CastSync { snap: CastSnap, from_action: bool }
+    LastCastSync { last: LastCastSnap }
+    LibrarySync { download_dir: str, items: Vec<LibraryItem> }
+    TvsSync { devices: Vec<CastDeviceItem>, notify: bool }
+    PermissionsSync { local_net_denied: bool, force: bool }
+    ThumbReady { title: str, bucket: u64, rgba: Vec<u8>, unbuffered: bool }
+    ReadyToRelaunch
+    ActionDone { msg: str, is_err: bool }
+}
+
+pub struct AppState {
+    pub sock_path: str
+    pub daemon_online: bool
+    pub is_light: bool
+    pub sidebar_open: bool
+    pub nav: NavView
+    pub kind_filter: KindFilter
+    pub search_field: ui.TextField
+    pub show_add_bar: bool
+    pub app_icon_id: ui.ImageId
+    pub app_icon_rgba: Vec<u8>
+    pub app_icon_uploaded: bool
+
+    pub local_net_denied: bool
+    pub perm_dismissed: bool
+    pub perm_deny_streak: u64
+    pub perm_opened_settings: bool
+    pub perm_denied_polls: u64
+    pub drop_hovering: bool
+    pub reduce_motion: bool
+    pub login_status: u64        // 0=off, 1=enabled, 2=requires_approval, 3=unavailable
+    pub status_handle: u64
+    pub last_menu_sig: str
+    pub want_quit: bool
+
+    pub cmdk_open: bool
+    pub cmdk_field: ui.TextField
+    pub cmdk_selected: u64
+    pub download_dir: str
+    pub input_field: ui.TextField
+    pub show_output_menu: bool
+    pub show_cc_menu: bool
+    pub scanning_tvs: bool
+    pub user_picked_output: bool
+    pub target_ip: str           // empty = This Mac; "airplay" = native macOS AirPlay
+    pub target_name: str
+    pub target_port: u64
+    pub target_proto: str        // "" | "chromecast" | "airplay"
+    pub target_busy: bool
+    pub target_status: str
+    pub allow_busy_tv: bool
+
+    pub dl_bps: u64
+    pub transfers: Vec<TransferItem>
+    pub devices: Vec<CastDeviceItem>
+    pub library: Vec<LibraryItem>
+    pub last_cast: LastCastSnap
+
+    pub cast_active: bool
+    pub cast_device: str
+    pub cast_device_ip: str
+    pub cast_title: str
+    pub cast_state: str
+    pub cast_time: f64
+    pub cast_duration: f64
+    pub cast_hls_base: f64
+    pub cast_hls_end: f64
+    pub cast_streaming: bool
+    pub cast_sub_count: u64
+    pub cast_active_sub: u64
+    pub cast_sub_offset: f64
+    pub cast_sub_scale: f64
+    pub cast_subtitles: Vec<CastSubItem>
+    pub cast_audio_tracks: Vec<CastAudioItem>
+    pub cast_active_audio: u64
+    pub cast_audio_passthrough: bool
+    pub cast_chapters: Vec<CastChapterItem>
+    pub cast_airplay: bool
+    pub cast_airplay_url: str
+    pub cast_airplay_ext: bool
+    pub cast_airplay_sync_tick: u64
+    pub cast_next_title: str
+    pub cast_next_path: str
+    pub cast_next_torrent: str
+    pub cast_next_file_idx: Option<u64>
+    pub last_pre_seek_secs: Option<f64>
+    pub cast_optimistic_until_ns: u64
+    pub pending_seek_secs: Option<f64>
+    pub seek_settle_ticks: u64
+
+    pub scrub_hovering: bool
+    pub scrub_dragging: bool
+    pub scrub_pre_drag_secs: f64
+    pub scrub_hover_secs: f64
+    pub scrub_hover_ratio: f32
+    pub scrub_track_x: f32
+    pub scrub_track_y: f32
+    pub scrub_track_w: f32
+    pub thumb_img_id: ui.ImageId
+    pub thumb_rgba: Vec<u8>
+    pub thumb_dirty: bool
+    pub thumb_release_needed: bool
+    pub thumb_has_frame: bool
+    pub thumb_unbuffered: bool
+    pub thumb_shown_bucket: u64
+    pub thumb_req_bucket: u64
+    pub thumb_cache_title: str
+    pub thumb_cache: Vec<ThumbCacheEntry>
+
+    pub busy_action: str
+    pub confirm_remove: str
+    pub toast_msg: str
+    pub toast_is_err: bool
+    pub toast_ticks: u64
+}
+
+pub enum Msg {
+    WorkerReady
+    UiTick
+    SeekDebounce
+    SelectNav { nav: NavView }
+    SelectKind { kind: KindFilter }
+    ToggleSidebar
+    SetTheme { is_light: bool }
+    ToggleTheme
+    ToggleAddBar
+    SearchEdit { change: ui.FieldChange }
+    ClearSearch
+    ToggleOutputMenu
+    CloseOutputMenu
+    ToggleCcMenu
+    CloseCcMenu
+    SelectMac
+    SelectAirPlay
+    SelectTv { ip: str, name: str, port: u64, proto: str, busy: bool, status: str }
+    OpenAirPlayPicker
+    ToggleAllowBusy
+    ScanDevices
+    FieldEdit { change: ui.FieldChange }
+    PasteAndWatch
+    OpenFilePicker
+    WatchInput
+    ResumeLastCast
+    WatchTransfer { hash: str, content_kind: str }
+    RevealPath { path: str, select_file: bool }
+    TogglePause { hash: str, paused: bool }
+    AskRemove { hash: str }
+    ConfirmRemove { hash: str, delete_files: bool }
+    CancelRemove
+    WatchLibrary { hash: str, file_path: str, dir_path: str, content_kind: str }
+    TogglePinLibrary { dir: str, pinned: bool }
+    OpenDownloadsFolder
+    CastControl { action: str, val: f64 }
+    CastScrub { secs: f32 }
+    ScrubMove { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubLeave
+    ScrubDown { secs: f64, ratio: f32, tx: f32, ty: f32, tw: f32 }
+    ScrubUp { secs: f64, ratio: f32 }
+    ScrubCancel
+    CastTogglePlayPause
+    CastSeekDelta { delta: f64 }
+    CastUndoSeek
+    CastJumpTenth { tenth: u64 }
+    CastChapterJump { dir: i64 }
+    CastPlayNext
+    CastSubtitleToggle
+    CastSubtitleSelect { track_id: u64 }
+    CastSubOffset { delta: f64, reset: bool }
+    CastSubScale { scale: f64 }
+    CastAudioSelect { ord: u64 }
+    CastAudioPassthroughToggle
+    OpenLocalNetSettings
+    DismissPermBanner
+    RelaunchApp
+    ToggleLoginItem
+    ToggleCmdK
+    CloseCmdK
+    CmdKFieldEdit { change: ui.FieldChange }
+    CmdKMove { delta: i64 }
+    CmdKRunSelected
+    CmdKRunIdx { idx: u64 }
+    DismissAll
+    DismissToast
+}
+
+// ============================================================================
+// Pure Domain Helpers
+// ============================================================================
+
+pub fn is_castable_kind(kind: str) -> bool {
+    kind == "video" || kind == "audio"
+}
+
+pub fn matches_kind_filter(filter: KindFilter, content_kind: str) -> bool {
+    match filter {
+        .All => true,
+        .Video => content_kind == "video",
+        .Audio => content_kind == "audio",
+        .Books => content_kind == "book" || content_kind == "comic",
+        .Files => content_kind != "video" && content_kind != "audio" && content_kind != "book" && content_kind != "comic",
+    }
+}
+
+pub fn is_transfer_in_progress(t: TransferItem) -> bool {
+    !(t.state == "seeding" || t.progress_pct >= 99.9)
+}
+
+pub fn is_our_cast_target(st: AppState) -> bool {
+    if st.cast_active && (st.cast_device == st.target_name || (!st.cast_device_ip.is_empty() && st.cast_device_ip == st.target_ip)) {
+        return true
+    }
+    st.target_status.starts_with("Casting:") || st.target_status == "Default Media Receiver"
+}
+
+pub fn trunc_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let raw: [u8] = s
+    let cut = max_bytes
+    while cut > 0u64 && (raw[cut] & 0xC0u8) == 0x80u8 {
+        cut -= 1u64
+    }
+    "${s[0..cut]}..."
+}
+
+pub fn fmt_eta(secs: u64) -> str {
+    if secs == 0u64 { return "" }
+    if secs < 60u64 { return "${secs}s left" }
+    let m = secs / 60u64
+    if m < 60u64 { return "${m}m left" }
+    let h = m / 60u64
+    let rem_m = m % 60u64
+    "${h}h ${rem_m}m left"
+}
+
+pub fn kind_icon_name(kind: str) -> str {
+    if kind == "video" { "film" }
+    else if kind == "audio" { "music.note" }
+    else if kind == "book" { "book.closed" }
+    else if kind == "comic" { "photo.stack" }
+    else if kind == "resolving" { "arrow.down.circle" }
+    else { "doc.zipper" }
+}
+
+pub fn kind_badge_text(kind: str, format_label: str, file_count: u64) -> str {
+    let base = if !format_label.is_empty() {
+        format_label.clone()
+    } else if kind == "video" {
+        "VIDEO"
+    } else if kind == "audio" {
+        "AUDIO"
+    } else if kind == "book" {
+        "BOOK"
+    } else if kind == "comic" {
+        "COMIC"
+    } else if kind == "resolving" {
+        ""
+    } else {
+        "FILES"
+    }
+    if base.is_empty() { return "" }
+    if file_count > 1u64 { "$base · $file_count files" } else { base }
+}
+
+pub fn kind_done_verb(kind: str) -> str {
+    if kind == "video" { "Ready to watch" }
+    else if kind == "audio" { "Ready to listen" }
+    else if kind == "book" { "Ready to read" }
+    else if kind == "comic" { "Ready to read" }
+    else { "Downloaded" }
+}
+
+pub fn infer_local_kind(path: str) -> str {
+    let low = torr_app.ipc.ascii_lower(path)
+    if low.ends_with(".mp4") || low.ends_with(".mkv") || low.ends_with(".webm") || low.ends_with(".mov") || low.ends_with(".m4v") || low.ends_with(".avi") {
+        "video"
+    } else if low.ends_with(".mp3") || low.ends_with(".flac") || low.ends_with(".m4a") || low.ends_with(".m4b") || low.ends_with(".wav") || low.ends_with(".ogg") || low.ends_with(".opus") {
+        "audio"
+    } else if low.ends_with(".epub") || low.ends_with(".pdf") || low.ends_with(".mobi") || low.ends_with(".azw3") {
+        "book"
+    } else if low.ends_with(".cbz") || low.ends_with(".cbr") || low.ends_with(".cb7") {
+        "comic"
+    } else {
+        "files"
+    }
+}

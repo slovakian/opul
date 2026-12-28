@@ -1,0 +1,3548 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>torr</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2032%2032%22%20fill%3D%22none%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Cpath%20fill%3D%22%23FF4D5A%22%20d%3D%22M2%202%2028%202%2022%208H2Z%22/%3E%3Cpath%20fill%3D%22%23E53946%22%20d%3D%22M12%2010%2020%2010%2012%2030H4Z%22/%3E%3Cpath%20fill%3D%22%23FF4D5A%22%20d%3D%22M23%2010%2032%2016%2015%2028Z%22/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg:#0b0c0f;--panel:#121419;--high:#191c23;--line:#282b32;--hair:#24272e;
+  --ink:#f5f6f8;--dim:#adb2be;--muted:#9299a8;--accent:#ff4d5a;--mint:#46dbab;
+  --danger:#ff7b86;--blue:#91bdfa;--gold:#efbc77;--radius:12px;--gap:clamp(22px,4vw,64px);
+  --signal:#e53946;--mono:"SFMono-Regular","SF Mono",Menlo,ui-monospace,monospace;
+  --nav-height:0px;--remote-height:0px;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,textarea,select{font:inherit;color:inherit;font-variant-numeric:inherit}
+button,input,textarea,select,dialog,h1,h2,h3,p,dl,dd{margin:0}
+button{padding:0;border:0;background:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;font-weight:500;border-radius:8px;transition:background-color .14s,color .14s,filter .14s}
+button:active:not(:disabled){filter:brightness(.88)}
+button:disabled{cursor:default;opacity:.48}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input,select,textarea{min-width:0;border:1px solid #373a42;background:#0f1116;border-radius:8px;padding:8px 12px}
+input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px;cursor:pointer}
+input::placeholder,textarea::placeholder{color:var(--muted);opacity:1}
+button svg,.icon{display:block;flex:none}
+h1{font-size:23px;letter-spacing:-.7px;line-height:1.3;font-weight:650}
+h2{font-size:17px;letter-spacing:-.3px;font-weight:620}
+h3{font-size:15px;font-weight:600}
+p{color:var(--dim);overflow-wrap:anywhere}
+.dim{color:var(--dim)}
+.soft{color:var(--muted)}
+.success{color:var(--mint)}
+.warning{color:var(--gold)}
+.bad{color:var(--danger)}
+.row,.btn,.icon-btn,.stat-label,.brand,.actions,.tools,.bar,.status,.meta,.state,.sheet-head,.tabs,.tag,.mini{display:flex;align-items:center}
+.row,.tools,.mini{gap:8px}
+.wrap{width:min(1152px,100% - 2 * var(--gap));margin:auto}
+.grow{min-width:0;flex:1}
+.clip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.btn{padding:0 14px;height:36px;justify-content:center;border:1px solid #353840;background:linear-gradient(#272a32,#21242b);box-shadow:inset 0 1px 0 #ffffff08,0 1px 3px #0002;font-size:13px;font-weight:550;letter-spacing:-.1px}
+.btn:hover,.primary:hover{filter:brightness(1.13)}
+.primary{background:linear-gradient(#ed4452,#da303f);color:white;border-color:#f15964;box-shadow:inset 0 1px 0 #ffffff30,0 1px 5px #0003;font-weight:650}
+.danger{background:#a12c35;border-color:#cf4148;color:white}
+.icon-btn{width:34px;height:34px;flex:none;color:#afb5c1}
+.icon-btn:hover,.quiet:hover,.tabs button:hover{background:#ffffff0d;color:white}
+.icon-btn.remove:hover{color:var(--danger);background:#ff4d5a1a}
+.quiet{color:var(--dim);padding:7px 10px;font-size:13px}
+.divider{background:var(--line);height:20px;width:1px;flex:none;margin:0 5px}
+.panel{border-radius:var(--radius);background:var(--panel);border:1px solid var(--line);box-shadow:0 3px 8px #0000000c;min-width:0}
+header{background:#101116;border-bottom:1px solid var(--hair)}
+.bar{height:68px;gap:48px}
+.brand{flex:none;font-size:26px;letter-spacing:-1.35px;font-weight:720;gap:8px;cursor:pointer}
+.brand svg{width:32px;height:34px;display:block}
+.tabs{height:100%;gap:6px}
+.tabs button{font-size:14px;color:var(--dim);position:relative;height:36px;padding:0 15px;gap:9px}
+.tabs button[aria-current=page]{color:var(--ink);font-weight:600}
+.tabs button[aria-current=page] svg{color:var(--accent)}
+.tabs button[aria-current=page]::after{content:"";position:absolute;left:9px;right:9px;bottom:-16px;height:2px;background:var(--accent);border-radius:3px}
+.status{min-width:0;margin-left:auto;gap:10px;color:var(--dim);font-size:13px;white-space:nowrap}
+.led{width:7px;height:7px;background:var(--mint);border-radius:50%;box-shadow:0 0 0 4px #46dbab12}
+.waiting .led{background:var(--gold);box-shadow:0 0 0 4px #edbc7112}
+.status .divider{margin:0 3px 0 9px;height:16px}
+main{padding:26px 0 22px}
+#intake{display:flex;gap:8px;align-items:center;background:var(--high);border:1px solid #30333b;border-radius:12px;padding:9px 10px 9px 19px;box-shadow:0 6px 14px #0002,inset 0 1px 0 #ffffff06;position:relative}
+#intake:focus-within{border-color:#66616a}
+#intake:has(#source:focus){border-color:#a93a49;box-shadow:0 0 0 3px #ff4d5a10}
+.source-box{flex:1;min-width:0;gap:12px;color:var(--dim)}
+#source{border:0;background:none;outline:0;padding:0;width:100%;height:39px;color:var(--ink);font-size:15px;letter-spacing:-.15px}
+#intake .btn{height:40px;padding:0 17px;font-size:14px;border-radius:8px}
+#intake .divider{margin:0 6px;height:23px;background:#3a3c44}
+kbd{display:inline-flex;align-items:center;justify-content:center;min-width:22px;min-height:22px;border:1px solid #41434b;color:var(--dim);background:#282a31;padding:0 6px;border-radius:5px;line-height:1.5;font-family:inherit;font-size:12px;box-shadow:0 1px 1px #0003}
+#options{position:relative}
+#options.on::after{content:"";position:absolute;right:4px;top:3px;width:6px;height:6px;border-radius:50%;background:var(--accent)}
+#choices{position:absolute;z-index:5;right:350px;top:calc(100% + 6px);width:min(294px,100%);background:#24262d;border:1px solid #42454d;border-radius:12px;padding:10px;box-shadow:0 16px 38px #0007}
+#choices label{display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px;border-radius:6px;font-size:13px}
+#choices label:hover{background:#ffffff09}
+#choices input[type=text]{width:100%;margin-top:6px;font-size:13px}
+#choices p{padding:6px 8px;font-size:12px}
+#rate{display:grid;grid-template-columns:1.72fr 1.72fr .85fr .85fr .85fr;margin:28px 0 32px}
+.metric{min-width:0;padding:0 clamp(18px,2.45vw,38px);border-left:1px solid var(--hair);display:flex;align-items:center;gap:14px}
+.metric:first-child{padding-left:4px;border:0}
+.metric:last-child{padding-right:0}
+.stat-label{gap:6px;color:var(--dim);font-size:13px;font-weight:450;line-height:18px}
+.stat-label svg{color:var(--dim)}
+.metric .stat-value{margin-top:4px;font:540 23px/29px var(--mono);letter-spacing:-1px;white-space:nowrap}
+.stat-value small{color:#aeb2bd;font-size:13px;letter-spacing:-.3px;font-weight:450;margin-left:5px}
+.chart{flex:1;min-width:0;max-width:158px;height:44px;align-self:flex-end;overflow:visible}
+.chart path{vector-effect:non-scaling-stroke}
+.metric:first-child .stat-label svg,.down{color:var(--accent)}
+.metric:nth-child(2) .stat-label svg,.up{color:var(--mint)}
+.heading{display:flex;align-items:center;gap:10px;margin-bottom:15px;min-height:36px}
+.count{display:inline-flex;min-width:24px;padding:1px 7px;align-items:center;justify-content:center;font-size:13px;color:#bcbdc7;border-radius:7px;background:#202329;font-weight:550}
+.tools{margin-left:auto}
+.segments{display:flex;gap:2px;background:#14161b;border-radius:9px;padding:3px;border:1px solid var(--hair)}
+.segments button{font-size:13px;height:27px;padding:0 13px;border-radius:6px;color:var(--dim);font-weight:450}
+.segments button:hover{color:var(--ink)}
+.segments button[aria-pressed=true]{background:#2c3039;color:white;box-shadow:0 1px 3px #0003,inset 0 1px #ffffff0b;font-weight:550}
+.tools .divider{margin:0 2px 0 7px}
+.tools .icon-btn+.icon-btn{margin-left:0}.dropdown select{min-inline-size:0;padding:0}
+#searchbox{margin-bottom:14px;display:flex;align-items:center;background:#1c1e24;border:1px solid #464953;padding:1px 10px 1px 14px;border-radius:10px;gap:10px;color:var(--dim)}
+#search{border:0;flex:1;outline:none;padding:10px 0;background:none;color:var(--ink)}
+.dropdown{position:relative}
+.dropdown select{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
+.dropdown:focus-within{outline:2px solid var(--accent)}
+.transfer,.entry{display:grid;align-items:center;grid-template-columns:108px minmax(0,1fr) 302px;gap:20px;padding:18px 20px;position:relative;--tone:var(--accent)}
+.transfer+.transfer,.entry+.entry,.setting+.setting,.file+.file{border-top:1px solid var(--line)}
+.transfer:hover,.entry:hover{background:#ffffff02}
+.transfer:first-child,.entry:first-child{border-radius:var(--radius) var(--radius) 0 0}
+.transfer:last-child,.entry:last-child{border-bottom-left-radius:var(--radius);border-bottom-right-radius:var(--radius)}
+.art{width:108px;height:68px;display:grid;place-items:center;flex:none;position:relative}
+.art svg{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 3px #0003)}
+.art.cover{border-radius:7px;overflow:hidden;box-shadow:0 3px 6px #0003}
+.art.cover:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff21}
+.title{display:flex;align-items:center;gap:10px}
+.name{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;font-weight:590;letter-spacing:-.22px;color:#f0f0f4;text-align:left;display:block;border-radius:4px;line-height:21px;unicode-bidi:plaintext}
+.name:disabled{opacity:1;color:#d5d7de}.name:hover:not(:disabled){color:#fff;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#ffffff55}
+.pct{font-size:13px;font-weight:520;color:#c4c6ce;margin-left:auto}
+.transfer[data-state=seeding]{--tone:var(--mint)}
+.transfer[data-state=paused]{--tone:#888e9d}
+.transfer[data-state=checking],.transfer[data-state=resolving]{--tone:var(--blue)}
+.transfer[data-state=error]{--tone:var(--danger)}
+.transfer[data-state=stalled]{--tone:var(--gold)}
+.track{height:4px;border-radius:4px;background:#2e323b;box-shadow:inset 0 1px 1px #0002;overflow:hidden;margin:12px 0 10px}
+.fill{height:100%;background:var(--tone,var(--accent));border-radius:inherit;box-shadow:inset 0 1px 0 #ffffff1f;transition:width .85s linear}
+[data-state=resolving] .fill{width:28%!important;animation:scan 1.7s ease-in-out infinite}
+@keyframes scan{from{transform:translateX(-100%)}to{transform:translateX(360%)}}
+.meta{font-size:12px;gap:12px;color:#a6abb9;flex-wrap:wrap;row-gap:5px;line-height:18px}
+.meta span,.mini{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.meta .state{font-weight:500;color:var(--tone)}
+[data-state=downloading] .state{color:#ff6975}
+[data-state=paused] .state{color:#b0b4c0}
+.meta .size{padding-left:14px;border-left:1px solid #393b44;line-height:13px}
+.meta .mini svg{color:#9ea4b2}
+.issue{color:var(--danger);font-size:13px;margin-top:6px;overflow-wrap:anywhere}
+.actions{justify-content:flex-end;gap:4px}
+.actions .divider{margin:0 6px}
+.play{color:#edf0f6;border:1px solid #343841;background:#20232b;font-size:13px;font-weight:580;padding:0 12px;height:32px;margin-right:2px}
+.play:hover{background:#2d3039}
+.map{position:relative;display:block;height:16px;width:100%;margin:6px 0 4px;cursor:pointer;border-radius:3px}
+.bins{display:flex;gap:2px;align-items:center;height:100%;pointer-events:none}
+.bins i{background:#333740;height:70%;border-radius:1.4px;flex:1}
+.bins .ready{background:#ec4050}
+.bins .active{height:96%;background:#ff8c95}
+.bins .anchor{height:96%;background:var(--mint)}
+.map .needle{position:absolute;width:2px;height:20px;top:-2px;background:#fff;box-shadow:0 0 5px #0005;border-radius:3px}
+.map:hover{filter:brightness(1.15)}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin:14px 0 5px;font-size:12px;color:var(--dim)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px}
+.legend .ready{background:var(--accent)}
+.legend .active{background:#ff8c95}
+.legend .anchor{background:var(--mint)}
+.legend .empty-bin{background:#484b55}
+.foot{justify-content:space-between;color:var(--muted);font-size:12.5px;margin:15px 3px 0}
+.foot .row{gap:18px}
+.empty{padding:54px 20px;text-align:center;display:grid;justify-items:center;gap:9px;color:var(--dim)}
+.empty h2{color:var(--ink)}
+.empty .btn{margin-top:7px}
+
+.storage{padding:19px 22px;margin-bottom:22px;display:flex;gap:28px;align-items:center}
+.storage h2,.storage .row{gap:10px}
+.storage p{font-size:13px}
+.storage .track{height:7px;margin:12px 0 9px}
+.storage .mini,.storage p.row{font-size:12px}
+.storage .usage{font-size:14px;font-weight:570}
+.usage small{font-weight:400;color:var(--dim);font-size:13px}
+.entry{padding-block:16px;grid-template-columns:54px minmax(0,1fr) auto;gap:16px}
+.entry .meta{margin-top:7px;gap:10px;row-gap:5px}
+.entry .art{width:54px;height:54px}
+.tag{font-size:11px;font-weight:550;padding:1px 6px;border-radius:5px;color:#c1c6cf;background:#2b2e36;line-height:17px;white-space:nowrap}
+.tag.reload{background:#82b3ff12;color:#97bdfa}
+.tag.live{background:#46dbab11;color:#6cd6b0}
+.tag.restart{background:#edbc7112;color:var(--gold)}
+.settings-nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:20px}
+.settings-nav button{padding:14px 17px;border-radius:0;border-bottom:2px solid transparent;margin-bottom:-1px;color:var(--dim);font-size:14px}
+.settings-nav button[aria-pressed=true]{border-color:var(--accent);color:white}
+.settings-nav button:hover{background:var(--panel)}
+.setting{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(170px,33%);padding:18px 22px;gap:24px}
+.setting .row{gap:11px;flex-wrap:wrap}
+.setting p{font-size:13px;line-height:1.5;margin-top:4px}
+.setting summary{font-size:12px;color:var(--muted);cursor:pointer;overflow-wrap:anywhere}
+.setting details p{overflow-wrap:anywhere}
+.setting details{margin-top:6px}.setting summary::marker{color:#7e8390}
+.setting label{font-weight:550;font-size:14px}
+.setting .control{min-width:0;display:flex;justify-content:flex-end}
+.control input:not([type=checkbox]),.control select,.control textarea{width:100%}
+.control textarea{resize:vertical}
+.control input[type=number],.control select{max-width:174px}
+.control input[type=checkbox]{appearance:none;width:38px;height:22px;border:0;border-radius:22px;padding:3px;display:flex;background:#494c57;box-shadow:inset 0 1px 3px #0002}
+.control input[type=checkbox]:checked{background:var(--accent)}
+.control input[type=checkbox]::after{content:"";display:block;width:16px;height:16px;border-radius:50%;background:white;box-shadow:0 1px 3px #0004}
+.control input[type=checkbox]:checked::after{margin-left:auto}
+.cfg-footer{margin:16px 0;justify-content:space-between;color:var(--muted);font-size:13px}
+.cfg-footer .mini{min-width:0}
+.notice{display:flex;align-items:center;gap:12px;background:#22242b;padding:14px 18px;border-radius:12px;font-size:13px;margin:0 0 16px;overflow-wrap:anywhere}
+.notice p{color:#d6d9e1;flex:1;min-width:0}
+.notice.success{background:#46dbab0d;border:1px solid #46dbab23}
+.notice.warning{background:#edbc710d;border:1px solid #edbc7124}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);overflow:hidden}
+.tile{background:var(--panel);padding:22px;overflow-wrap:anywhere}
+.tile b{display:block;margin:10px 0 4px;font-size:20px;letter-spacing:-.4px;font-weight:590}
+.tile p{font-size:12.5px}
+.tile .stat-label{gap:8px}
+.tile .stat-label svg{color:var(--accent)}
+.subhead{margin:25px 0 12px;font-size:16px}
+dialog{background:#191c23;border:1px solid #3b3e47;border-radius:17px;color:var(--ink);padding:0;box-shadow:0 30px 100px #0009;width:min(480px,calc(100vw - 32px));max-width:none;max-height:90dvh;margin:auto;overscroll-behavior:contain}
+dialog::backdrop{background:#06070abf;backdrop-filter:blur(7px)}
+body:has(dialog:modal){overflow:hidden}
+.sheet-head{padding:17px 19px 16px 23px;gap:12px;border-bottom:1px solid var(--line)}
+.sheet-head h2{flex:1;overflow-wrap:anywhere}
+.sheet-body{padding:20px 23px 23px;overflow-wrap:anywhere}
+.sheet-body>p{margin-bottom:18px;font-size:14px;line-height:1.55}
+.sheet-body .actions{gap:9px;flex-wrap:wrap;margin-top:20px}
+.sheet-body .row input{flex:1}
+.sheet-body .keyline,.review-item{padding:9px 0;justify-content:space-between;border-bottom:1px solid var(--line);gap:14px}
+.sheet-body .keyline:last-child{border:0}
+.review-list{max-height:35dvh;overflow:auto}
+.review-item{font-size:13px}
+.review-item span:last-child{flex:none;color:var(--dim)}
+#drawer{margin:0 0 0 auto;height:100dvh;max-height:100dvh;width:min(520px,100vw);border-radius:18px 0 0 18px}
+#drawer .sheet-head{position:sticky;top:0;background:#191c23;z-index:1}
+#drawer .actions{justify-content:start}
+.file{padding:16px 0;display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}
+.file p{margin-top:5px;font-size:12px}
+.file .actions{margin:0;gap:2px}
+.file strong{font-weight:520;unicode-bidi:plaintext}
+#player{width:min(920px,calc(100vw - 32px))}
+#player .sheet-head{padding:12px 14px 12px 20px}
+#player h2{font-size:15px;font-weight:550}
+#player.mini-player{position:fixed;inset:auto 18px 18px auto;margin:0;width:min(360px,calc(100vw - 36px));z-index:8;box-shadow:0 12px 54px #0009}
+#player.mini-player .sheet-head{padding:5px 8px 5px 14px;gap:3px}
+#player.mini-player h2{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#player.mini-player .player-body{display:none}
+@media(max-width:760px){#player.mini-player{bottom:calc(74px + env(safe-area-inset-bottom));width:min(272px,calc(100vw - 36px))}}
+video{display:block;width:100%;aspect-ratio:16/9;max-height:60dvh;background:black}
+.player-body{padding:16px 20px 19px}
+.player-body .map{cursor:crosshair}
+.player-body .row{justify-content:space-between;flex-wrap:wrap;margin-top:12px}
+.player-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.player-body .actions{gap:8px}
+.player-body p{font-size:13px}
+#toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:#30323a;border:1px solid #494c55;border-radius:11px;box-shadow:0 6px 30px #0005;max-width:min(560px,90%);width:max-content;overflow-wrap:anywhere;font-size:14px;z-index:15;padding:12px 17px}
+#drop{position:fixed;inset:16px;border:2px dashed var(--accent);background:#131419e8;backdrop-filter:blur(6px);border-radius:20px;z-index:12;pointer-events:none;display:grid;place-content:center;text-align:center;justify-items:center;gap:14px}
+#drop svg{color:var(--accent)}
+#offline{color:var(--gold);background:#302720;padding:8px;text-align:center;font-size:13px}
+@media(max-width:1050px){
+  .metric{padding:0 16px}.chart{max-width:100px}.bar{gap:25px}
+  .tabs button{padding:0 11px}.transfer{grid-template-columns:86px minmax(0,1fr) 267px;gap:15px;padding:18px}
+  .art{width:86px;height:60px}.meta{gap:10px;row-gap:5px}.meta .size{padding-left:10px}
+  .actions{gap:2px}.actions .divider{margin:0 3px}
+}
+@media(max-width:910px){
+  .metric{padding:0 13px}.chart{min-width:0}.metric .stat-value{font-size:21px}
+  .bar{gap:15px}.tabs{gap:1px}.tabs button{gap:6px;padding:0 9px}
+  .status .divider,#keys{display:none}
+  .transfer,.entry{grid-template-columns:104px minmax(0,1fr) auto;grid-template-rows:auto auto;gap:10px 17px}
+  .transfer .art,.entry .art{grid-row:1/3;width:104px;height:76px}
+  .transfer>.grow,.entry>.grow{grid-column:2/4}
+  .transfer .actions,.entry .actions{grid-column:2/4;justify-content:flex-start;gap:6px}
+  .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .settings-nav button{padding:13px 11px}.storage{gap:12px}
+}
+@media(max-width:760px){
+  :root{--gap:16px;--radius:13px}
+  main{padding:18px 0 calc(86px + env(safe-area-inset-bottom))}
+  .bar{height:56px}.brand{font-size:23px;gap:8px}.brand svg{width:27px}
+  .tabs{position:fixed;bottom:0;left:0;right:0;z-index:9;display:grid;grid-template-columns:repeat(4,1fr);height:auto;padding:7px 6px calc(8px + env(safe-area-inset-bottom));background:#101116fa;border-top:1px solid #2a2d35;backdrop-filter:blur(12px)}
+  .tabs button{padding:0;flex-direction:column;gap:4px;font-size:11px;height:47px}
+  .tabs button svg{width:21px;height:21px}
+  .tabs button[aria-current=page]{color:var(--accent)}
+  .tabs button[aria-current=page]::after{display:none}
+  .status{font-size:12px}.status .divider,#keys{display:none}
+  #intake{display:grid;grid-template-columns:32px 32px 1.12fr 1.4fr 1fr;gap:7px;padding:8px}
+  .source-box{grid-column:1/-1;gap:9px;padding:0 5px 5px;border-bottom:1px solid #373941}
+  #source{font-size:14px;height:35px}
+  #intake .divider,#intake kbd{display:none}
+  #intake .btn{height:36px;font-size:13px;padding:0 10px}
+  #choices{right:auto;left:0}
+  #rate{margin:20px 0 23px;grid-template-columns:repeat(6,1fr);gap:13px 0}
+  .metric:nth-child(-n+2){grid-column:span 3;padding:0 13px;gap:9px}
+  .metric:first-child{padding-left:1px}.metric:nth-child(2){padding-right:1px}
+  .metric:nth-child(n+3){padding:0 6px;grid-column:span 2;gap:6px;justify-content:center}
+  .metric:nth-child(n+3)>div{display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:center}
+  .metric:nth-child(3){border:0;padding-left:0;justify-content:start}
+  .metric:nth-child(5){padding-right:0;justify-content:end}
+  .metric:nth-child(n+3) .stat-value{font-size:13px;font-weight:550;line-height:17px;margin:0;letter-spacing:0}
+  .metric:nth-child(n+3) .stat-value small{font-size:11px;margin-left:2px}
+  .metric:nth-child(n+3) svg{display:none}
+  .metric .stat-label{font-size:12px;gap:4px}.metric .stat-value{font-size:20px;margin-top:0;line-height:24px}
+  .stat-value small{font-size:12px}.chart{height:33px;max-width:112px}
+  h1{font-size:21px}.heading{gap:8px;margin-bottom:12px;flex-wrap:wrap}
+  .tools{gap:3px}.tools .divider{display:none}
+  .segments{display:none}.tools .mobile-filter{display:flex}
+  .transfer,.entry{padding:15px;grid-template-columns:70px minmax(0,1fr);gap:11px 12px;align-items:start}
+  .transfer .art,.entry .art{grid-row:1;grid-column:1;width:70px;height:46px}
+  .art.cover{border-radius:8px}
+  .transfer>.grow,.entry>.grow{display:contents}
+  .title{grid-row:1;grid-column:2;align-self:start;gap:6px}
+  .transfer .bins,.player-body .bins{gap:1px}
+  .name{font-size:14px;letter-spacing:-.14px}
+  .pct{position:absolute;right:15px;top:41px;font-size:12px}
+  .transfer .track,.transfer .map{grid-column:1/-1;grid-row:2;margin:0}
+  .transfer .meta,.entry .meta{grid-column:1/-1;grid-row:3;font-size:12px;gap:10px;row-gap:5px}
+  .transfer .meta .state,.entry .meta .main-fact{position:absolute;top:41px;left:97px;max-width:calc(100% - 112px);overflow:hidden;text-overflow:ellipsis}
+  .meta .size{border:0;padding:0}
+  .transfer .meta:has(.state:only-child){display:contents}
+  .transfer .issue{grid-column:1/-1;margin:0}
+  .transfer .actions,.entry .actions{grid-column:1/-1;justify-content:flex-end;gap:9px}
+  .actions .play{margin-right:auto;min-width:82px;height:35px}
+  .actions .icon-btn{width:38px;height:36px}
+  .entry .meta{margin:0;grid-row:2}.entry{gap:12px}
+  .entry .meta:not(:has(:nth-child(2))){display:contents}
+  .foot{gap:10px;flex-wrap:wrap;font-size:12px}
+  .storage,.cfg-footer{flex-direction:column;align-items:stretch;padding:15px;gap:13px}
+  .storage .btn{flex:1}.storage .usage{font-size:13px}.storage small{font-size:12px}
+  .settings-nav{display:grid;grid-template-columns:1fr 1fr;gap:7px;border:0;margin:0 0 16px}
+  .settings-nav button{font-size:12px;padding:10px 5px;border:1px solid var(--line);background:var(--panel);margin:0;border-radius:8px}
+  .settings-nav button[aria-pressed=true]{background:#321b22;border-color:#882f41;color:#ff8290}
+  .setting{grid-template-columns:1fr;gap:11px;padding:16px}
+  .setting:has(input[type=checkbox]){grid-template-columns:1fr 39px}
+  .setting .row{gap:6px}.setting .control{justify-content:start}
+  .setting .control input[type=number],.setting .control select{max-width:none}
+  .cfg-footer{padding:0}.notice{flex-wrap:wrap}.cfg-footer .quiet{align-self:flex-start;padding-left:0}.notice .btn{max-width:100%;white-space:normal;height:auto;min-height:35px}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}.tile{padding:15px}.tile b{font-size:17px}
+  .sheet-head{padding:12px 13px 12px 17px}.sheet-body{padding:16px}
+  .player-body{padding:12px 14px}.player-body .legend{font-size:11px;gap:5px 9px}.player-body .legend i{margin-right:4px}.player-body .actions{flex-wrap:wrap}
+  .sheet-body .actions{gap:6px}.player-body .btn,.sheet-body .btn{font-size:12px;padding:0 10px}
+  #toast{bottom:86px}.file{flex-wrap:wrap}.file .actions{gap:0}
+}
+@media(min-width:761px){.mobile-filter{display:none}}
+@media(max-width:390px){
+  .metric:nth-child(n+3) .stat-label{font-size:11px}.metric:nth-child(n+3){padding-inline:4px}
+  .metric:nth-child(3){padding-left:0}.metric:nth-child(5){padding-right:0}
+  .transfer .actions,.entry .actions{gap:5px}.actions .divider{margin:0 1px}
+  .meta .peer-text,.meta .remaining{display:none}.transfer .meta{gap:7px}.meta .mini{gap:4px}
+  .settings-nav button svg{display:none}
+  .tile .stat-label{font-size:12px}.tile{padding:12px}
+}
+@media(max-width:355px){
+  .actions .icon-btn{width:30px}.actions .play{min-width:61px;padding-inline:8px}.chart{min-width:25px}
+  .metric:nth-child(5) .stat-label{display:none}.brand{font-size:21px}
+  .transfer,.entry{padding-inline:12px}.transfer .meta .state,.entry .meta .main-fact{left:94px}
+  #intake .btn{padding-inline:5px}.status .divider,#keys{display:none}
+}
+
+/* Playback and receiver surfaces */
+html{scroll-padding-bottom:calc(var(--nav-height) + var(--remote-height) + 16px)}
+body.casting{--remote-height:110px}
+main.wrap{padding-bottom:calc(var(--nav-height) + var(--remote-height) + 16px)}
+body>#toast,#player.mini-player{bottom:calc(var(--nav-height) + var(--remote-height) + 16px)}
+.btn[data-busy],button[data-busy]{cursor:progress}
+.metric>div,.now-playing,.remote-tools,.sound,.timeline,.receiver{min-width:0}
+.pct,.meta .size,.meta .mini,.foot,.tile b,.timeline,.quality,.engine{font-family:var(--mono);letter-spacing:-.35px}
+.pct{font-size:12px;color:#d1d5df}
+#handoff .copy-stream{padding:0;width:36px;height:36px}
+.meta .size,.meta .mini{font-size:12px}
+.meta .peer-text,.meta .remaining{font-family:system-ui,sans-serif;letter-spacing:normal}
+.foot{font-size:12px}
+.quality,.engine{border:1px solid #343741;color:#b9bfcc;letter-spacing:0;font-size:10px;line-height:15px;padding:0 5px;border-radius:4px;font-weight:500;white-space:nowrap}
+.engine{font-size:11px;line-height:23px;background:#ff4d5a0c;border-color:#ff4d5a36;color:#ff818c;padding:0 8px;border-radius:6px}
+.transfer[data-state=casting] .state,.transfer[data-state=casting] .cast-action{color:var(--mint)}
+.transfer[data-state=casting] .cast-action{background:#46dbab10}
+.transfer[data-state=casting] .cast-action:hover{background:#46dbab25}
+.transfer .play,.entry .play{gap:6px;height:33px;margin-right:6px}
+.art:not(.cover) svg{max-width:70px}
+.local-icon svg{max-width:25px}
+.entry .meta>.clip{display:block;max-width:100%}
+#cast-pill{padding:0 11px;gap:8px;font-size:13px;font-weight:550;height:33px;border-radius:17px;color:#dce0e8;border:1px solid #343740;background:#1a1c23;min-width:0}
+#cast-label{min-width:0;max-width:136px;overflow:hidden;text-overflow:ellipsis}
+#cast-pill.casting{background:#12231f;border-color:#225041;color:#62e3b9}
+#cast-pill:hover,#cast-pill[aria-expanded=true]{filter:brightness(1.2);box-shadow:0 0 0 2px #ffffff08}
+.panel-anchor{position:relative}
+#cast-panel{position:absolute;right:0;top:-5px;z-index:14;width:min(364px,100%);max-height:calc(100dvh - 84px - var(--nav-height));overflow:auto;overscroll-behavior:contain;padding:15px 16px 17px;border-radius:14px;border:1px solid #393d47;box-shadow:0 25px 64px #000a,0 5px 14px #0005,inset 0 1px #ffffff08;background:#191c23}
+#cast-panel h2{font-size:16px}
+#cast-panel .quiet,.cast-file+.row button{font-size:12px;padding:6px 8px}
+#close-cast{width:26px;height:28px}
+#device-list,.devices{margin:10px 0;display:grid;gap:4px}
+#device-list:empty,.devices:empty{margin:0}
+#device-message{font-size:13px;padding:14px 3px 8px}
+.device{width:100%;text-align:left;gap:12px;padding:10px 11px;min-width:0;justify-content:start;border:1px solid transparent;border-radius:9px;font-weight:580;font-size:14px}
+.device:hover{background:#ffffff06}
+.device .dim,.device>span{font-size:12px;font-weight:450}
+.device[aria-pressed=true]{background:#242830;border-color:#3b404d}
+.device[aria-pressed=true]>svg{color:var(--ink)}
+.device>svg{color:var(--dim)}
+.pick-check{width:17px;height:17px;border:1px solid #656c79;border-radius:50%;display:grid;place-items:center}
+.pick-check svg{opacity:0}
+.device[aria-pressed=true] .pick-check{background:var(--signal);border-color:var(--accent);color:white}
+.device[aria-pressed=true] .pick-check svg{opacity:1}
+#local-cast{border-top:1px solid #313640;padding-top:14px}
+#local-cast label{display:block;font-size:13px;font-weight:580;margin-bottom:8px}
+#local-path{font:12px/18px var(--mono);letter-spacing:-.4px;padding:8px 9px}
+#local-cast p{font-size:11.5px;margin-top:8px;color:var(--muted)}
+.cast-file{margin:0 0 16px;background:#101216;border:1px solid #30333b;padding:12px;border-radius:8px}
+#remote[aria-busy=true] .remote-inner{pointer-events:none;opacity:.75}
+#remote{position:fixed;z-index:8;inset:auto 0 var(--nav-height);background:#14161cf7;backdrop-filter:blur(20px);border-top:1px solid #30343d;box-shadow:0 -8px 24px #0003}
+.remote-inner{height:calc(var(--remote-height) - 1px);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.13fr) minmax(0,1fr);grid-template-rows:1fr auto;gap:5px 28px;align-items:center;padding-block:15px 14px}
+.now-playing{grid-column:1;grid-row:1/3;gap:14px}
+#remote-art{flex:none;width:73px;display:grid;place-items:center;border-radius:7px;background:#20242c;height:63px;color:var(--mint)}
+#remote-art .art{width:100%;height:63px}
+.receiver{color:var(--mint);font-size:12px;line-height:16px;gap:6px;font-weight:580}
+#remote-state{color:var(--dim);font-weight:450}
+#remote-title{font-size:14px;font-weight:590;letter-spacing:-.15px;margin:3px 0}
+#remote-codec{display:block;color:var(--dim);font:11px/18px var(--mono);letter-spacing:-.25px}
+.format{display:inline-block;padding:0 5px;color:#c6cbd5;line-height:15px;border:1px solid #343741;border-radius:4px;background:#1c2027;margin-right:2px}
+#transport,.timeline{grid-column:2;justify-content:center}
+#transport{gap:15px}
+#transport .icon-btn{position:relative;color:#d5d8e1;border-radius:50%}
+#transport .icon-btn span{position:absolute;font-size:8px;margin-top:2px;font-weight:650}
+#toggle-cast{height:39px;width:39px;border-radius:50%;background:#f5f6f9;color:#101116;box-shadow:0 2px 6px #0004}
+#toggle-cast:hover{background:#fff;transform:scale(1.04)}
+.timeline{gap:12px;color:#b0b5c1;font-size:11px;grid-row:2}
+#elapsed{color:#e6e8ed}
+#remote input[type=range]{flex:1;height:24px;min-width:0;width:100%;border:none;padding:0;cursor:pointer;appearance:none;-webkit-appearance:none;background:linear-gradient(to right,var(--progress,#e0e3e9) var(--filled),#41454e var(--filled)) 50% 50%/100% 4px no-repeat;border-radius:5px}
+#remote input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:11px;height:11px;background:#fff;box-shadow:0 1px 4px #0004;border-radius:50%}
+#remote input[type=range]::-moz-range-thumb{width:11px;height:11px;background:white;border:0;border-radius:50%}
+#remote input[type=range]:disabled{opacity:.5;cursor:default}
+#seek{--progress:var(--accent)}
+.remote-tools{grid-column:3;grid-row:1/3;justify-content:flex-end;gap:18px}
+#captions{height:32px;gap:6px;padding:0 9px;background:#20232b;border:1px solid #333740;border-radius:17px;font-size:12px;min-width:68px;max-width:135px}
+#captions:hover{background:#2a2c36}
+#captions:has(select:disabled){opacity:.6}
+.sound{gap:4px;flex:1;max-width:112px;min-width:66px}
+#mute{width:28px;color:#eceef3}
+#stop-cast{height:34px;padding:0 11px;font-size:12px;gap:6px;background:#ff4d5a0d;color:#ff7f8a;border-color:#ff4d5a44}
+#stop-cast:hover{background:#ff4d5a21}
+@media(max-width:1090px){
+  .bar{gap:20px}.tabs button{padding:0 9px}.status{gap:7px}
+  .remote-tools{gap:10px}.remote-inner{gap:3px 17px;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(288px,1fr)}
+  #remote-art{width:56px}.now-playing{gap:10px}
+  #intake .btn{padding-inline:12px}
+  #cast-label{max-width:102px}
+  .transfer .actions,.entry .actions{gap:2px}
+  .actions .icon-btn{width:30px}
+  .actions .play{padding-inline:10px;margin-right:2px}
+  .tabs{gap:2px}
+  #intake kbd{display:none}
+}
+@media(min-width:761px) and (max-width:970px){
+  .tabs button svg,.status .divider,#keys,#remote-art{display:none}
+  .bar{gap:14px}.brand{font-size:23px}.tabs button{font-size:13px}
+  .status{gap:5px;font-size:12px}.status:has(.remove) #connection{display:none}
+  #cast-pill{padding-inline:8px;gap:5px}#cast-label{max-width:86px}
+  #intake{gap:4px;padding-left:12px}#intake .btn{font-size:13px;padding-inline:10px}
+  #choices{right:270px}
+  .remote-inner{column-gap:12px;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(252px,1fr)}
+  .remote-tools{gap:7px}.timeline{gap:6px}
+  #captions{max-width:82px}#stop-cast{padding-inline:8px}
+}
+@media(max-width:760px){
+  :root{--nav-height:calc(63px + env(safe-area-inset-bottom))}
+  body.casting{--remote-height:159px}
+  .status{gap:10px}.status:has(.remove) #connection{display:none}
+  #cast-pill{font-size:12px;gap:6px;padding-inline:10px}
+  #cast-label{max-width:100px}.tabs{gap:0}
+  #cast-panel{top:-2px;right:0}
+  #intake .btn{font-size:13px;padding:0 6px;gap:5px}
+  #intake .icon-btn{width:32px}
+  #intake .btn svg{width:15px}
+  .stat-value small{font-size:11px}
+  .metric .stat-value{font-size:19px}
+  .quality{font-size:9.5px;line-height:14px;padding:0 4px}
+  .transfer .actions,.entry .actions{gap:6px}
+  .transfer .play,.entry .play{margin-right:auto}
+  .actions .icon-btn{height:35px;width:34px}
+  .actions .divider{margin-inline:3px}
+  .meta .size,.meta .mini{font-size:11px}
+  .tile b{font-size:16px}
+  .engine{font-size:10px}
+  .remote-inner{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:58px 28px 36px;gap:6px 10px;padding:12px 0}
+  .now-playing{grid-row:1;gap:10px}
+  #remote-title{font-size:13px;line-height:18px;margin:2px 0}
+  #remote-codec{font-size:10px;line-height:14px}
+  .receiver{font-size:11px}
+  #remote-art,#remote-art .art{width:52px;height:52px}
+  #transport{grid-row:1;gap:5px}#toggle-cast{height:36px;width:36px}
+  .timeline,.remote-tools{grid-column:1/-1;justify-content:space-between;gap:12px}
+  .remote-tools{grid-row:3}
+  #captions{max-width:35%;height:32px}
+  .sound{max-width:145px}
+  #remote input[type=range]{height:28px}
+  #stop-cast{height:32px}
+  .file{gap:6px 10px}
+  .file .actions{width:100%;padding-left:23px}
+  .foot{font-size:11px}
+  #handoff{width:100%;gap:7px}
+  #handoff .btn:not(.copy-stream){flex:1}
+  #handoff .copy-stream{padding:0;width:36px;height:36px}
+  #remote-codec{letter-spacing:-.4px;line-height:16px}
+  .format{padding-inline:3px;line-height:13px;margin-right:0}
+  #remote-title{letter-spacing:-.22px}
+  #cast-panel{padding:12px 14px 13px}
+  #cast-panel .device{padding-block:7px}
+  #device-list{margin-block:7px}
+  #local-cast{padding-top:11px}
+  #local-cast p{margin-top:6px}
+  #source{font-size:14px}
+  .transfer .meta,.entry .meta{line-height:17px}
+  .transfer .meta{row-gap:5px}
+  #remote-state:not(:empty)::before{content:"· ";color:var(--dim)}
+}
+@media(max-width:440px){
+  .heading:has(.engine){gap:6px}
+  .heading:has(.engine) .btn{padding-inline:10px}
+  .heading:has(.engine) .engine{font-size:10px;padding:0 5px;gap:3px}
+  #intake{gap:5px}
+  #intake .btn{padding-inline:4px;font-size:12px}
+  .actions .divider{margin-inline:1px}
+  .actions .icon-btn{width:33px}
+  .transfer .meta{gap:7px}
+  .transfer .meta .remaining,.transfer .meta .peer-text{display:none}
+  #source{font-size:14px}
+}
+@media(max-width:364px){
+  #intake .btn svg,.status:has(.remove) .led,#remote-art{display:none}
+  .bar{gap:7px}
+  .status{gap:5px;font-size:11px}.status .icon-btn{width:26px}
+  #cast-pill{padding-inline:8px}
+  #cast-pill svg:last-child{display:none}
+  #cast-label{max-width:77px}
+  .transfer .actions,.entry .actions{gap:3px}.actions .icon-btn{width:29px}
+  .remote-tools{gap:6px}
+  #source{font-size:13px}
+  .heading:has(.engine) .engine{order:2}
+  #handoff .btn{padding-inline:6px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div id="offline" role="status" hidden>Connection lost. Reconnecting to torr...</div>
+<header>
+  <div class="wrap bar">
+    <button class="brand" id="home" aria-label="torr home">
+      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <path fill="#FF4D5A" d="M2 2 28 2 22 8H2Z"/>
+        <path fill="#E53946" d="M12 10 20 10 12 30H4Z"/>
+        <path fill="#FF4D5A" d="M23 10 32 16 15 28Z"/>
+      </svg>torr
+    </button>
+    <nav class="tabs" aria-label="Main navigation"></nav>
+    <div class="status waiting"><i class="led"></i><span id="connection" role="status">Connecting</span><i class="divider"></i>
+      <button id="cast-pill" aria-haspopup="dialog" aria-controls="cast-panel" aria-expanded="false"><span id="cast-label">Cast</span></button>
+      <button class="icon-btn" id="keys" title="Keyboard shortcuts" aria-label="Keyboard shortcuts"></button></div>
+  </div>
+  <div class="wrap panel-anchor">
+    <section id="cast-panel" role="dialog" aria-labelledby="cast-heading" hidden>
+      <div class="row">
+        <h2 class="grow" id="cast-heading">Cast to TV</h2>
+        <button class="quiet" id="refresh-devices">Refresh</button>
+        <button class="icon-btn" id="close-cast" aria-label="Close Cast menu"></button>
+      </div>
+      <div id="device-list" role="group" aria-label="Choose a TV"></div>
+      <p id="device-message" role="status" hidden></p>
+      <form id="local-cast">
+        <label for="local-path">Cast local file</label>
+        <div class="row">
+          <input id="local-path" class="grow" type="text" autocomplete="off" spellcheck="false" placeholder="~/Movies/movie.mkv" required>
+          <button class="btn primary" id="quick-cast">Cast</button>
+        </div>
+        <p>Automatic HEVC remux and WebVTT subtitles</p>
+      </form>
+    </section>
+  </div>
+</header>
+<main class="wrap">
+  <form id="intake">
+    <div class="row source-box">
+      <input id="source" type="text" autocomplete="off" spellcheck="false" aria-label="Magnet link, info hash, torrent URL or local video path" placeholder="Paste a magnet link, drop a .torrent or enter a video path">
+      <kbd>/</kbd>
+    </div>
+    <input id="picker" type="file" accept=".torrent,application/x-bittorrent" multiple hidden>
+    <button type="button" class="icon-btn" id="browse" title="Choose .torrent files" aria-label="Choose .torrent files"></button>
+    <button type="button" class="icon-btn" id="options" aria-label="Transfer options" title="Transfer options" aria-expanded="false" aria-controls="choices"></button>
+    <div id="choices" hidden>
+      <label><input type="checkbox" id="videoOnly">Only video and subtitles</label>
+      <label><input type="checkbox" id="paused">Add paused</label>
+      <label><input type="checkbox" id="private">Private magnet</label>
+      <p>Private magnets skip public trackers, DHT and local discovery.</p>
+      <input type="text" id="indices" placeholder="File indices, e.g. 0,2,5" aria-label="Optional file indices">
+    </div>
+    <i class="divider"></i>
+    <button class="btn primary" value="stream" id="stream">Stream</button>
+    <button class="btn" value="cast" id="cast-source">Cast to TV</button>
+    <button class="btn" value="add" id="add">Add</button>
+  </form>
+  <section id="rate" aria-label="Live session"></section>
+  <div id="heading" class="heading"></div>
+  <div id="searchbox" hidden><input id="search" type="search" autocomplete="off" aria-label="Search"></div>
+  <div id="content"></div>
+  <footer class="row foot" hidden><span id="free" class="mini"></span><span class="row" id="totals"></span></footer>
+</main>
+<aside id="remote" aria-label="Cast remote" hidden>
+  <div class="wrap remote-inner">
+    <div class="now-playing row">
+      <div id="remote-art"></div>
+      <div class="grow">
+        <div class="row receiver"><span class="clip" id="remote-tv"></span><span id="remote-state"></span></div>
+        <div class="clip" id="remote-title"></div>
+        <span id="remote-codec" class="clip"></span>
+      </div>
+    </div>
+    <div id="transport" class="row">
+      <button class="icon-btn" id="back" aria-label="Back 10 seconds" title="Back 10 seconds"></button>
+      <button id="toggle-cast" aria-label="Pause cast"></button>
+      <button class="icon-btn" id="ahead" aria-label="Forward 10 seconds" title="Forward 10 seconds"></button>
+    </div>
+    <div class="row timeline">
+      <time id="elapsed"></time><input aria-label="Seek" id="seek" type="range" min="0" step="1"><time id="runtime"></time>
+    </div>
+    <div class="row remote-tools">
+      <label id="captions" class="dropdown row" title="Subtitles">
+        <span class="clip" id="track-name">Off</span><select id="subtitle" aria-label="Subtitles"></select>
+      </label>
+      <div class="row sound">
+        <button id="mute" class="icon-btn" aria-label="Mute"></button>
+        <input id="volume" aria-label="Cast volume" type="range" min="0" max="1" step=".01">
+      </div>
+      <button class="btn" id="stop-cast">Stop Cast</button>
+    </div>
+  </div>
+</aside>
+<dialog id="drawer" aria-labelledby="drawerTitle"></dialog>
+<dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+<dialog id="player" aria-labelledby="playerTitle">
+  <div class="sheet-head"><h2 id="playerTitle"></h2></div>
+  <video playsinline controls></video>
+  <div class="player-body"><div id="buffer"></div><p class="bad" id="media-error" hidden></p><div class="row"><div class="player-status"><span class="tag reload" id="remux-pill" hidden>Remuxing (fMP4)</span><p id="playing"></p></div><div class="actions" id="handoff"></div></div></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<div id="drop" hidden><h1>Drop .torrent files here</h1><p>Choose Stream, Cast to TV or Add before the transfer starts.</p></div>
+<script>
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const demo = location.protocol === "file:" || new URLSearchParams(location.search).get("demo") === "1";
+  const nativeApp = demo ? null : window.webkit?.messageHandlers?.torrApp || null;
+  const appAction = (action, extra = {}) => nativeApp?.postMessage({ action, ...extra });
+  const base = "/api/v1/";
+  const MiB = 1024 ** 2,
+    GiB = 1024 ** 3;
+  const titles = ["Transfers", "Library", "Settings", "Diagnostics"];
+  const stateNames = {
+    resolving: "Finding peers",
+    checking: "Checking files",
+    downloading: "Downloading",
+    seeding: "Seeding",
+    paused: "Paused",
+    error: "Failed",
+    stored: "Stored",
+    stalled: "Waiting for peers",
+    streaming: "Streaming",
+    casting: "Casting",
+  };
+  const video = document.querySelector("video");
+  let section = 0,
+    filter = "all",
+    sort = "added",
+    data,
+    catalog,
+    configData,
+    diagnosis,
+    group = 0,
+    preferredPlayer = "auto",
+    remuxAvailable = null;
+  const REMUX_EXT = /\.(mkv|avi|wmv|flv|ts|m2ts|mts|vob|mpg|mpeg|ogv)$/i;
+  const REMUX_AUDIO = /^(ac3|eac3|dts|dca|truehd|mlp|pcm_.+)$/i;
+  let playing = null,
+    pendingPlay = 0,
+    epoch = 0,
+    latest = 0,
+    queue = [],
+    revision = 0;
+  let demoRows = [],
+    demoLibrary = [],
+    demoValues = { download_limit_bps: 27 * MiB },
+    demoFrame = 0;
+  const svgNS = "http://www.w3.org/2000/svg";
+
+  // Torrent names, file paths and server messages are always inserted as plain text.
+  function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (key.startsWith("aria-") || key === "role") node.setAttribute(key, value);
+      else node[key] = value;
+    }
+    node.append(...children.filter(c => c != null));
+    return node;
+  }
+  const div = (className, ...children) => el("div", { className }, ...children);
+  const span = (className, ...children) => el("span", { className }, ...children);
+  const para = text => el("p", {}, text);
+  const rule = () => el("i", { className: "divider" });
+  function svg(tag, props = {}, ...children) {
+    const node = document.createElementNS(svgNS, tag);
+    for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
+  }
+
+  const paths = {
+    cast: "M2 8V5q0-1 1-1h18q1 0 1 1v14q0 1-1 1h-7M2 11a9 9 0 0 1 9 9M2 15a5 5 0 0 1 5 5M2 19a1 1 0 0 1 1 1",
+    tv: "M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8",
+    chevron: "m6 9 6 6 6-6",
+    stop: "M6 6h12v12H6z",
+    volume: "M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14",
+    muted: "M3 9h4l5-5v16l-5-5H3zM16 10l5 5m0-5-5 5",
+    captions: "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2m6 6a3 3 0 1 0 0 4m8-4a3 3 0 1 0 0 4",
+    back: "M4 9a9 9 0 1 1 .7 8M4 3v6h6",
+    ahead: "M20 9a9 9 0 1 0-.7 8M20 3v6h-6",
+    mini: "M3 9V4h18v6M3 9v11h6M12 13h9v7h-9z",
+    expand: "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5",
+    Transfers: "M7 3v17m-5-5 5 5 5-5M17 21V4m-5 5 5-5 5 5",
+    Library: "M3 4v16m4-16v16m4-14v14m4-15 5 15M3 8h4m-4 8h4m9-7 2.8-.85",
+    Settings:
+      "M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10 M13 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M10 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+    Diagnostics: "M2 12h5l3-9 4 18 3-9h5",
+    gear: "M9.8 3.7 10.5 2h3l.7 1.7 2.2 1.1 1.8-.5 2.2 2.2-.6 2 .9 2 1.3.6v2.6l-1.7.8-.9 2 .5 1.7-2 2-2-.6-2 .9-.7 1.5h-2.7l-.8-1.6-2.1-.9-1.7.6-2.1-2.2.5-1.8-.9-2-1.5-.8v-2.7l1.6-.7.9-2-.6-1.8 2.1-2.1 1.9.6zM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
+    keyboard:
+      "M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15.5h8",
+    magnet:
+      "M4.2 8.2 10 2.4 13.6 6l-5.8 5.8a3.1 3.1 0 0 0 4.4 4.4l5.8-5.8 3.6 3.6-5.8 5.8A8.2 8.2 0 0 1 4.2 8.2ZM7.1 5.3l3.6 3.6m4.4 4.4 3.6 3.6",
+    browse: "M14 2H6a2 2 0 0 0-2 2v16q0 2 2 2h12q2 0 2-2V8zM14 2v6h6M12 18v-7m-3 3 3-3 3 3",
+    play: "M6 4.6q0-2.4 2-1.1l12 7.2q2 1.3 0 2.6L8 20.5q-2 1.3-2-1.1z",
+    pause: "M6.6 5v14m10.8-14v14",
+    plus: "M12 4v16M4 12h16",
+    close: "M6 6l12 12M6 18 18 6",
+    down: "M12 3v17m-7-7 7 7 7-7",
+    up: "M12 21V4m-7 7 7-7 7 7",
+    peers:
+      "M15 21v-2q0-4-4-4H6q-4 0-4 4v2M12.5 7.5a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a3.7 3.7 0 0 1 0 7.1m1 4c3 .5 5 1.8 5 5.9",
+    cpu: "M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
+    ram: "M3 6h18q1 0 1 1v9H2V7q0-1 1-1M5 19h14M6 10v2m4-2v2m4-2v2m4-2v2",
+    search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
+    sort: "M3 6h11M3 12h8M3 18h5M18 5v14m-4-4 4 4 4-4",
+    filter: "M3 6h18M6 12h12m-9 6h6",
+    clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
+    files: "M2 8V6q0-2 2-2h5l2.5 3H20q2 0 2 2v9q0 2-2 2H4q-2 0-2-2zM2 10h20",
+    remove: "M3.5 6h17M9 6V3h6v3M5.5 6l1 13q.1 2 2 2h7q1.9 0 2-2l1-13M10 10v7m4-7v7",
+    vlc: "M5.6 17 10.8 3q1.2-2.1 2.4 0l5.2 14M5.4 17h13.2q1.2 0 2 1.7L22 21H2l1.4-2.3Q4.2 17 5.4 17ZM9 8q3 1.5 6 0M7.2 12q4.8 2.1 9.6 0",
+    copy: "M10 8h9q2 0 2 2v9q0 2-2 2h-9q-2 0-2-2v-9q0-2 2-2M4 16q-1 0-1-2V5q0-2 2-2h9q2 0 2 1",
+    disk: "M2 14l3-9h14l3 9M4 13h16q2 0 2 2v3q0 2-2 2H4q-2 0-2-2v-3q0-2 2-2M6 16.5h.2m3.8 0h.2",
+    streaming: "M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4",
+    refresh: "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
+    check: "M5 12l4 4L19 6",
+    info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.1",
+    globe: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-6 6-6 14 0 20 6-6 6-14 0-20",
+    network: "M8 3h8v5H8zM2 16h7v5H2zm13 0h7v5h-7zM5.5 16v-4h13v4M12 8v4",
+    screen: "M4 4h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8M10 8l5 3-5 3z",
+    code: "m7 6-6 6 6 6m10-12 6 6-6 6m-3-15-4 18",
+    file: "M14 2H5v20h14V7zM14 2v5h5",
+    power: "M12 3v9M6.35 6.35a8 8 0 1 0 11.3 0",
+    external: "M14 4h6v6M10 14 20 4M19 14v5q0 1-1 1H5q-1 0-1-1V6q0-1 1-1h5",
+  };
+  function icon(name, size = 17) {
+    return svg(
+      "svg",
+      {
+        class: "icon",
+        width: size,
+        height: size,
+        viewBox: "0 0 24 24",
+        fill: name === "play" || name === "stop" ? "currentColor" : "none",
+        stroke: "currentColor",
+        "stroke-width": name === "pause" ? 3 : name === "play" ? 1 : 1.75,
+        "stroke-linejoin": "round",
+        "stroke-linecap": "round",
+        "aria-hidden": true,
+      },
+      svg("path", { d: paths[name] }),
+    );
+  }
+  function onError(e) {
+    toast(e.message || String(e), true);
+  }
+  const handle = fn => async event => {
+    const b = event?.currentTarget;
+    if (b?.dataset?.busy) {
+      event.preventDefault();
+      return;
+    }
+    if (b?.dataset) b.dataset.busy = "1";
+    try {
+      await fn(event);
+    } catch (e) {
+      onError(e);
+    } finally {
+      if (b?.dataset) delete b.dataset.busy;
+    }
+  };
+  function button(label, fn, cls = "btn", symbol, size = 16) {
+    return el(
+      "button",
+      { className: cls, type: "button", onclick: handle(fn) },
+      symbol ? icon(symbol, size) : null,
+      label,
+    );
+  }
+  function glyph(title, symbol, fn, size = 18, cls = "") {
+    return el(
+      "button",
+      { className: "icon-btn " + cls, type: "button", title, "aria-label": title, onclick: handle(fn) },
+      icon(symbol, size),
+    );
+  }
+  const mini = (symbol, value, size = 14) => span("mini", icon(symbol, size), value);
+  function amount(n) {
+    let i = 0;
+    while (n >= 1024 && i < 5) {
+      n /= 1024;
+      i++;
+    }
+    return [
+      i === 0 || n >= 100 ? String(Math.round(n)) : n.toFixed(1),
+      ["B", "KiB", "MiB", "GiB", "TiB", "PiB"][i],
+    ];
+  }
+  const bytes = n => amount(n).join(" ");
+  const speed = n => bytes(n) + "/s";
+  function duration(n) {
+    n = Math.max(0, Math.round(n));
+    if (n < 60) return n + "s";
+    if (n < 3600) return Math.floor(n / 60) + "m " + (n % 60) + "s";
+    if (n < 86400) return Math.floor(n / 3600) + "h " + Math.floor((n % 3600) / 60) + "m";
+    return Math.floor(n / 86400) + "d " + Math.floor((n % 86400) / 3600) + "h";
+  }
+  function ago(date) {
+    const s = (Date.now() - Date.parse(date)) / 1000;
+    return s < 60 ? "just now" : duration(s).split(" ")[0] + " ago";
+  }
+  function track(pct, label) {
+    const n = Math.max(0, Math.min(100, pct));
+    const bar = el("div", {
+      className: "track",
+      role: "progressbar",
+      "aria-label": label,
+      "aria-valuenow": n,
+    });
+    const fill = div("fill");
+    fill.style.width = n + "%";
+    bar.append(fill);
+    return bar;
+  }
+  let toastTimeout;
+  const topDialog = () => [$("sheet"), $("player"), $("drawer")].find(d => d.matches(":modal"));
+  function toast(message, bad = false) {
+    const box = $("toast");
+    (topDialog() || document.body).append(box);
+    box.className = bad ? "bad" : "";
+    box.textContent = message;
+    box.hidden = false;
+    clearTimeout(toastTimeout);
+    toastTimeout = setTimeout(() => (box.hidden = true), bad ? 8500 : 3000);
+  }
+  function modal(id, title, ...body) {
+    const d = $(id);
+    const close = glyph("Close", "close", () => d.close(), 20);
+    d.replaceChildren(
+      div("sheet-head", el("h2", { id: id + "Title" }, title), close),
+      div("sheet-body", ...body),
+    );
+    if (!d.open) d.showModal();
+    d.scrollTop = 0;
+  }
+  function ask(title, body, choices) {
+    const buttons = div(
+      "actions",
+      button("Cancel", () => $("sheet").close(), "quiet"),
+    );
+    for (const [label, fn, cls] of choices)
+      buttons.append(
+        button(
+          label,
+          () => {
+            $("sheet").close();
+            return fn();
+          },
+          cls,
+        ),
+      );
+    modal("sheet", title, ...body, buttons);
+  }
+  for (const d of document.querySelectorAll("dialog")) {
+    d.addEventListener("click", e => {
+      const r = d.getBoundingClientRect();
+      if (
+        e.target === d &&
+        (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)
+      )
+        d.close();
+    });
+  }
+  async function api(path, method = "GET", body) {
+    if (demo) throw new Error("This action requires a running daemon.");
+    const options = { method, headers: {}, mode: "same-origin", cache: "no-store" };
+    if (body instanceof Blob) {
+      options.headers["Content-Type"] = "application/x-bittorrent";
+      options.body = body;
+    } else if (body !== undefined) {
+      options.headers["Content-Type"] = "application/json";
+      options.body = JSON.stringify(body);
+    }
+    const r = await fetch(base + path, options);
+    const raw = await r.text();
+    let value;
+    try {
+      value = JSON.parse(raw);
+    } catch {}
+    if (!r.ok) {
+      const message = value?.error?.message || value?.message || raw || "HTTP " + r.status;
+      throw Object.assign(new Error(message), { status: r.status });
+    }
+    if (path.startsWith("cast/") && method === "POST" && !raw.trim()) return {};
+    if (!value) throw new Error("Unexpected response from torr.");
+    return value;
+  }
+  const route = (hash, suffix = "") => "torrents/" + encodeURIComponent(hash) + suffix;
+  const byHash = hash => data?.torrents.find(t => t.info_hash === hash);
+  async function copy(text, what = "Stream URL") {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      if (nativeApp) {
+        appAction("copyText", { text });
+      } else {
+        const area = el("textarea", { value: text, readOnly: true });
+        (topDialog() || document.body).append(area);
+        area.select();
+        const copied = document.execCommand("copy");
+        area.remove();
+        if (!copied) throw new Error("Clipboard access is unavailable.");
+      }
+    }
+    toast(what + " copied" + (demo ? " (demo)" : ""));
+  }
+  function copyUrl(url, what) {
+    if (!url) throw new Error("No URL available.");
+    if (new URL(url).searchParams.has("token")) {
+      ask(
+        "Copy a private URL?",
+        [
+          para(
+            "This link includes the access token for your entire torr daemon. Share it only with a trusted player.",
+          ),
+        ],
+        [["Copy URL", () => copy(url, what), "btn primary"]],
+      );
+    } else return copy(url, what);
+  }
+
+  // Decorative, locally drawn covers. No remote lookup of media names.
+  let serial = 0;
+  function artwork(type, wide = false) {
+    const prefix = "a" + ++serial + "-";
+    const defs = svg("defs");
+    const scene = svg(
+      "svg",
+      {
+        viewBox: wide ? "0 0 160 90" : "35 0 90 90",
+        "aria-hidden": "true",
+        preserveAspectRatio: "xMidYMid slice",
+      },
+      defs,
+    );
+    function gradient(name, colors, diagonal = false) {
+      const id = prefix + name;
+      defs.append(
+        svg(
+          "linearGradient",
+          { id, x2: diagonal ? "1" : "0", y2: "1" },
+          ...colors.map((color, i) => svg("stop", { offset: i / (colors.length - 1), "stop-color": color })),
+        ),
+      );
+      return "url(#" + id + ")";
+    }
+    const path = (d, fill, more = {}) => scene.append(svg("path", { d, fill, ...more }));
+    const circle = (cx, cy, r, fill, more = {}) => scene.append(svg("circle", { cx, cy, r, fill, ...more }));
+    const rect = (x, y, width, height, rx, fill, more = {}) =>
+      scene.append(svg("rect", { x, y, width, height, rx, fill, ...more }));
+    let seed = 207;
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const glow = (x, y, r, color) => {
+      const id = prefix + "glow";
+      defs.append(svg("radialGradient", { id },
+        svg("stop", { "stop-color": color }),
+        svg("stop", { offset: 1, "stop-color": color, "stop-opacity": 0 })));
+      circle(x, y, r, "url(#" + id + ")");
+    };
+    function pines(start, y, width, size, n, color) {
+      let shape = "";
+      for (let i = 0; i < n; i++) {
+        const x = start + random() * width;
+        const h = size * (.18 + random() * .82);
+        shape += "M" + x.toFixed(1) + " " + (y - h).toFixed(1) + "l-" + (h * .18).toFixed(1) + " " +
+          h.toFixed(1) + "h" + (h * .36).toFixed(1) + "Z";
+      }
+      path(shape, color);
+    }
+    if (type === "sun") {
+      rect(0,0,160,90,0,gradient("sky",["#611326","#ec4936","#ff9967","#ffe4a5"]));
+      glow(92,35,60,"#ffbd6a");
+      circle(92,36,22,"#fff0be");
+      for (let i = 0; i < 23; i++)
+        path("M" + random()*160 + " " + random()*46 + "l" + (random()*40-80) + " 2h75Z","#ffb175",{opacity:.13});
+      path("M0 49 26 33 34 36 38 34 67 46 85 43 103 47 114 42 122 41 142 36 160 34V90H0Z","#f5814c");
+      path("M0 14 24 28 48 46 80 53 106 55 125 44 146 37 160 26V90H0Z","#bd402f");
+      path("M0 27Q42 52 77 55T160 36V90H0Z",gradient("dunes",["#8b2931","#fc7042","#ffab5c"]));
+      path("M0 44Q34 58 101 58L160 44V90H0Z","#ff9557");
+      path("M0 61Q46 49 85 61T160 55V90H0Z",gradient("sand",["#d54b32","#ff9650"]));
+      path("M0 30Q50 66 114 69L160 66V90H0Z","#601526");
+      path("M0 31Q44 52 88 65Q32 58 0 42Z","#9b2730");
+      path("M0 71Q64 61 94 65T160 43V90H0Z",gradient("draw",["#430f26","#1c091b"]));
+      path("M0 83Q48 60 96 65Q55 65 0 88Z","#a62929");
+      path("M83 54l-3 8 2-1-1 5h1l2-5 1 5h1l-1-10 6 4-4-5Z","#230e1d");
+      circle(84.2,53.3,1.45,"#22101d");
+    } else if (type === "night") {
+      rect(0,0,160,90,0,gradient("sky",["#0d2142","#4386b7","#badff6","#f3e9ce"]));
+      glow(116,44,60,"#e5ffff");
+      for (let i=0;i<58;i++) circle(random()*160,random()*35,random()*.55,"#eefbff",{opacity:.7});
+      circle(116,22,6,"#e2faff");
+      path("M0 58 15 46 23 50 44 34 58 44 84 40 104 50 139 34 160 41V77H0Z","#89b8cf");
+      path("M0 68 34 52 50 39 55 40 75 13 86 26 92 28 104 43 111 42 130 54 160 57V90H0Z","#24537c");
+      path("M8 65 33 52 50 39 55 40 75 13 69 32 62 41 67 30 51 53 54 45 39 55 42 50Z","#ebf8ff");
+      path("M75 13 86 26 92 28 104 43 94 36 102 50 81 27 85 36 79 29Z","#a1cbe3");
+      path("M75 13 71 39 62 54 74 40 84 47 77 27Z","#417fad");
+      path("M0 27 30 45 34 45 59 59 78 64 114 53 141 37 160 31V90H0Z","#143558");
+      path("M0 31 29 47 33 46 46 54 26 50 34 55 16 49Z","#5f91b7");
+      path("M160 31 141 37 113 54 131 48 126 51 146 40Z","#93bad0");
+      rect(0,66,160,24,0,gradient("lake",["#86b8d6","#235987","#0c263f"]));
+      path("M48 67 73 88 98 66Z","#387098");
+      path("M0 52 45 62 62 68 32 69 54 74 36 77 58 90H0ZM160 51 116 63 96 67 135 68 106 76 123 81 106 90H160Z","#071b30");
+      pines(0,68,41,20,37,"#081d32"); pines(124,68,38,17,36,"#071b30");
+    } else if (type === "mist") {
+      rect(0,0,160,90,0,gradient("fog",["#568483","#c0dad0","#f9e8bf","#325e5c"]));
+      circle(67,32,12,"#fff7d6");
+      path("M0 42 38 34 62 48 76 40 95 41 118 30 160 34V90H0Z","#7eaaa1");
+      path("M160 12Q112 37 58 57L160 59Z","#396b65");
+      pines(100,54,60,22,90,"#396b65");
+      path("M0 24Q47 47 93 55L0 64Z","#24514e");
+      pines(0,56,43,27,50,"#24514e"); pines(0,58,66,13,76,"#24514e");
+      rect(0,56,160,34,0,gradient("water",["#aaccba","#537c78","#18494a"]));
+      for (let i=0;i<38;i++) rect(68+random()*34,56+random()*34,random()*19,.38,0,"#ffefd4",{opacity:.35});
+      path("M70 69q12 2 24 0l-4 3H73Z","#0a272a");
+      path("M81 70l1-5 2-1 3 6Z","#153133");circle(83.5,63.5,1.6,"#153133");
+      path("M64 19q4-2 7 2 2-5 7-4M81 25q2-1 4 1 1-3 4-3","none",{stroke:"#1e4845"});
+      path("M0 40 45 58 53 62 26 66 59 90H0ZM160 37 120 56 110 58 130 61 108 90H160Z","#092529");
+      pines(0,63,36,58,25,"#092529"); pines(128,62,39,46,21,"#092529");
+    } else if (type === "city") {
+      rect(0,0,160,90,0,gradient("dusk",["#201945","#664292","#cf7596","#ffb799"]));
+      glow(89,48,54,"#ff8472");
+      circle(93,42,16,"#ffd2b3");
+      for(let layer=0;layer<3;layer++) {
+        for(let x=0;x<160;) {
+          const w=4+random()*12;
+          const levels=11+random()*34+Math.abs(80-x)*.4-layer*6;
+          const y=90-levels;
+          rect(x,y,w,levels,0,["#794778","#482960","#1c1635"][layer]);
+          rect(x+2,y-5,.8,5,0,"#312141");
+          for(let i=x+2;i<x+w-1;i+=3)
+            for(let j=y+3;j<86;j+=4) if(random()>.54) rect(i,j,1.5,1,0,"#ffb788",{opacity:random()});
+          x+=w;
+        }
+      }
+      path("M0 78H160V90H0Z","#130f23");
+      path("M0 72H160M22 0V90M136 0V90","none",{stroke:"#0f0a22","stroke-width":2});
+      path("M22 12Q68 31 136 14M22 19Q83 29 136 10","none",{stroke:"#1a1334","stroke-width":.7});
+    } else if (type === "audio") {
+      rect(35, 0, 90, 90, 0, gradient("v", ["#72539c", "#48346f", "#241937"], true));
+      circle(
+        85,
+        45,
+        39,
+        gradient("vinyl", ["#090914", "#413654", "#110f20", "#080810", "#372c47", "#171321"], true),
+      );
+      for (let r = 18; r < 40; r += 2)
+        circle(85, 45, r, "none", { stroke: "#cec3f1", "stroke-width": 0.4, opacity: 0.35 });
+      circle(85, 45, 14, "#cfb1fd");
+      circle(85, 45, 3, "#191426");
+      path("M51 21v42m0-42 17-3v32", "none", { stroke: "#fff", "stroke-width": 3, opacity: 0.6 });
+      circle(46, 63, 6, "#fff", { opacity: 0.6 });
+      circle(63, 50, 6, "#fff", { opacity: 0.6 });
+    } else if (type === "drive") {
+      const metal = gradient("metal", ["#c7cbd4", "#eff0f4", "#a7acb8"]);
+      path(
+        "M49 12Q50 7 56 7H104Q110 7 111 12L119 61V76Q119 82 113 82H47Q41 82 41 76V61Z",
+        gradient("shell", ["#c1c5cd", "#686f7d", "#30353c"]),
+      );
+      path("M50 12Q51 8 55 8H105Q109 8 110 12L118 60Q119 65 114 65H46Q41 65 42 60Z", metal);
+      rect(47, 68, 66, 10, 4, "#454a54");
+      rect(53, 72, 28, 2, 1, "#26282e");
+      circle(106, 73, 2, "#61f9ad");
+      circle(
+        80,
+        35,
+        22,
+        gradient("disc", ["#f3f3fc", "#b5b8c0", "#bccbe7", "#f8fcff", "#c5bdda", "#b3b8c7"], true),
+        { stroke: "#a0a4b1" },
+      );
+      circle(80, 35, 8, "#e2e4ea", { stroke: "#adb1bb" });
+      circle(80, 35, 4, "#777b86");
+    } else {
+      path(
+        "M39 23q0-7 7-7h23l9 8h36q7 0 7 7v38q0 7-7 7H46q-7 0-7-7Z",
+        gradient("back", ["#a6d9ff", "#4fa1eb", "#1a61b8"]),
+      );
+      rect(44, 28, 72, 37, 4, "#d4e8ff");
+      rect(38, 32, 84, 45, 7, gradient("front", ["#8ed2ff", "#3194ef"]), {
+        stroke: "#abdcff",
+        "stroke-width": 0.7,
+      });
+      path("M72 48h16M72 54h16M72 60h11", "none", {
+        stroke: "#2167ac",
+        "stroke-width": 3,
+        "stroke-linecap": "round",
+        opacity: 0.65,
+      });
+    }
+    return scene;
+  }
+  function cover(item) {
+    const name = item.name.toLowerCase();
+    const audio = /\.(flac|mp3|wav|m4a|aac|ogg|opus)$|soundtrack|\bflac\b/.test(name);
+    const media = item.main_file != null || item.files?.some(f => f.is_video);
+    const type =
+      item.art ||
+      (/\.(iso|dmg|img)$/.test(name)
+        ? "drive"
+        : audio
+          ? "audio"
+          : media
+            ? parseInt(item.info_hash[0], 16) % 2
+              ? "sun"
+              : "night"
+            : "folder");
+    return div("art " + (["sun", "night", "mist", "city", "audio"].includes(type) ? "cover" : ""), artwork(type, ["sun", "night", "mist", "city"].includes(type)));
+  }
+
+  // Sample data stays in memory. Live requests use only the same-origin daemon.
+  const settingsGroups = [
+    [
+      "Storage & Library",
+      "disk",
+      [
+        [
+          "download_dir",
+          "Library folder",
+          "~/Downloads/torr",
+          "reload",
+          "Each transfer gets its own subfolder.",
+        ],
+        ["watch_dir", "Watch folder", null, "live", "Automatically import .torrent and .magnet files."],
+        [
+          "catalog_max_gb",
+          "Automatic pruning (GB)",
+          null,
+          "live",
+          "Deletes the least recently used finished transfers above this limit.",
+        ],
+      ],
+    ],
+    [
+      "Network & Performance",
+      "globe",
+      [
+        ["download_limit_bps", "Download limit (B/s)", null, "live"],
+        ["upload_limit_bps", "Upload limit (B/s)", null, "live"],
+        ["listen_port", "Listening port", 51413, "reload"],
+        ["enable_tcp", "TCP", true, "reload"],
+        ["enable_utp", "uTP over UDP", false, "reload"],
+        ["enable_dht", "DHT peer discovery", true, "reload"],
+        ["enable_lsd", "Local peer discovery", true, "reload"],
+        ["enable_upnp", "UPnP port forwarding", true, "reload"],
+        ["bind_interface", "Network interface", null, "reload"],
+        ["peer_connect_timeout_ms", "Connection timeout (ms)", 3000, "reload"],
+        ["peer_read_write_timeout_ms", "Peer timeout (ms)", 10000, "reload"],
+        ["peer_request_window", "Requests per peer", 128, "reload"],
+        ["max_peers_per_torrent", "Peers per torrent", 80, "reload"],
+        ["max_peers_total", "Total peers", 250, "reload"],
+        ["concurrent_init_limit", "Concurrent file checks", 8, "reload"],
+        ["worker_threads", "Worker threads", 1, "restart"],
+        ["auto_inject_trackers", "Add extra trackers", true, "live"],
+        ["extra_trackers", "Extra trackers", [], "live"],
+      ],
+    ],
+    [
+      "Streaming",
+      "screen",
+      [
+        [
+          "default_player",
+          "Default player",
+          "auto",
+          "live",
+          "Used when opening a file in an external player.",
+        ],
+        ["stream_head_mib", "Head buffer (MiB)", 2, "live", "Fetch the start of the file first."],
+        ["stream_tail_mib", "Tail buffer (MiB)", 4, "live", "Fetch the end for MP4 metadata and MKV cues."],
+        ["stream_readahead_mib", "Read ahead (MiB)", 32, "live", "Keep at least 32 MiB ahead of playback."],
+        ["stream_chunk_kib", "Read size (KiB)", 256, "live"],
+        ["stream_request_window", "Requests per streaming peer", 32, "live"],
+      ],
+    ],
+    [
+      "API",
+      "code",
+      [
+        [
+          "api_bind",
+          "Listen address",
+          "127.0.0.1:7878",
+          "restart",
+          "Non-loopback addresses require an access token.",
+        ],
+        ["api_allowed_hosts", "Additional hosts", [], "live", "One host name per line."],
+      ],
+    ],
+  ];
+  const definitions = settingsGroups.flatMap(g => g[2]);
+  function demoConfig() {
+    const fields = definitions.map(([key, label, value, apply, description]) => {
+      let type = Array.isArray(value) ? "array" : typeof value === "number" ? "integer" : typeof value;
+      if (value === null)
+        type = [["bind_interface", "watch_dir"].includes(key) ? "string" : "integer", "null"];
+      const schema = { type, description: description || label };
+      if (key === "default_player") schema.enum = ["auto", "iina", "vlc", "mpv", "browser"];
+      return { key, apply, schema, default: value };
+    });
+    const config = { ...Object.fromEntries(fields.map(f => [f.key, f.default])), ...demoValues };
+    return {
+      path: "~/.config/torr/config.toml",
+      fields,
+      config,
+      restart_required: fields
+        .filter(f => f.apply === "restart" && config[f.key] !== f.default)
+        .map(f => f.key),
+    };
+  }
+  function sample(id, name, art, state, pct, size, down, up, peers, days, media, extras = []) {
+    const hash = id.toString(16).padStart(40, "0");
+    const root = "http://127.0.0.1:7878/api/v1/" + route(hash);
+    const video = ["sun", "night", "mist", "city"].includes(art),
+      audio = art === "audio";
+    const total = Math.round(size * GiB),
+      got = Math.round((total * pct) / 100);
+    const files = [name, ...extras].map((n, index) => {
+      const is_video = video && index === 0,
+        is_audio = audio && /\.flac$/i.test(n);
+      const length = index ? MiB : total - extras.length * MiB;
+      return {
+        index,
+        name: n,
+        rel_path: n,
+        size: length,
+        downloaded_bytes: Math.round((length * pct) / 100),
+        selected: true,
+        is_video,
+        is_audio,
+        mime: is_video ? "video/mp4" : is_audio ? "audio/flac" : "application/octet-stream",
+        stream_url: root + "/stream/" + index,
+      };
+    });
+    const added_at = new Date(Date.now() - days * 86400000).toISOString();
+    return {
+      info_hash: hash,
+      name,
+      art,
+      state,
+      paused: state === "paused",
+      finished: pct === 100,
+      completed: pct === 100,
+      progress_pct: pct,
+      total_bytes: total,
+      downloaded_bytes: got,
+      uploaded_bytes: up * MiB * 90,
+      download_bps: down * MiB,
+      upload_bps: up * MiB,
+      eta_secs: down ? (total - got) / down / MiB : null,
+      peers: { live: peers, seen: peers + 6 },
+      added_at,
+      file_count: files.length,
+      main_file: video || audio ? 0 : null,
+      files,
+      stream_url: root + "/stream",
+      playlist_url: root + "/playlist.m3u",
+      media_info: media
+        ? { height: media[0], video_codec: media[1], audio_codec: media[2], duration_secs: media[3] }
+        : null,
+    };
+  }
+  function initDemo() {
+    demoRows = [
+      sample(
+        1,
+        "The Last Horizon (2026).mkv",
+        "sun",
+        "downloading",
+        68.4,
+        8.4,
+        18.6,
+        0,
+        24,
+        0.002,
+        [2160, "hevc", "aac", 6420],
+        ["English.srt", "French.srt"],
+      ),
+      sample(2, "Northbound (2025).mp4", "night", "downloading", 42.7, 5.9, 6.2, 0, 16, 0.006,
+        [1080, "h264", "aac", 5483], ["English.srt"]),
+      sample(3, "Stillwater (2024).mp4", "mist", "seeding", 100, 3.6, 0, 3.6, 18, 0.6, [
+        1080,
+        "h264",
+        "aac",
+        2650,
+      ]),
+      sample(4, "Night Service S01E03.mkv", "city", "paused", 24.3, 2.8, 0, 0, 0, 2.5,
+        [1080, "hevc", "aac", 3204]),
+    ];
+    demoLibrary = [
+      ...demoRows,
+      sample(5, "Blender Studio - Project Files.zip", "folder", "stored", 100, 2.8, 0, 0, 0, 3),
+      sample(8, "ubuntu-24.04.3-desktop-amd64.iso", "drive", "stored", 100, 5.9, 0, 0, 0, 4),
+      sample(6, "The Quiet Atlas (2023).mp4", "sun", "stored", 100, 15.8, 0, 0, 0, 6, [
+        2160,
+        "hevc",
+        "aac",
+        5016,
+      ]),
+      sample(7, "Field Recordings - Norway.flac", "audio", "stored", 100, 1.4, 0, 0, 0, 12, [
+        null,
+        null,
+        "flac",
+        3264,
+      ]),
+    ];
+  }
+  function demoData() {
+    const sum = key => demoRows.reduce((v, t) => v + t[key], 0);
+    const jitter =
+      0.05 * Math.sin(demoFrame * 1.9) +
+      0.04 * Math.sin(demoFrame * 0.73) +
+      0.07 * Math.sin(demoFrame * 0.31);
+    const scale = (key, limit, gain) => Math.min(gain, (limit ?? Infinity) / Math.max(1, sum(key)));
+    const down = scale("download_bps", demoValues.download_limit_bps, 1 + jitter);
+    const up = scale("upload_bps", demoValues.upload_limit_bps, 1 - jitter);
+    const torrents = demoRows.map(t => {
+      const speed = t.download_bps * down;
+      return {
+        ...t,
+        download_bps: speed,
+        upload_bps: t.upload_bps * up,
+        eta_secs: speed ? (t.total_bytes - t.downloaded_bytes) / speed : null,
+      };
+    });
+    const streams = Number(!!castStatus.active) + Number(!!playing);
+    const cfg = demoConfig().config;
+    return {
+      torrents,
+      stats: {
+        download_bps: sum("download_bps") * down,
+        upload_bps: sum("upload_bps") * up,
+        downloaded_bytes: sum("downloaded_bytes"),
+        uploaded_bytes: 4.68 * GiB,
+        peers: { live: torrents.reduce((v, t) => v + t.peers.live, 0), connecting: 4, dead: 2 },
+        active_streams: streams,
+        stream_slots: { players: { used: streams, total: 32 }, background: { used: 0, total: 8 } },
+        remux_available: true,
+        process: {
+          cpu_pct: 3.2 + jitter * 4,
+          rss_mib: 28,
+          uptime_secs: 4980 + demoFrame,
+          threads: 6,
+          cores: 12,
+        },
+        network: {
+          mode: [cfg.enable_tcp ? "tcp" : "", cfg.enable_utp ? "utp" : ""].filter(Boolean).join("+"),
+          listen_port: cfg.listen_port,
+          listeners: {
+            tcp: cfg.enable_tcp ? "0.0.0.0:" + cfg.listen_port : null,
+            udp: cfg.enable_utp ? "0.0.0.0:" + cfg.listen_port : null,
+          },
+          upnp: { state: cfg.enable_upnp ? "mapped" : "off" },
+          dht_nodes: cfg.enable_dht ? 326 : null,
+          bind_interface: cfg.bind_interface,
+        },
+        disk_free_bytes: 186.4 * GiB,
+      },
+    };
+  }
+  function demoCatalog() {
+    return {
+      entries: [...demoLibrary],
+      total_bytes: demoLibrary.reduce((n, t) => n + t.downloaded_bytes, 0),
+      library: demoConfig().config.download_dir,
+    };
+  }
+  function demoPrune(req) {
+    const entries = demoLibrary
+      .filter(t => t.completed && !t.streaming && t.info_hash !== playing?.hash)
+      .sort((a, b) => Date.parse(a.added_at) - Date.parse(b.added_at));
+    const removed = [];
+    let library_bytes = demoCatalog().total_bytes;
+    for (const t of entries) {
+      if (library_bytes <= req.max_gb * 1e9) break;
+      removed.push({ ...t, bytes: t.downloaded_bytes });
+      library_bytes -= t.downloaded_bytes;
+    }
+    const hashes = removed.map(t => t.info_hash);
+    const report = {
+      dry_run: req.dry_run,
+      removed,
+      hashes,
+      catalog_revision: String(revision),
+      reclaimed_bytes: demoCatalog().total_bytes - library_bytes,
+      failed: [],
+      skipped: [],
+    };
+    if (!req.dry_run) {
+      if (
+        req.expected_revision !== String(revision) ||
+        JSON.stringify(req.approved_hashes) !== JSON.stringify(hashes)
+      )
+        throw new Error("Library changed. Preview again.");
+      demoLibrary = demoLibrary.filter(t => !hashes.includes(t.info_hash));
+      demoRows = demoRows.filter(t => !hashes.includes(t.info_hash));
+      revision++;
+      update(demoData());
+    }
+    return report;
+  }
+
+  const metrics = [
+    ["Download", "down"],
+    ["Upload", "up"],
+    ["Peers", "peers"],
+    ["CPU", "cpu"],
+    ["RAM", "ram"],
+  ].map(([label, symbol], i) => {
+    const value = div("stat-value");
+    const box = div("metric", div("", div("stat-label", icon(symbol, 16), label), value));
+    $("rate").append(box);
+    if (i > 1) return { value };
+    const id = "spark" + i,
+      color = i ? "#46dbab" : "#ff4d5a";
+    const area = svg("path", { fill: "url(#" + id + ")" }),
+      line = svg("path", {
+        stroke: color,
+        "stroke-width": "1.65",
+        fill: "none",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+      });
+    const dot = svg("circle", { r: 2.5, fill: color, cx: 126 });
+    const chart = svg(
+      "svg",
+      { class: "chart", viewBox: "0 0 130 46", preserveAspectRatio: "none", "aria-hidden": true },
+      svg(
+        "defs",
+        {},
+        svg(
+          "linearGradient",
+          { id, x2: 0, y2: 1 },
+          svg("stop", { "stop-color": color, "stop-opacity": 0.24 }),
+          svg("stop", { offset: 1, "stop-color": color, "stop-opacity": 0 }),
+        ),
+      ),
+      area,
+      line,
+      dot,
+    );
+    box.append(chart);
+    const samples = Array.from({ length: 46 }, (_, j) =>
+      demo
+        ? (i ? 3.6 : 24.8) *
+          MiB *
+          (0.72 +
+            0.22 * Math.sin(j * 0.34 + i) +
+            0.14 * Math.cos(j * 1.9 - i) +
+            0.1 * Math.sin(j * 5.5) +
+            0.09 * Math.sin(j * 2.22 + 4 * i))
+        : 0,
+    );
+    return { value, area, line, dot, samples };
+  });
+  function showStats(s) {
+    const values = [s.download_bps, s.upload_bps, s.peers.live, s.process.cpu_pct, s.process.rss_mib];
+    metrics.forEach(({ value, area, line, dot, samples }, i) => {
+      const n = values[i];
+      if (i > 1) {
+        value.replaceChildren(i === 3 ? n.toFixed(1) + "%" : String(Math.round(n)));
+        if (i === 4) value.append(el("small", {}, "MiB"));
+        return;
+      }
+      const [number, unit] = amount(n);
+      value.replaceChildren(number, el("small", {}, unit + "/s"));
+      samples.shift();
+      samples.push(n);
+      const peak = Math.max(...samples, 1);
+      const points = samples.map((v, j) => [(j * 126) / (samples.length - 1), 43 - (v * 39) / peak]);
+      const d = "M" + points.map(([x, y]) => x.toFixed(1) + " " + y.toFixed(1)).join(" L");
+      line.setAttribute("d", d);
+      area.setAttribute("d", d + "V46H0Z");
+      dot.setAttribute("cy", points.at(-1)[1]);
+    });
+    document.title = (s.download_bps ? speed(s.download_bps) + " · " : "") + "torr";
+    $("free").replaceChildren(
+      icon("disk", 15),
+      s.disk_free_bytes == null ? "Free space unknown" : bytes(s.disk_free_bytes) + " free",
+    );
+    $("totals").replaceChildren(
+      mini("down", bytes(s.downloaded_bytes) + " received"),
+      mini("up", bytes(s.uploaded_bytes) + " sent"),
+    );
+  }
+  function connection(ok) {
+    $("connection").textContent = demo ? "Demo session" : ok ? "Connected" : "Reconnecting";
+    $("connection").parentElement.classList.toggle("waiting", !ok);
+    $("offline").hidden = ok;
+  }
+  function update(next) {
+    data = next;
+    if (typeof next.stats?.remux_available === "boolean") remuxAvailable = next.stats.remux_available;
+    showStats(next.stats);
+    if (section === 0) renderTransfers();
+    if (section === 3 && diagnosis) updateTiles(next.stats);
+  }
+  async function refresh() {
+    if (demo) {
+      update(demoData());
+      return;
+    }
+    const before = latest;
+    const [stats, { torrents }] = await Promise.all([api("stats"), api("torrents")]);
+    if (latest === before) update({ stats, torrents });
+  }
+  function connect() {
+    if (demo) {
+      initDemo();
+      connection(true);
+      update(demoData());
+      setInterval(() => {
+        demoFrame++;
+        update(demoData());
+      }, 1800);
+      return;
+    }
+    const events = new EventSource(base + "events");
+    events.addEventListener("telemetry", e => {
+      try {
+        const next = JSON.parse(e.data);
+        latest++;
+        update(next);
+        connection(true);
+      } catch (err) {
+        onError(err);
+      }
+    });
+    events.onerror = () => {
+      connection(false);
+      if (events.readyState === EventSource.CLOSED) setTimeout(connect, 4500);
+    };
+    refresh().catch(() => connection(false));
+    api("config")
+      .then(cfg => {
+        if (cfg?.config?.default_player) preferredPlayer = cfg.config.default_player;
+      })
+      .catch(() => {});
+  }
+
+  // Cast state is independent of SSE. A receiver can also be controlled from the TV.
+  const localVideo = path => /^~?\/.+\.(mkv|mp4|m4v|mov|avi|webm|ts|m2ts|mpg|mpeg|wmv|flv|ogv)$/i.test(path);
+  const basename = path => path.split("/").pop();
+  const clamp = (n, max) => Math.min(max, Math.max(0, Number(n) || 0));
+  const clock = secs => {
+    const t = Math.floor(Math.max(0, secs || 0));
+    const digits = n => String(n).padStart(2, "0");
+    return (t >= 3600 ? Math.floor(t / 3600) + ":" : "") + digits(Math.floor(t / 60) % 60) + ":" + digits(t % 60);
+  };
+  const sampleDevices = [
+    { id: "living-room", name: "Living Room TV", model: "Chromecast", status: "Backdrop", busy: false },
+    { id: "studio", name: "Studio TV", model: "Google TV", status: "YouTube", busy: true },
+  ];
+  let castStatus = { active: false }, devices = [], selectedId = "", castSource = null;
+  let deviceRequest = 0, pendingStatus = null, castTimer, changedAt, castBusy = false, unavailable = false;
+  let artworkKey, trackKey, lastVolume = .8;
+  const dragging = new Set();
+  const deviceId = d => d.id || d.ip || d.name;
+  const isCurrent = d => castStatus.active && (
+    d.ip && castStatus.device_ip ? d.ip === castStatus.device_ip : d.name === castStatus.device
+  );
+  const selectedTV = () => devices.find(d => deviceId(d) === selectedId);
+  const isCasting = hash => castStatus.active && castSource?.torrent_id === hash;
+  function demoStatus(body, tv) {
+    const t = byHash(body.torrent_id) || demoLibrary.find(v => v.info_hash === body.torrent_id);
+    const media = t?.media_info || {};
+    const audioOnly = t?.art === "audio";
+    return {
+      active: true, device: tv.name, title: body.file_path ? basename(body.file_path) :
+        t?.files?.find(f => f.index === body.file_index)?.name || t?.name || "Video",
+      source_kind: body.file_path ? "file" : "torrent", state: "PLAYING",
+      current_time: body.start_secs || 0, duration: media.duration_secs || 6420,
+      volume: castStatus.volume ?? .8, muted: false, remuxing: !audioOnly && media.video_codec !== "h264",
+      video_codec: audioOnly ? null : media.video_codec || "hevc", audio_codec: media.audio_codec || "aac",
+      bit_depth: audioOnly || media.video_codec === "h264" ? 8 : 10,
+      subtitles: audioOnly ? [] : [{ id: 1, name: "English", language: "en-US" }, { id: 2, name: "French", language: "fr" }],
+      active_subtitle: audioOnly ? null : body.subtitle_track ?? null,
+    };
+  }
+  function paintPill() {
+    const active = castStatus.active;
+    $("cast-pill").classList.toggle("casting", active);
+    $("cast-label").textContent = active ? "Cast · " + castStatus.device : devices.length ? "Cast · " + devices.length : "Cast";
+    $("cast-pill").title = active ? "Casting to " + castStatus.device : "Choose a TV";
+  }
+  function renderDevices(list, message, submit) {
+    list.replaceChildren();
+    message.hidden = devices.length > 0;
+    message.textContent = devices.length ? "" : "No TVs found. Connect to the same Wi-Fi and refresh.";
+    const choose = d => {
+      selectedId = deviceId(d);
+      Array.from(list.children).forEach((row, i) =>
+        row.setAttribute("aria-pressed", deviceId(devices[i]) === selectedId));
+      submit.disabled = !selectedTV();
+    };
+    const current = devices.find(isCurrent);
+    const picked = selectedTV() || current || devices.find(d => !d.busy) || devices[0];
+    for (const d of devices) {
+      const active = isCurrent(d);
+      const row = button("", () => choose(d), "device");
+      const detail = [d.model, !active && d.status && d.status !== "Backdrop" ? d.status : null].filter(Boolean);
+      row.replaceChildren(icon(active ? "cast" : "tv", 21),
+        div("grow", div("clip", d.name), div("dim clip", detail.join(" · "))),
+        span(active ? "success" : d.busy ? "warning" : "dim", active ? "Casting" : d.busy ? "Busy" : "Ready"),
+        span("pick-check", icon("check", 13)));
+      row.title = [d.name, d.model, d.ip, d.status].filter(Boolean).join(" · ");
+      list.append(row);
+    }
+    if (picked) choose(picked);
+    else submit.disabled = true;
+    paintPill();
+  }
+  async function discover(list, message, submit, refresh) {
+    const request = ++deviceRequest;
+    list.replaceChildren();
+    message.hidden = false;
+    message.textContent = "Looking for TVs on your network…";
+    submit.disabled = refresh.disabled = true;
+    try {
+      const result = demo ? { devices: sampleDevices } : await api("cast/devices");
+      if (request !== deviceRequest) return;
+      if (!Array.isArray(result.devices)) throw new Error("Invalid device list.");
+      devices = result.devices;
+      renderDevices(list, message, submit);
+    } catch (err) {
+      if (request !== deviceRequest) return;
+      devices = [];
+      message.textContent = err.status === 404 ? "This daemon does not support casting." : err.message;
+      paintPill();
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  function refreshPanel() {
+    return discover($("device-list"), $("device-message"), $("quick-cast"), $("refresh-devices"));
+  }
+  function showCastPanel(open) {
+    $("cast-panel").hidden = !open;
+    $("cast-pill").setAttribute("aria-expanded", open);
+    if (open) {
+      options(false);
+      refreshPanel();
+      $("close-cast").focus({ preventScroll: true });
+    }
+  }
+  $("cast-pill").prepend(icon("cast", 17));
+  $("cast-pill").append(icon("chevron", 13));
+  $("cast-pill").onclick = () => showCastPanel($("cast-panel").hidden);
+  $("refresh-devices").prepend(icon("refresh", 14));
+  $("refresh-devices").onclick = refreshPanel;
+  $("close-cast").append(icon("close"));
+  $("close-cast").onclick = () => { showCastPanel(false); $("cast-pill").focus(); };
+  document.addEventListener("click", e => {
+    if (!$("cast-panel").hidden && !e.target.closest("#cast-panel,#cast-pill")) showCastPanel(false);
+  });
+  document.addEventListener("focusin", e => {
+    if (!$("cast-panel").hidden && !e.target.closest("#cast-panel,#cast-pill")) showCastPanel(false);
+  });
+  // Choose a receiver before adding a torrent. Cancelling must leave the queue untouched.
+  function chooseTV(title, intro = "") {
+    showCastPanel(false);
+    const list = div("devices"), message = para("");
+    const refresh = button("Refresh", () => discover(list, message, submit, refresh), "quiet", "refresh");
+    const sheet = $("sheet");
+    let picked = null;
+    const submit = button("Cast to TV", () => {
+      picked = selectedTV();
+      if (picked) sheet.close();
+    }, "btn primary", "cast");
+    const result = new Promise(resolve => sheet.addEventListener("close", () => resolve(picked), { once: true }));
+    modal("sheet", "Cast to TV", intro ? para(intro) : null, div("row cast-file", icon("file"), span("clip", title)),
+      div("row", span("grow dim", "Choose a TV"), refresh), list, message,
+      div("actions", button("Cancel", () => sheet.close(), "quiet"), submit));
+    discover(list, message, submit, refresh);
+    return result;
+  }
+  function updateRange(input, value) {
+    if (dragging.has(input)) return;
+    input.value = value;
+    paintRange(input);
+  }
+  function paintRange(input) {
+    const percent = input.max > 0 ? 100 * input.valueAsNumber / input.max : 0;
+    input.style.setProperty("--filled", percent + "%");
+    const seek = input === $("seek");
+    const label = seek ? clock(input.valueAsNumber) : Math.round(percent) + "%";
+    input.setAttribute("aria-valuetext", label);
+    if (seek) $("elapsed").textContent = label;
+  }
+  function position() {
+    const delta = castStatus.state === "PLAYING" ? (performance.now() - changedAt) / 1000 : 0;
+    return clamp(Number(castStatus.current_time || 0) + delta, castStatus.duration || Infinity);
+  }
+  function tick() {
+    if (!castStatus.active || dragging.has($("seek"))) return;
+    const time = position();
+    updateRange($("seek"), time);
+    $("elapsed").textContent = clock(time);
+    if (demo && castStatus.duration && time >= castStatus.duration && castStatus.state === "PLAYING")
+      receive({ ...castStatus, current_time: time, state: "IDLE" });
+  }
+  function receive(status) {
+    if (typeof status?.active !== "boolean") throw new Error("Invalid Cast status.");
+    const previous = castStatus;
+    castStatus = status;
+    changedAt = performance.now();
+    if (!status.active || previous.device !== status.device || previous.title !== status.title) castSource = null;
+    if (status.active && status.source_kind === "torrent" && !castSource) {
+      const match = data?.torrents.filter(t => t.name === status.title);
+      if (match?.length === 1) castSource = { torrent_id: match[0].info_hash };
+    }
+    if (demo) {
+      for (const t of demoLibrary) t.streaming = isCasting(t.info_hash);
+    }
+    if (section === 0 && data && (demo || previous.active !== status.active || previous.title !== status.title))
+      renderTransfers();
+    paintPill();
+    $("remote").hidden = !status.active;
+    document.body.classList.toggle("casting", !!status.active);
+    if (!$("cast-panel").hidden && devices.length && !$("refresh-devices").disabled &&
+        (previous.active !== status.active || previous.device !== status.device))
+      renderDevices($("device-list"), $("device-message"), $("quick-cast"));
+    if (!status.active) return;
+    const title = status.title || "Untitled video";
+    $("remote-tv").textContent = status.device;
+    $("remote-state").textContent = ({ BUFFERING: "Buffering", IDLE: "Idle", PAUSED: "Paused" })[status.state] || "";
+    $("remote-title").title = title;
+    $("remote-title").textContent = title.replace(/\.(mkv|mp4|m4v|avi|mov|webm|flac|mp3)$/i, "");
+    const depth = status.bit_depth || status.video_bit_depth;
+    const codec = [status.video_codec?.toUpperCase(), depth > 8 ? depth + "-bit" : null].filter(Boolean).join(" ");
+    const format = [codec, status.audio_codec?.toUpperCase()].filter(Boolean).join(" · ");
+    const source = status.source_kind === "file" ? "Local file" : "Torrent";
+    $("remote-codec").replaceChildren(span("format", format || source), status.remuxing ? " Remuxing" : "");
+    $("remote-codec").title = [format || source, status.remuxing ? "Remuxing" : ""].filter(Boolean).join(" · ");
+    const active = byHash(castSource?.torrent_id);
+    const key = active?.info_hash || title;
+    if (artworkKey !== key) {
+      artworkKey = key;
+      $("remote-art").replaceChildren(active ? cover(active) : icon("cast", 25));
+    }
+    const paused = ["PAUSED", "IDLE"].includes(status.state);
+    const toggle = $("toggle-cast");
+    toggle.title = paused ? "Resume cast" : "Pause cast";
+    toggle.setAttribute("aria-label", toggle.title);
+    toggle.replaceChildren(icon(paused ? "play" : "pause", 18));
+    const seek = $("seek");
+    seek.disabled = $("back").disabled = $("ahead").disabled = !(status.duration > 0);
+    seek.max = status.duration || 0;
+    $("runtime").textContent = status.duration ? clock(status.duration) : "--:--";
+    tick();
+    if (status.volume > 0 && !status.muted) lastVolume = status.volume;
+    const muted = status.muted || status.volume === 0;
+    $("mute").replaceChildren(icon(muted ? "muted" : "volume", 18));
+    $("mute").setAttribute("aria-label", muted ? "Restore volume" : "Mute");
+    updateRange($("volume"), muted ? 0 : status.volume ?? 1);
+    const tracks = status.subtitles || [];
+    const optionsKey = JSON.stringify(tracks);
+    if (trackKey !== optionsKey) {
+      trackKey = optionsKey;
+      $("subtitle").replaceChildren(new Option("Off", ""),
+        ...tracks.map(t => new Option(t.name || t.language || "Track " + t.id, t.id)));
+    }
+    $("subtitle").value = status.active_subtitle ?? "";
+    $("track-name").textContent = $("subtitle").selectedOptions[0]?.textContent || "Off";
+    $("subtitle").disabled = !tracks.length;
+    $("captions").title = tracks.length ? "Subtitles" : "No subtitle tracks";
+  }
+
+  function scheduleStatus() {
+    clearTimeout(castTimer);
+    if (!demo && !document.hidden && !unavailable)
+      castTimer = setTimeout(pollCast, castStatus.active ? 2300 : 9500);
+  }
+  async function pollCast() {
+    if (demo || castBusy || pendingStatus) return;
+    try {
+      pendingStatus = api("cast/status");
+      const status = await pendingStatus;
+      unavailable = false;
+      receive(status);
+    } catch (err) {
+      if (err.status === 404) unavailable = true;
+      if (castStatus.active) {
+        const time = position();
+        castStatus = { ...castStatus, current_time: time, state: "UNKNOWN" };
+        $("remote-state").textContent = "Reconnecting";
+      }
+    } finally {
+      pendingStatus = null;
+      if (!castBusy) scheduleStatus();
+    }
+  }
+  async function writeCast(path, body, result) {
+    if (castBusy) throw new Error("A Cast command is in progress. Try again in a moment.");
+    const priorDevice = castStatus.device, priorTitle = castStatus.title;
+    castBusy = true;
+    clearTimeout(castTimer);
+    $("remote").setAttribute("aria-busy", "true");
+    let response;
+    try {
+      // The daemon persists the result of a status read. Never race it against a command.
+      if (pendingStatus) await pendingStatus.catch(() => {});
+      if (path === "cast/control" && (!castStatus.active || castStatus.device !== priorDevice || castStatus.title !== priorTitle))
+        throw new Error("The Cast session has changed. Check the current video.");
+      if (!demo) response = await api(path, "POST", body);
+      unavailable = false;
+    } finally {
+      castBusy = false;
+      $("remote").removeAttribute("aria-busy");
+      scheduleStatus();
+    }
+    if (demo) receive(result());
+    else if (typeof response?.active === "boolean") receive(response);
+    else await pollCast();
+  }
+  async function sendToTV(source, tv, fromPlayer = null) {
+    const duplicateName = devices.filter(d => d.name === tv.name).length > 1;
+    const body = { ...source, device: duplicateName || !tv.name ? deviceId(tv) : tv.name };
+    if (fromPlayer) {
+      if (playing !== fromPlayer || !$("player").open) throw new Error("The player has changed. Choose the video again.");
+      body.start_secs = (playing.offset || 0) + (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+      if (demo && playing.cursor != null) body.start_secs = playing.cursor * (playing.duration || 0);
+    }
+    if (!demo) {
+      toast("Preparing stream for " + tv.name + "…");
+      if (body.torrent_id && (body.file_index == null || byHash(body.torrent_id)?.paused)) {
+        // Adding a magnet can return HTTP 202 before the main file is known.
+        const opened = await api(route(body.torrent_id, "/open"), "POST", {
+          file_index: body.file_index ?? null, launch: false,
+        });
+        if (opened.file_index == null) throw new Error("Waiting for file metadata. Cast again from Transfers.");
+        body.file_index = opened.file_index;
+      }
+    }
+    await writeCast("cast/play", body, () => demoStatus(body, tv));
+    if (castStatus.active && castStatus.device === tv.name) {
+      castSource = source;
+      artworkKey = null;
+      receive({ ...castStatus, current_time: position() });
+      if (section === 0) renderTransfers();
+    }
+    if (castStatus.active && castStatus.device === tv.name && fromPlayer && playing === fromPlayer)
+      $("player").close();
+    if ($("drawer").open) $("drawer").close();
+    showCastPanel(false);
+    toast("Cast request sent to " + tv.name);
+  }
+  async function castItem(t, index, fromPlayer = null) {
+    const fileIndex = index ?? t.main_file;
+    const name = t.files?.find(f => f.index === fileIndex)?.name || t.name;
+    const tv = await chooseTV(name);
+    if (!tv) return;
+    const source = t.localPath ? { file_path: t.localPath } : { torrent_id: t.info_hash, file_index: fileIndex };
+    await sendToTV(source, tv, fromPlayer);
+  }
+  $("local-cast").onsubmit = handle(async event => {
+    event.preventDefault();
+    const path = $("local-path").value.trim();
+    if (!localVideo(path)) throw new Error("Enter an absolute video path, such as /Users/me/Movies/movie.mkv.");
+    const tv = selectedTV();
+    if (!tv) throw new Error("Choose a TV first.");
+    await sendToTV({ file_path: path }, tv);
+    $("local-path").value = "";
+  });
+  async function control(action, value) {
+    if (!castStatus.active) return;
+    const body = value === undefined ? { action } : { action, value };
+    try {
+      await writeCast("cast/control", body, () => {
+        const next = { ...castStatus, current_time: position() };
+        if (action === "stop") return { active: false };
+        if (action === "volume") { next.volume = value; next.muted = value === 0; }
+        if (action === "seek") next.current_time = value;
+        if (action === "subtitle") next.active_subtitle = value;
+        if (action === "resume") {
+          if (next.state === "IDLE") next.current_time = 0;
+          next.state = "PLAYING";
+        }
+        if (action === "pause") next.state = "PAUSED";
+        return next;
+      });
+    } catch (err) {
+      if (castStatus.active) receive({ ...castStatus, current_time: position() });
+      throw err;
+    }
+  }
+  document.querySelector(".receiver").prepend(icon("cast", 14));
+  $("captions").prepend(icon("captions", 17));
+  $("captions").append(icon("chevron", 12));
+  $("stop-cast").prepend(icon("stop", 14));
+  $("stop-cast").onclick = handle(() => control("stop"));
+  $("toggle-cast").onclick = handle(() => control(["PAUSED", "IDLE"].includes(castStatus.state) ? "resume" : "pause"));
+  for (const id of ["back", "ahead"]) {
+    $(id).append(icon(id, 22), span("", "10"));
+    $(id).onclick = handle(() => control("seek", Math.round(clamp(position() + (id === "back" ? -10 : 10), castStatus.duration))));
+  }
+  $("mute").onclick = handle(() => control("volume", castStatus.muted || !castStatus.volume ? lastVolume : 0));
+  $("subtitle").onchange = handle(e => control("subtitle", e.target.value === "" ? null : Number(e.target.value)));
+  for (const id of ["seek", "volume"]) {
+    const input = $(id);
+    input.oninput = () => { dragging.add(input); paintRange(input); };
+    input.onchange = handle(() => {
+      dragging.delete(input);
+      return control(id, input.valueAsNumber);
+    });
+    input.onblur = input.onpointercancel = () => dragging.delete(input);
+  }
+  function startCast() {
+    if (demo) {
+      devices = sampleDevices;
+      selectedId = deviceId(devices[0]);
+      const source = { torrent_id: demoRows[0].info_hash, file_index: 0, start_secs: 1240, subtitle_track: 1 };
+      receive(demoStatus(source, devices[0]));
+    } else {
+      pollCast();
+      document.addEventListener("visibilitychange", () => {
+        clearTimeout(castTimer);
+        if (!document.hidden && !unavailable) pollCast();
+      });
+    }
+    setInterval(tick, 1000);
+  }
+
+  // Stream availability uses the browser's actual buffered time ranges.
+  // The decorative piece map in the file demo is simulated explicitly.
+  function readiness(label, activate) {
+    const map = button("", activate, "map");
+    map.title = label;
+    map.setAttribute("aria-label", label);
+    const bins = div("bins");
+    for (let i = 0; i < 100; i++) bins.append(el("i"));
+    const needle = span("needle");
+    map.append(bins, needle);
+    return {
+      map,
+      draw(ranges, cursor) {
+        const head = ranges.some(([a, b]) => a === 0 && b > 0);
+        const tail = ranges.some(([a, b]) => a < 1 && b >= 0.999);
+        Array.from(bins.children).forEach((node, i) => {
+          const pos = (i + 0.5) / 100;
+          const match = ranges.find(([a, b]) => a < pos + 0.005 && b > pos - 0.005);
+          const anchor =
+            (head && i === 0) || (tail && i === 99) || (match && ((head && i === 1) || (tail && i === 98)));
+          node.className = anchor
+            ? "anchor"
+            : match
+              ? cursor >= match[0] && cursor <= match[1]
+                ? "active"
+                : "ready"
+              : "";
+        });
+        needle.hidden = cursor == null;
+        if (cursor != null) needle.style.left = cursor * 100 + "%";
+      },
+    };
+  }
+  function mapLegend() {
+    return div(
+      "legend",
+      ...[
+        ["anchor", "Head / tail"],
+        ["active", "Playing range"],
+        ["ready", "Buffered"],
+        ["empty-bin", "Unbuffered"],
+      ].map(([cl, text]) => span("", el("i", { className: cl }), text)),
+    );
+  }
+  function demoRanges(pct) {
+    const p = pct / 100;
+    return p >= 1
+      ? [[0, 1]]
+      : p <= 0
+        ? []
+        : [
+            [0, p * 0.37],
+            [p * 0.41, p * 0.69],
+            [p * 0.73, p * 0.88],
+            [p * 0.92, p],
+            [0.78, 0.81],
+            [0.87, 0.89],
+            [0.97, 1],
+          ];
+  }
+  function rangeDetails(t) {
+    const m = readiness("Play in browser", () => {
+      $("sheet").close();
+      return play(t);
+    });
+    m.draw(demoRanges(t.progress_pct), castStatus.duration ? position() / castStatus.duration : null);
+    modal(
+      "sheet",
+      "Stream readiness",
+      para(t.name),
+      m.map,
+      mapLegend(),
+      div(
+        "actions",
+        button(
+          "Play",
+          () => {
+            $("sheet").close();
+            return play(t);
+          },
+          "btn primary",
+          "play",
+        ),
+      ),
+    );
+  }
+
+  // Keyed rows keep focus, in-flight clicks and progress animations intact across SSE updates.
+  const cards = new Map();
+  function mediaButtons(t, index, url, withCopy = false) {
+    const buttons = [
+      button("Stream", () => play(t, index), "play", "play", 13),
+      glyph("Cast to TV", "cast", () => castItem(t, index), 18, "cast-action"),
+      glyph("Open in VLC", "vlc", () => external(t, index, "vlc"), 19),
+    ];
+    if (withCopy) buttons.push(glyph("Copy stream URL", "copy", () => copyUrl(url)));
+    return buttons;
+  }
+  function makeCard(t) {
+    const art = cover(t);
+    const hash = t.info_hash;
+    const name = button(t.name, () => files(current), "name"),
+      pct = span("pct");
+    const meta = div("meta"),
+      issue = div("issue"),
+      bar = track(0, "Download progress");
+    const quality = span("quality");
+    const info = div("grow", div("title", name, quality, pct), bar, meta, issue);
+    const menu = div("actions"),
+      root = el("article", { className: "transfer" }, art, info, menu);
+    let current = t,
+      key,
+      stream;
+    function paint(next) {
+      current = next;
+      const inPlayer = playing?.hash === hash;
+      const casting = isCasting(hash);
+      const streaming = inPlayer || (demo && casting && !next.paused && !playing);
+      const state = next.stalled ? "stalled" : casting && !next.paused ? "casting" : streaming ? "streaming" : next.state;
+      const paused = next.paused || next.state === "paused";
+      const playable = next.main_file != null;
+      const known = next.total_bytes > 0;
+      const action = next.state === "error" ? "Retry" : paused ? "Resume" : "Pause";
+      const signature = [action, playable, next.file_count, next.name, streaming, inPlayer].join(":");
+      if (key !== signature) {
+        info.querySelector(".name").textContent = next.name;
+        name.title = next.name;
+        name.disabled = !next.file_count;
+        if (key) root.firstElementChild.replaceWith(cover(next));
+        key = signature;
+        menu.replaceChildren();
+        if (playable) menu.append(...mediaButtons(next), rule());
+        if (next.file_count) menu.append(glyph("Files", "files", () => files(current)));
+        menu.append(
+          glyph(
+            action,
+            action === "Retry" ? "refresh" : paused ? "play" : "pause",
+            () => change(current, action === "Pause" ? "pause" : "resume"),
+            17,
+          ),
+          glyph("Remove", "remove", () => remove(current), 17, "remove"),
+        );
+        if (streaming) {
+          stream?.map.remove();
+          stream = readiness(inPlayer ? "Show player and buffered range" : "Inspect stream readiness", () =>
+            playing?.hash === hash ? setMini(false) : rangeDetails(current),
+          );
+          bar.before(stream.map);
+        } else if (stream) {
+          stream.map.remove();
+          stream = null;
+        }
+      }
+      const height = next.media_info?.height;
+      quality.textContent = height ? height >= 2160 ? "4K" : height + "p" : "";
+      quality.hidden = !height;
+      root.dataset.state = state;
+      const percent = next.progress_pct.toFixed(next.finished ? 0 : 1) + "%";
+      pct.textContent = known ? percent : "";
+      bar.hidden = streaming || (!known && next.state !== "resolving");
+      bar.firstChild.style.width = next.progress_pct + "%";
+      bar.setAttribute("aria-valuenow", next.progress_pct);
+      if (inPlayer) stream.draw(playing.ranges || [], playing.position ?? null);
+      else if (streaming) stream.draw(demoRanges(next.progress_pct), castStatus.duration ? position() / castStatus.duration : null);
+      const statusSymbol = {
+        streaming: "streaming",
+        casting: "cast",
+        downloading: "down",
+        seeding: "up",
+        paused: "pause",
+        checking: "refresh",
+        resolving: "search",
+        error: "info",
+        stalled: "clock",
+        stored: "check",
+      }[state];
+      const parts = [span("state", icon(statusSymbol, 14), stateNames[state])];
+      if (known)
+        parts.push(
+          span(
+            "size",
+            (next.finished ? "" : bytes(next.downloaded_bytes) + " of ") + bytes(next.total_bytes),
+          ),
+        );
+      if (next.state === "downloading" && !next.stalled) parts.push(mini("down", speed(next.download_bps)));
+      if (next.upload_bps > 0) parts.push(mini("up", speed(next.upload_bps)));
+      if (next.peers.live || next.state === "downloading") {
+        const peers = mini("peers", String(next.peers.live));
+        peers.append(span("peer-text", next.peers.live === 1 ? "peer" : "peers"));
+        peers.title = next.peers.live + " connected of " + next.peers.seen + " seen";
+        parts.push(peers);
+      }
+      if (next.eta_secs != null && next.state === "downloading")
+        parts.push(span("mini", icon("clock", 14), duration(next.eta_secs), span("remaining", "left")));
+      if (known && paused)
+        parts.push(mini("file", next.file_count + " file" + (next.file_count === 1 ? "" : "s")));
+      meta.replaceChildren(...parts);
+      issue.hidden = !next.error;
+      issue.textContent = next.error || "";
+    }
+    return { root, paint, sync: (ranges, pos) => stream?.draw(ranges, pos) };
+  }
+  function matches(t) {
+    const query = $("search").value.trim().toLowerCase();
+    return !query || t.name.toLowerCase().includes(query);
+  }
+  function blank(text, hint, action) {
+    return div("empty", icon("files", 29), el("h2", {}, text), para(hint), action);
+  }
+  function resetFilters() {
+    filter = "all";
+    $("search").value = "";
+    select(0);
+  }
+  function renderTransfers() {
+    if (!data || section !== 0) return;
+    const list = $("content");
+    const rows = data.torrents.filter(t => matches(t) && (filter === "all" || filter === t.state));
+    if (sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
+    if (sort === "speed") rows.sort((a, b) => b.download_bps - a.download_bps);
+    if (sort === "progress") rows.sort((a, b) => b.progress_pct - a.progress_pct);
+    $("count").textContent = String(rows.length);
+    const shown = new Set(rows.map(t => t.info_hash));
+    for (const [key, card] of cards)
+      if (!shown.has(key)) {
+        card.root.remove();
+        cards.delete(key);
+      }
+    if (!rows.length) {
+      const any = data.torrents.length > 0;
+      if (!list.querySelector(".empty") || list.dataset.any !== String(any)) {
+        list.dataset.any = String(any);
+        list.replaceChildren(
+          any
+            ? blank(
+                "No matching transfers",
+                "Try a different name or status.",
+                button("Clear filters", resetFilters),
+              )
+            : blank(
+                "Ready to transfer",
+                "Paste a magnet link or video path, or select a .torrent file.",
+                button("Choose files", () => $("picker").click(), "btn", "browse"),
+              ),
+        );
+      }
+      return;
+    }
+    list.querySelector(".empty")?.remove();
+    rows.forEach((t, i) => {
+      if (!cards.has(t.info_hash)) cards.set(t.info_hash, makeCard(t));
+      const card = cards.get(t.info_hash);
+      card.paint(t);
+      if (list.children[i] !== card.root) list.insertBefore(card.root, list.children[i] || null);
+    });
+  }
+  async function change(t, action) {
+    if (playing?.hash === t.info_hash && action !== "resume") $("player").close();
+    if (demo) {
+      const row = demoRows.find(v => v.info_hash === t.info_hash);
+      if (!row) return;
+      if (action === "recheck") {
+        toast("Demo files checked");
+        return;
+      }
+      row.paused = action === "pause";
+      row.state = row.paused ? "paused" : row.finished ? "seeding" : "downloading";
+      if (row.paused) {
+        row.saved = [row.download_bps, row.upload_bps, row.peers.live];
+        row.download_bps = row.upload_bps = row.peers.live = 0;
+      } else [row.download_bps, row.upload_bps, row.peers.live] = row.saved || [5.3 * MiB, 0, 6];
+    } else {
+      await api(route(t.info_hash, "/" + action), "POST");
+      if (action === "recheck") toast("Checking all files against their hashes.");
+    }
+    await refresh();
+  }
+  function remove(t) {
+    const run = async erase => {
+      if (playing?.hash === t.info_hash) $("player").close();
+      if (demo) {
+        demoRows = demoRows.filter(row => row.info_hash !== t.info_hash);
+        if (erase) demoLibrary = demoLibrary.filter(row => row.info_hash !== t.info_hash);
+        revision++;
+      } else await api(route(t.info_hash, erase ? "?delete_files=true" : ""), "DELETE");
+      toast(erase ? "Transfer and files removed." : "Transfer removed. Existing files kept.");
+      await refresh();
+      if (section === 1) await loadLibrary();
+    };
+    const choices = [];
+    if (byHash(t.info_hash)) choices.push(["Keep files", () => run(false)]);
+    choices.push(["Delete files", () => run(true), "btn danger"]);
+    ask(
+      "Remove this torrent?",
+      [para(t.name), para("Deleting files permanently removes them from disk and the library.")],
+      choices,
+    );
+  }
+  async function files(t) {
+    const id = t.info_hash;
+    modal("drawer", "Files", para(t.name), para("Reading files..."));
+    const d = $("drawer");
+    d.dataset.hash = id;
+    try {
+      const detail = demo ? t : await api(route(id));
+      if (!d.open || d.dataset.hash !== id) return;
+      const source = detail.files || (demo ? [] : (await api(route(id, "/files"))).files);
+      const rows = source.map(f => {
+        const media = f.is_video || f.is_audio || /^(video|audio)\//.test(f.mime);
+        const stats = [bytes(f.size), f.selected ? "" : "Skipped"];
+        if (f.size && f.downloaded_bytes != null)
+          stats.push(Math.floor((f.downloaded_bytes / f.size) * 100) + "%");
+        return div(
+          "file",
+          icon(media ? "screen" : "file", 19),
+          div("grow", el("strong", {}, String(f.rel_path)), para(stats.filter(Boolean).join(" · "))),
+          media
+            ? div(
+                "actions",
+                glyph("Play " + f.name, "play", () => play(t, f.index)),
+                glyph("Cast to TV", "cast", () => castItem(t, f.index)),
+                glyph("Open in VLC", "vlc", () => external(t, f.index, "vlc")),
+                glyph("Copy stream URL", "copy", () => copyUrl(f.stream_url)),
+              )
+            : null,
+        );
+      });
+      const actions = div("actions");
+      if (detail.main_file != null) {
+        actions.append(
+          button("Copy stream URL", () => copyUrl(detail.stream_url), "btn", "copy"),
+          button("Default player", () => external(t, detail.main_file), "btn", "screen"),
+          button("Copy playlist URL", () => copyUrl(detail.playlist_url, "Playlist URL"), "btn", "copy"),
+        );
+      }
+      if (byHash(id) && source.length)
+        actions.append(
+          button(
+            "Recheck files",
+            async () => {
+              await change(t, "recheck");
+              d.close();
+            },
+            "btn",
+            "refresh",
+          ),
+        );
+      if (d.open && d.dataset.hash === id)
+        modal(
+          "drawer",
+          "Files",
+          para(t.name),
+          ...rows,
+          rows.length ? null : para("Waiting for file metadata."),
+          actions,
+        );
+    } catch (e) {
+      if (d.open && d.dataset.hash === id) modal("drawer", "Files", para(e.message));
+    }
+  }
+
+  async function external(t, index, player) {
+    if (demo) {
+      toast("Demo only. A running daemon opens " + (player === "vlc" ? "VLC." : "your default player."));
+      return;
+    }
+    const item = await api(route(t.info_hash, "/open"), "POST", {
+      file_index: index ?? null,
+      player,
+      launch: true,
+    });
+    if (playing?.hash === t.info_hash) $("player").close();
+    toast("Opened in " + item.player);
+  }
+  function remuxUrl(hash, index, start = 0) {
+    const path = base + route(hash, "/remux/" + index);
+    return start > 0 ? path + "?start=" + start.toFixed(2) : path;
+  }
+  function remuxDuration() {
+    if (!playing) return null;
+    if (Number.isFinite(playing.duration) && playing.duration > 0) return playing.duration;
+    if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    return null;
+  }
+  const playerMap = readiness("Seek in buffered timeline", event => {
+    const r = playerMap.map.getBoundingClientRect();
+    const ratio = event.detail ? Math.max(0, Math.min(1, (event.clientX - r.left) / r.width)) : 0.5;
+    if (demo && playing) {
+      playing.cursor = ratio;
+      drawBuffer();
+      return;
+    }
+    if (playing?.remux) {
+      const total = remuxDuration();
+      if (total) {
+        const target = Math.max(0, Math.min(Math.max(0, total - 1), total * ratio));
+        playing.offset = target;
+        $("media-error").hidden = true;
+        drawBuffer();
+        video.src = remuxUrl(playing.hash, playing.index, target);
+        video.load();
+        video.play().catch(() => {});
+      }
+      return;
+    }
+    if (Number.isFinite(video.duration)) video.currentTime = video.duration * ratio;
+  });
+  $("buffer").append(playerMap.map, mapLegend());
+  const miniToggle = glyph(
+    "Mini player",
+    "mini",
+    () => setMini(!$("player").classList.contains("mini-player")),
+    19,
+  );
+  function setMini(minimized) {
+    const d = $("player");
+    if (!d.open || d.classList.contains("mini-player") === minimized) return;
+    d.close();
+    d.classList.toggle("mini-player", minimized);
+    miniToggle.title = minimized ? "Expand player" : "Mini player";
+    miniToggle.setAttribute("aria-label", miniToggle.title);
+    miniToggle.replaceChildren(icon(minimized ? "expand" : "mini", 19));
+    if (minimized) d.show();
+    else d.showModal();
+  }
+  $("player")
+    .querySelector(".sheet-head")
+    .append(
+      miniToggle,
+      glyph("Close player", "close", () => $("player").close(), 20),
+    );
+  function drawBuffer() {
+    if (!playing) return;
+    const ranges = [];
+    function renderMap(ranges, position) {
+      playing.ranges = ranges;
+      playing.position = position;
+      playerMap.draw(ranges, position);
+      cards.get(playing.hash)?.sync(ranges, position);
+    }
+    $("remux-pill").hidden = !playing.remux;
+    if (!demo && playing.remux) {
+      const offset = playing.offset || 0;
+      const current = offset + (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+      const total = remuxDuration();
+      const ready = video.readyState >= 1 || current > offset || video.buffered.length > 0;
+      if (total) {
+        for (let i = 0; i < video.buffered.length; i++) {
+          const a = Math.min(1, (offset + video.buffered.start(i)) / total);
+          const b = Math.min(1, (offset + video.buffered.end(i)) / total);
+          if (b > a) ranges.push([a, b]);
+        }
+        renderMap(ranges, Math.min(1, current / total));
+        $("playing").textContent = ready
+          ? duration(current) + " / " + duration(total)
+          : "Starting remux...";
+      } else {
+        renderMap([], null);
+        $("playing").textContent = ready ? duration(current) : "Starting remux...";
+      }
+    } else if (!demo && Number.isFinite(video.duration) && video.duration > 0) {
+      for (let i = 0; i < video.buffered.length; i++)
+        ranges.push([video.buffered.start(i) / video.duration, video.buffered.end(i) / video.duration]);
+      renderMap(ranges, video.currentTime / video.duration);
+      $("playing").textContent =
+        duration(video.currentTime) + " / " + duration(video.duration) + " · HTTP Range";
+    } else if (demo) {
+      renderMap(demoRanges(playing.pct), playing.cursor ?? 0.36);
+      $("playing").textContent = "Demo stream · Simulated buffer";
+    } else {
+      renderMap([], null);
+      $("playing").textContent = "Waiting for video data...";
+    }
+  }
+  for (const type of ["progress", "timeupdate", "loadedmetadata", "seeked", "playing"])
+    video.addEventListener(type, drawBuffer);
+  video.onerror = () => {
+    if (!playing || !video.getAttribute("src")) return;
+    if (!demo && !playing.remux && remuxAvailable) {
+      playing.remux = true;
+      playing.offset = 0;
+      $("media-error").hidden = true;
+      drawBuffer();
+      video.src = remuxUrl(playing.hash, playing.index);
+      video.load();
+      video.play().catch(() => {});
+      return;
+    }
+    $("media-error").hidden = false;
+    $("media-error").textContent = "Playback failed. Try VLC if the browser does not support this format.";
+  };
+  let frame;
+  function stopMedia() {
+    cancelAnimationFrame(frame);
+    $("remux-pill").hidden = true;
+    video.pause();
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    video.srcObject = null;
+    video.removeAttribute("src");
+    video.removeAttribute("poster");
+    video.load();
+  }
+  window.addEventListener("pagehide", stopMedia);
+  $("player").onclose = () => {
+    if ($("player").open) return;
+    pendingPlay++;
+    playing = null;
+    stopMedia();
+    if (section === 0) renderTransfers();
+  };
+  async function playSample(type, request) {
+    const svgImage = artwork(["sun", "night", "mist", "city"].includes(type) ? type : "sun", true);
+    svgImage.setAttribute("width", "1280");
+    svgImage.setAttribute("height", "720");
+    const art = new Image();
+    art.src =
+      "data:image/svg+xml;charset=utf-8," +
+      encodeURIComponent(new XMLSerializer().serializeToString(svgImage));
+    video.poster = art.src;
+    await art.decode();
+    if (request !== pendingPlay || !$("player").open) return;
+    const canvas = el("canvas", { width: 1280, height: 720 });
+    const ctx = canvas.getContext("2d");
+    if (!canvas.captureStream) return;
+    let lastFrame = 0;
+    const paint = (now = 0) => {
+      if (request !== pendingPlay) return;
+      frame = requestAnimationFrame(paint);
+      if (lastFrame && now - lastFrame < 48) return;
+      lastFrame = now;
+      ctx.drawImage(art, 0, 0);
+      const time = performance.now() / 1000;
+      ctx.fillStyle = "#ffe6c1";
+      for (let i = 0; i < 70; i++) {
+        ctx.globalAlpha = 0.25 + 0.22 * Math.sin(time * 1.7 + i * 0.5);
+        ctx.fillRect(709 + Math.sin(i * 17 + time * 0.32) * i * 1.4, 493 + i * 2, 5 + (i % 17), 1.8);
+      }
+      ctx.globalAlpha = 1;
+    };
+    paint();
+    video.srcObject = canvas.captureStream(20);
+  }
+  async function play(t, index) {
+    const id = t.info_hash;
+    if (!demo && ["vlc", "iina", "mpv"].includes(preferredPlayer)) {
+      return external(t, index, preferredPlayer);
+    }
+    if ($("drawer").open) $("drawer").close();
+    if ($("player").open) {
+      if (playing?.hash === id && (index ?? t.main_file) === playing.index) {
+        setMini(false);
+        return;
+      }
+      $("player").close();
+      playing = null;
+      stopMedia();
+    }
+    const request = ++pendingPlay;
+    $("player").classList.remove("mini-player");
+    miniToggle.hidden = true;
+    miniToggle.title = "Mini player";
+    miniToggle.setAttribute("aria-label", "Mini player");
+    miniToggle.replaceChildren(icon("mini", 19));
+    $("playerTitle").textContent = t.name;
+    $("media-error").hidden = true;
+    $("remux-pill").hidden = true;
+    $("playing").textContent = "Preparing stream...";
+    $("handoff").replaceChildren();
+    $("buffer").hidden = true;
+    $("player").showModal();
+    try {
+      const sample = t.files?.find(f => f.index === (index ?? t.main_file));
+      const item = demo
+        ? { file_index: sample?.index, file_name: sample?.name, stream_url: sample?.stream_url, media_info: t.media_info }
+        : await api(route(id, "/open"), "POST", { file_index: index ?? null, launch: false });
+      if (request !== pendingPlay || !$("player").open) return;
+      if (item.file_index == null) throw new Error("No playable file found.");
+      if (!demo && remuxAvailable === null) {
+        try {
+          const health = await api("health");
+          remuxAvailable = Boolean(health?.remux_available);
+        } catch {
+          remuxAvailable = false;
+        }
+        if (request !== pendingPlay || !$("player").open) return;
+      }
+      const canRemux = !demo && Boolean(remuxAvailable);
+      const media = item.media_info || null;
+      const containerNeedsRemux = REMUX_EXT.test(item.file_name || "");
+      const audioNeedsRemux =
+        Boolean(media?.audio_codec && REMUX_AUDIO.test(media.audio_codec)) ||
+        (typeof media?.audio_channels === "number" && media.audio_channels > 2);
+      const needsRemux = containerNeedsRemux || audioNeedsRemux;
+      if (!demo && preferredPlayer === "auto" && containerNeedsRemux && !canRemux) {
+        $("player").close();
+        return external(t, item.file_index, "auto");
+      }
+      const useRemux = canRemux && needsRemux;
+      const knownDuration =
+        typeof media?.duration_secs === "number" && Number.isFinite(media.duration_secs) && media.duration_secs > 0
+          ? media.duration_secs
+          : null;
+      playing = {
+        hash: id,
+        index: item.file_index,
+        pct: t.progress_pct ?? 100,
+        remux: useRemux,
+        offset: 0,
+        duration: knownDuration,
+      };
+      miniToggle.hidden = false;
+      if (section === 0) renderTransfers();
+      $("playerTitle").textContent = item.file_name;
+      $("handoff").append(button("Cast to TV", () => castItem(t, item.file_index, playing), "btn primary", "cast"));
+      if (!t.localPath) $("handoff").append(
+        button("Open in VLC", () => external(t, item.file_index, "vlc"), "btn", "vlc"),
+        glyph("Copy stream URL", "copy", () => copyUrl(item.stream_url), 16, "btn copy-stream"),
+      );
+      $("buffer").hidden = false;
+      drawBuffer();
+      if (demo) await playSample(t.art, request);
+      else video.src = useRemux ? remuxUrl(id, item.file_index) : base + route(id, "/stream/" + item.file_index);
+      if (request === pendingPlay) video.play().catch(() => {});
+    } catch (e) {
+      if (request !== pendingPlay) return;
+      $("playing").textContent = "Stream unavailable";
+      $("media-error").textContent = e.message;
+      $("media-error").hidden = false;
+    }
+  }
+
+  // A path alone does not give the browser file access. Use an existing HTTP
+  // stream when the path is in a transfer, otherwise explicitly choose a TV.
+  const shortcuts = new Map();
+  async function streamLocal(path) {
+    if (demo) {
+      const sampleFile = sample(1000 + ++revision, basename(path), "night", "stored", 100, 1, 0, 0, 0, 0,
+        [2160, "hevc", "aac", 6420]);
+      sampleFile.localPath = path;
+      return play(sampleFile, 0);
+    }
+    const candidates = (data?.torrents || []).filter(t => t.output_folder && path.startsWith(t.output_folder.replace(/\/$/, "") + "/"));
+    for (const t of candidates) {
+      const detail = await api(route(t.info_hash));
+      const f = detail.files?.find(f => t.output_folder.replace(/\/$/, "") + "/" + f.rel_path === path);
+      if (f) return play(t, f.index);
+    }
+    const tv = await chooseTV(basename(path), "This local file is outside your transfers. Choose a TV to stream it from this Mac.");
+    if (tv) await sendToTV({ file_path: path }, tv);
+  }
+  function renderLibrary() {
+    if (section !== 1 || !catalog) return;
+    const { library, total_bytes, entries } = catalog;
+    const free = data?.stats.disk_free_bytes;
+    const percent = free == null ? 0 : (100 * total_bytes) / Math.max(1, total_bytes + free);
+    const summary = div(
+      "storage panel",
+      div(
+        "grow",
+        div(
+          "row usage",
+          icon("disk", 18),
+          bytes(total_bytes) + " in library",
+          span("grow"),
+          el("small", {}, free == null ? "Free space unavailable" : bytes(free) + " free"),
+        ),
+        free == null ? null : track(percent, "Library share of catalogued and free space"),
+        el("p", { className: "clip", title: library }, library),
+      ),
+      div("row", button("Rescan", scan, "btn", "refresh"), button("Prune...", prune, "btn", "remove")),
+    );
+    const list = div("panel");
+    const shown = [...shortcuts.values(), ...entries].filter(matches);
+    $("count").textContent = String(shown.length);
+    for (const t of shown) {
+      if (t.localPath) {
+        const forget = () => { shortcuts.delete(t.localPath); renderLibrary(); };
+        list.append(div("entry", div("art local-icon", icon("screen", 22)),
+          div("grow", div("title", span("name", t.name)),
+            div("meta", span("main-fact", "Local · This session"), el("span", { className: "clip", title: t.localPath }, t.localPath))),
+          div("actions", button("Stream", () => streamLocal(t.localPath), "play", "play", 13),
+            button("Cast to TV", () => castItem(t), "btn", "cast"), rule(),
+            glyph("Forget shortcut", "close", forget))));
+        continue;
+      }
+      const m = t.media_info || {};
+      const first = (t.files || [])
+        .filter(f => f.is_video || /^(audio|video)\//.test(f.mime))
+        .sort(
+          (a, b) =>
+            Number(b.selected) - Number(a.selected) ||
+            Number(b.is_video) - Number(a.is_video) ||
+            b.size - a.size,
+        )[0];
+      const tags = [
+        m.height ? m.height + "p" : null,
+        m.video_codec?.toUpperCase(),
+        m.audio_codec?.toUpperCase(),
+      ].filter(Boolean);
+      const title = button(t.name, () => files(t), "name");
+      title.title = t.name;
+      const row = div(
+        "meta",
+        span("main-fact", bytes(t.total_bytes)),
+        t.completed ? null : span("warning", "Incomplete"),
+        ...tags.map(tag => span("tag", tag)),
+        m.duration_secs ? span("", duration(m.duration_secs)) : null,
+        t.last_streamed_at ? span("soft", "Played " + ago(t.last_streamed_at)) :
+          t.added_at ? span("soft", "Added " + ago(t.added_at)) : null,
+      );
+      const controls = div("actions");
+      const live = byHash(t.info_hash);
+      if (first) controls.append(...mediaButtons(t, first.index, first.stream_url, true), rule());
+      else if (live?.main_file != null) controls.append(...mediaButtons(live, live.main_file, live.stream_url, true), rule());
+      controls.append(
+        glyph("Files", "files", () => files(t)),
+        glyph("Remove", "remove", () => remove(t), 17, "remove"),
+      );
+      list.append(div("entry", cover(t), div("grow", div("title", title), row), controls));
+    }
+    if (!shown.length)
+      list.append(
+        blank(
+          entries.length || shortcuts.size ? "No matching files" : "Your library is empty",
+          entries.length || shortcuts.size ? "Try another name." : "Files you download or stream appear here.",
+        ),
+      );
+    $("content").replaceChildren(summary, list);
+  }
+  let catalogRequest = 0;
+  async function loadLibrary() {
+    const request = ++catalogRequest;
+    const value = demo ? demoCatalog() : await api("catalog");
+    if (request !== catalogRequest || section !== 1) return;
+    catalog = value;
+    renderLibrary();
+  }
+  function scan() {
+    ask(
+      "Rescan library?",
+      [
+        para(
+          "Check media details and drop catalog entries whose folders are missing. Existing files stay on disk.",
+        ),
+      ],
+      [
+        [
+          "Rescan",
+          async () => {
+            if (!demo) {
+              const result = await api("catalog/scan", "POST");
+              if (Array.isArray(result.entries)) toast("Library scanned. " + result.entries.length + " entries.");
+              else toast(
+                result.probed_updated +
+                  " updated, " +
+                  result.missing.length +
+                  " missing, " +
+                  result.orphans.length +
+                  " unlisted folders.",
+              );
+            } else toast("Demo library scanned.");
+            await loadLibrary();
+          },
+          "btn primary",
+        ],
+      ],
+    );
+  }
+  function prune() {
+    const max = el("input", {
+      type: "number",
+      min: "0",
+      required: true,
+      step: "any",
+      placeholder: "Target size",
+      value: demo ? "25" : "",
+      "aria-label": "Target size in GB",
+    });
+    const run = req => (demo ? demoPrune(req) : api("catalog/prune", "POST", req));
+    const preview = button(
+      "Preview",
+      async () => {
+        if (!max.reportValidity()) return;
+        const target = max.valueAsNumber;
+        const shown = await run({ max_gb: target, dry_run: true });
+        if (!preview.isConnected || !$("sheet").open) return;
+        if (max.valueAsNumber !== target) throw new Error("The target changed. Preview again.");
+        if (!shown.removed.length) {
+          toast("No finished torrents to remove at this limit.");
+          return;
+        }
+        if (
+          !shown.dry_run ||
+          !shown.catalog_revision ||
+          !Array.isArray(shown.hashes) ||
+          shown.hashes.length !== shown.removed.length ||
+          shown.removed.some((t, i) => shown.hashes[i] !== t.info_hash)
+        )
+          throw new Error("Incomplete preview. Nothing will be deleted.");
+        const list = div(
+          "review-list",
+          ...shown.removed.map(t => div("row review-item", span("grow", t.name), span("", bytes(t.bytes)))),
+        );
+        const confirm = async () => {
+          try {
+            const result = await run({
+              max_gb: target,
+              dry_run: false,
+              approved_hashes: shown.hashes,
+              expected_revision: shown.catalog_revision,
+            });
+            const failed = result.failed.map(t => t.name);
+            toast(
+              "Freed " +
+                bytes(result.reclaimed_bytes) +
+                (result.skipped.length ? ". Skipped " + result.skipped.length : "") +
+                (failed.length ? ". Failed to delete " + failed.join(", ") : ""),
+              failed.length > 0,
+            );
+          } finally {
+            await loadLibrary();
+          }
+        };
+        ask(
+          "Confirm prune",
+          [
+            para(
+              "Permanently delete " +
+                shown.removed.length +
+                " finished transfer" +
+                (shown.removed.length === 1 ? "" : "s") +
+                " to free " +
+                bytes(shown.reclaimed_bytes) +
+                "?",
+            ),
+            list,
+          ],
+          [["Delete files", confirm, "btn danger"]],
+        );
+      },
+      "btn primary",
+    );
+    max.onkeydown = e => {
+      if (e.key === "Enter") preview.click();
+    };
+    modal(
+      "sheet",
+      "Prune library",
+      para(
+        "Choose a target size in GB. Review the least recently used finished transfers before deleting anything.",
+      ),
+      div("row", max, "GB", preview),
+    );
+    max.focus();
+  }
+
+  const timing = { live: "Applies now", reload: "Reloads session", restart: "Restart required" };
+  const groupIndex = key =>
+    Math.max(
+      0,
+      settingsGroups.findIndex(g => g[2].some(def => def[0] === key)),
+    );
+  const labelOf = key => definitions.find(def => def[0] === key)?.[1] || key.replaceAll("_", " ");
+  async function savePatch(patch) {
+    if ("default_player" in patch && patch.default_player) preferredPlayer = patch.default_player;
+    if (!demo) {
+      const res = await api("config", "PATCH", patch);
+      appAction("configChanged");
+      return res;
+    }
+    Object.assign(demoValues, patch);
+    const cfg = demoConfig();
+    update(demoData());
+    return {
+      restart_required: cfg.restart_required,
+      reloaded: cfg.fields.some(f => f.key in patch && f.apply === "reload"),
+    };
+  }
+  function settingRow(field) {
+    const { key, schema, apply, default: fallback } = field;
+    const current = configData.config[key],
+      id = "field-" + key;
+    const types = [schema.type].flat(),
+      nullable = types.includes("null"),
+      number = types.includes("integer");
+    const hint = definitions.find(def => def[0] === key)?.[4];
+    let input, read;
+    if (types.includes("boolean")) {
+      input = el("input", { type: "checkbox", checked: current, role: "switch" });
+      read = () => input.checked;
+    } else if (schema.enum) {
+      input = el(
+        "select",
+        {},
+        ...schema.enum.map(v =>
+          el(
+            "option",
+            { value: v, selected: current === v },
+            { vlc: "VLC", iina: "IINA", auto: "Automatic", browser: "Browser" }[v] || v,
+          ),
+        ),
+      );
+      read = () => input.value;
+    } else if (types.includes("array")) {
+      input = el("textarea", {
+        rows: 3,
+        spellcheck: false,
+        value: current.join("\n"),
+        placeholder: "One per line",
+      });
+      read = () => input.value.split(/\s+/).filter(Boolean);
+    } else {
+      input = el("input", {
+        type: number ? "number" : "text",
+        value: current ?? "",
+        required: !nullable,
+        spellcheck: false,
+        placeholder: nullable ? (number ? "Unlimited" : "Not set") : "",
+      });
+      if (number) {
+        input.min = schema.minimum ?? 0;
+        input.step = 1;
+      }
+      read = () => (input.value === "" && nullable ? null : number ? input.valueAsNumber : input.value);
+    }
+    input.id = id;
+    const applyValue = async next => {
+      if (JSON.stringify(next) === JSON.stringify(current)) return;
+      input.disabled = true;
+      let result;
+      try {
+        result = await savePatch({ [key]: next });
+        toast(
+          result.restart_required.length
+            ? "Saved. Restart the daemon to apply pending changes."
+            : result.reloaded
+              ? "Saved and session reloaded."
+              : "Saved.",
+        );
+      } finally {
+        if (section === 2) await loadSettings();
+      }
+    };
+    const save = next => {
+      if (key === "catalog_max_gb" && next != null) {
+        ask(
+          "Enable automatic deletion?",
+          [
+            para(
+              "torr will delete finished transfers to keep the library below " +
+                next +
+                " GB. This setting runs without another preview.",
+            ),
+          ],
+          [["Set limit", () => applyValue(next), "btn danger"]],
+        );
+        input.value = current ?? "";
+        return;
+      }
+      return applyValue(next);
+    };
+    input.onchange = handle(() => {
+      if (input.reportValidity()) return save(read());
+    });
+    input.onkeydown = e => {
+      if (e.key === "Enter" && input.tagName === "INPUT" && input.type !== "checkbox") {
+        e.preventDefault();
+        input.blur();
+      }
+    };
+    const details = div(
+      "grow",
+      div("row", el("label", { htmlFor: id }, labelOf(key)), span("tag " + apply, timing[apply])),
+    );
+    const description = hint || schema.description;
+    if (description && description !== labelOf(key) && description.length < 116)
+      details.append(para(description));
+    const changed = JSON.stringify(current) !== JSON.stringify(fallback);
+    const more = el("details", {}, el("summary", {}, key + (changed ? " · Custom" : "")));
+    if (schema.description !== description || description?.length >= 116)
+      more.append(para(schema.description));
+    more.append(
+      para(
+        "Default · " + (Array.isArray(fallback) ? fallback.join(", ") || "None" : (fallback ?? "Not set")),
+      ),
+    );
+    if (changed) more.append(button("Reset to default", () => save(fallback), "quiet", "refresh", 14));
+    details.append(more);
+    return div("setting", details, div("control", input));
+  }
+  function renderSettings() {
+    const cfg = configData;
+    const nav = div("settings-nav");
+    settingsGroups.forEach(([title, symbol], i) => {
+      const tab = button(
+        title,
+        () => {
+          group = i;
+          renderSettings();
+        },
+        "",
+        symbol,
+      );
+      tab.setAttribute("aria-pressed", i === group);
+      nav.append(tab);
+    });
+    const fields = cfg.fields.filter(f => groupIndex(f.key) === group);
+    const order = settingsGroups[group][2].map(def => def[0]);
+    fields.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    const path = span("mini", icon("file", 15), el("span", { className: "clip", title: cfg.path }, cfg.path));
+    const footerRight = nativeApp
+      ? div(
+          "row",
+          button("Reveal library", () => appAction("revealDownloads"), "quiet", "files"),
+          button("Open config.toml", () => appAction("openConfig"), "quiet", "file"),
+        )
+      : button(
+          "Open magnet links with torr",
+          () => {
+            if (demo) {
+              toast("Magnet registration is available in the live web UI.");
+              return;
+            }
+            if (!navigator.registerProtocolHandler)
+              throw new Error("Protocol registration requires a supported browser and secure origin.");
+            navigator.registerProtocolHandler("magnet", location.origin + "/?add=%s");
+            toast("Confirm the request in your browser.");
+          },
+          "quiet",
+          "magnet",
+        );
+    const children = [nav];
+    if (cfg.restart_required.length) {
+      const notice = div(
+        "notice warning",
+        icon("info"),
+        div("grow", para("Restart required for " + cfg.restart_required.map(labelOf).join(", "))),
+      );
+      if (nativeApp) notice.append(button("Restart engine", () => appAction("restartEngine"), "btn", "refresh"));
+      children.push(notice);
+    }
+    children.push(div("panel", ...fields.map(settingRow)), div("row cfg-footer", path, footerRight));
+    $("content").replaceChildren(...children);
+  }
+  let settingsRequest = 0;
+  async function loadSettings() {
+    const request = ++settingsRequest;
+    const cfg = demo ? demoConfig() : await api("config");
+    if (cfg?.config?.default_player) preferredPlayer = cfg.config.default_player;
+    if (request !== settingsRequest || section !== 2) return;
+    configData = cfg;
+    renderSettings();
+  }
+  function reloadSession() {
+    ask(
+      "Reload the session?",
+      [para("This briefly interrupts transfers while torr reconnects and checks files.")],
+      [
+        [
+          "Reload",
+          async () => {
+            if (!demo) await api("reload", "POST");
+            await loadSettings();
+            toast("Session reloaded.");
+          },
+          "btn primary",
+        ],
+      ],
+    );
+  }
+  function updateTiles(s) {
+    if (!$("tiles")) return;
+    const n = s.network,
+      p = s.process,
+      l = n.listeners;
+    const slots = s.stream_slots;
+    const facts = [
+      [
+        "globe",
+        "Transport",
+        n.mode.toUpperCase().replace("UTP", "uTP"),
+        "Interface · " + (n.bind_interface ?? "Any"),
+      ],
+      [
+        "network",
+        "Listening port",
+        n.listen_port ?? "Closed",
+        "TCP " + (l.tcp ?? "closed") + " · UDP " + (l.udp ?? "closed"),
+      ],
+      [
+        "up",
+        "UPnP",
+        n.upnp.state[0].toUpperCase() + n.upnp.state.slice(1),
+        n.upnp.detail || "TCP port mapping",
+      ],
+      ["search", "DHT", n.dht_nodes ?? "Off", "Nodes in routing table"],
+      [
+        "peers",
+        "Peers",
+        s.peers.live + " live",
+        s.peers.connecting + " connecting · " + s.peers.dead + " dead",
+      ],
+      ["cpu", "CPU", p.cpu_pct.toFixed(1) + "%", "One core · " + p.cores + " available"],
+      ["ram", "RAM", p.rss_mib + " MiB", p.threads + " threads"],
+      ["streaming", "Active streams", s.active_streams, "Open HTTP responses"],
+      ["screen", "Player slots", slots.players.used + " / " + slots.players.total, "Unfinished files"],
+      [
+        "Library",
+        "Background slots",
+        slots.background.used + " / " + slots.background.total,
+        "Anchors and read ahead",
+      ],
+      [
+        "disk",
+        "Free space",
+        s.disk_free_bytes == null ? "Unknown" : bytes(s.disk_free_bytes),
+        "Library volume",
+      ],
+      ["clock", "Uptime", duration(p.uptime_secs), "Current process"],
+    ];
+    $("tiles").replaceChildren(
+      ...facts.map(([symbol, title, value, detail]) =>
+        div("tile", div("stat-label", icon(symbol, 16), title), el("b", {}, value), para(detail)),
+      ),
+    );
+  }
+  async function loadDiagnostics() {
+    const id = ++diagRequest;
+    const health = demo ? { version: "0.1.0-blood" } : await api("health");
+    const d = demo
+      ? {
+          library: demoCatalog().library,
+          stats: data.stats,
+          hints:
+            demoValues.download_limit_bps == null ||
+            data.stats.download_bps < demoValues.download_limit_bps * 0.75
+              ? []
+              : [
+                  {
+                    severity: "info",
+                    message: "Download speed is near the configured limit.",
+                    fix: { download_limit_bps: null },
+                  },
+                ],
+        }
+      : await api("diagnose");
+    if (section !== 3 || id !== diagRequest) return;
+    diagnosis = d;
+    $("heading").querySelector(".engine")?.remove();
+    $("heading").querySelector("h1").after(
+      span("engine mini", icon("streaming", 14), "Blood", health.version ? " · " + String(health.version).replace(/-blood$/i, "") : ""),
+    );
+    const notices = d.hints.length
+      ? d.hints.map(h => {
+          const notice = div("notice " + h.severity, icon("info", 19), para(h.message));
+          if (h.fix) {
+            const summary = Object.entries(h.fix)
+              .map(([k, v]) => labelOf(k) + " = " + (v ?? "unlimited"))
+              .join(", ");
+            notice.append(
+              button(
+                "Review fix",
+                () =>
+                  ask(
+                    "Apply suggested change?",
+                    [para(summary), para("Network changes may reload the session.")],
+                    [
+                      [
+                        "Apply",
+                        async () => {
+                          await savePatch(h.fix);
+                          await loadDiagnostics();
+                          toast("Applied.");
+                        },
+                        "btn primary",
+                      ],
+                    ],
+                  ),
+                "btn",
+                "Settings",
+              ),
+            );
+          }
+          return notice;
+        })
+      : [div("notice success", icon("check", 18), para("No issues detected."))];
+    $("content").replaceChildren(
+      ...notices,
+      el("div", { id: "tiles", className: "panel grid" }),
+      div(
+        "row cfg-footer",
+        span("mini", icon("files", 16), el("span", { className: "clip", title: d.library }, d.library)),
+        span(
+          "soft",
+          (d.stats.network.loopback_only ? "Loopback only · " : "") + "torr " + (health.version ?? ""),
+        ),
+      ),
+    );
+    updateTiles(d.stats);
+  }
+  let diagRequest = 0;
+
+  function toggleSearch() {
+    if (section > 1) return;
+    $("searchbox").hidden = !$("searchbox").hidden;
+    if (!$("searchbox").hidden) $("search").focus();
+    else {
+      $("search").value = "";
+      $("search").oninput();
+    }
+  }
+  $("searchbox").prepend(icon("search"));
+  $("searchbox").append(glyph("Close search", "close", toggleSearch));
+  $("search").oninput = () => (section === 0 ? renderTransfers() : renderLibrary());
+  const filters = { all: "All", downloading: "Downloading", seeding: "Seeding", paused: "Paused" };
+  function dropdown(title, symbol, items, current, onChange, cls = "") {
+    const select = el(
+      "select",
+      { "aria-label": title, onchange: e => onChange(e.target.value) },
+      ...Object.entries(items).map(([key, label]) =>
+        el("option", { value: key, selected: key === current }, label),
+      ),
+    );
+    const control = el("label", { className: "icon-btn " + cls, title }, icon(symbol, 18), select);
+    control.classList.add("dropdown");
+    return control;
+  }
+  function heading() {
+    const tools = div("tools");
+    const title = el("h1", {}, titles[section]);
+    const count = span("count", "0");
+    count.id = "count";
+    $("heading").replaceChildren(title);
+    if (section < 2) {
+      if (section === 0) {
+        const group = div("segments");
+        const setFilter = key => {
+          filter = key;
+          [...group.children].forEach(b => b.setAttribute("aria-pressed", b.dataset.key === key));
+          const mobile = tools.querySelector("select");
+          mobile.value = key;
+          mobile.parentElement.style.color = key === "all" ? "" : "var(--accent)";
+          renderTransfers();
+        };
+        Object.entries(filters).forEach(([key, label]) => {
+          const b = button(label, () => setFilter(key), "");
+          b.dataset.key = key;
+          b.setAttribute("aria-pressed", key === filter);
+          group.append(b);
+        });
+        tools.append(
+          group,
+          dropdown("Filter transfers", "filter", filters, filter, setFilter, "mobile-filter"),
+          rule(),
+        );
+      }
+      tools.append(glyph("Search " + titles[section].toLowerCase(), "search", toggleSearch, 19));
+      if (section === 0)
+        tools.append(
+          dropdown(
+            "Sort transfers",
+            "sort",
+            { added: "Newest first", name: "Name", progress: "Progress", speed: "Download speed" },
+            sort,
+            key => {
+              sort = key;
+              renderTransfers();
+            },
+          ),
+        );
+      $("heading").append(count);
+    } else if (section === 2) tools.append(button("Reload session", reloadSession, "btn", "refresh"));
+    else tools.append(button("Refresh", loadDiagnostics, "btn", "refresh"));
+    $("heading").append(tools);
+  }
+  async function select(tab) {
+    const load = ++epoch;
+    section = tab;
+    document
+      .querySelectorAll("nav button")
+      .forEach((b, i) => b.setAttribute("aria-current", tab === i ? "page" : "false"));
+    $("intake").hidden = tab !== 0;
+    $("rate").hidden = tab === 2;
+    document.querySelector(".foot").hidden = tab !== 0;
+    $("choices").hidden = true;
+    $("options").setAttribute("aria-expanded", "false");
+    $("searchbox").hidden = true;
+    $("search").value = "";
+    $("search").placeholder = "Search " + titles[tab].toLowerCase();
+    $("content").className = tab === 0 ? "panel" : "";
+    $("content").replaceChildren();
+    heading();
+    if (tab === 0 && data) {
+      renderTransfers();
+      return;
+    }
+    $("content").append(div("empty", "Loading " + titles[tab].toLowerCase() + "..."));
+    if (tab === 0) return;
+    try {
+      await [null, loadLibrary, loadSettings, loadDiagnostics][tab]();
+    } catch (e) {
+      if (load === epoch)
+        $("content").replaceChildren(
+          blank(
+            "Could not load " + titles[tab].toLowerCase(),
+            e.message,
+            button("Retry", () => select(tab)),
+          ),
+        );
+    }
+  }
+  function focusSource() {
+    if (section !== 0) select(0);
+    $("source").focus();
+  }
+  titles.forEach((title, i) => {
+    const b = button(
+      title,
+      () => {
+        select(i);
+        window.scrollTo(0, 0);
+      },
+      "",
+      i === 2 ? "gear" : title,
+      18,
+    );
+    b.setAttribute("aria-keyshortcuts", String(i + 1));
+    document.querySelector(".tabs").append(b);
+  });
+  const sourceSize = window.matchMedia("(max-width: 970px)");
+  const fullPrompt = $("source").placeholder;
+  function fitPrompt() {
+    $("source").placeholder = sourceSize.matches ? "Magnet link, .torrent or video path" : fullPrompt;
+  }
+  sourceSize.addEventListener("change", fitPrompt);
+  fitPrompt();
+  $("home").onclick = resetFilters;
+  $("keys").append(icon("keyboard", 19));
+  $("keys").onclick = () =>
+    modal(
+      "sheet",
+      "Keyboard shortcuts",
+      ...[
+        ["Focus source bar", "/"],
+        ["Switch tabs", "1 - 4"],
+        ["Search transfers or library", "F"],
+        ["Close dialog or search", "Esc"],
+        ["Show shortcuts", "?"],
+      ].map(([label, key]) => div("row keyline", label, el("kbd", {}, key))),
+    );
+  function options(show) {
+    $("choices").hidden = !show;
+    $("options").setAttribute("aria-expanded", show);
+  }
+  $("options").onclick = () => options($("choices").hidden);
+  $("choices").oninput = () =>
+    $("options").classList.toggle(
+      "on",
+      !!document.querySelector("#choices :checked") || !!$("indices").value,
+    );
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#options,#choices")) options(false);
+  });
+  document.addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || topDialog()) return;
+    if (e.key === "Escape") {
+      if (!$("cast-panel").hidden) $("close-cast").click();
+      else if ($("player").open) $("player").close();
+      else if (!$("choices").hidden) options(false);
+      else if (!$("searchbox").hidden) toggleSearch();
+      else if (queue.length) pick([]);
+      else document.activeElement.blur();
+      return;
+    }
+    if (e.target.closest("input,textarea,select")) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      focusSource();
+    }
+    if (/^[1-4]$/.test(e.key)) {
+      select(Number(e.key) - 1);
+      window.scrollTo(0, 0);
+    }
+    if (e.key === "f") {
+      e.preventDefault();
+      toggleSearch();
+    }
+    if (e.key === "?") $("keys").click();
+  });
+  $("drop").prepend(icon("browse", 42));
+  document.querySelector(".source-box").prepend(icon("magnet", 21));
+  for (const [id, symbol] of [
+    ["options", "Settings"],
+    ["browse", "browse"],
+    ["add", "plus"],
+    ["stream", "play"],
+    ["cast-source", "cast"],
+  ])
+    $(id).prepend(icon(symbol, id === "stream" ? 15 : 18));
+  function pick(files) {
+    if (section !== 0) select(0);
+    if (files.some(f => !f.name.toLowerCase().endsWith(".torrent"))) {
+      toast("Choose .torrent files only.", true);
+      return;
+    }
+    queue = files;
+    $("source").value =
+      files.length === 1 ? files[0].name : files.length ? files.length + " torrent files selected" : "";
+    $("stream").disabled = $("cast-source").disabled = files.length > 1;
+    $("source").readOnly = !!files.length;
+    $("browse").title = files.length ? "Clear selection" : "Choose .torrent files";
+    $("browse").setAttribute("aria-label", $("browse").title);
+    $("browse").replaceChildren(icon(files.length ? "close" : "browse", 18));
+    $("picker").value = "";
+  }
+  $("browse").onclick = () => (queue.length ? pick([]) : $("picker").click());
+  $("picker").onchange = e => pick([...e.target.files]);
+  function pasteLink(link) {
+    pick([]);
+    $("source").value = link;
+    focusSource();
+  }
+  document.addEventListener("paste", e => {
+    if (topDialog() || e.target.closest("input,textarea")) return;
+    const text = e.clipboardData.getData("text").trim();
+    if (text.startsWith("magnet:") || localVideo(text)) pasteLink(text);
+  });
+  let dragDepth = 0;
+  document.addEventListener("dragenter", e => {
+    if (!topDialog()) {
+      dragDepth++;
+      $("drop").hidden = false;
+    }
+  });
+  document.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    $("drop").hidden = dragDepth === 0;
+  });
+  document.addEventListener("dragover", e => e.preventDefault());
+  document.addEventListener("drop", e => {
+    e.preventDefault();
+    dragDepth = 0;
+    $("drop").hidden = true;
+    if (topDialog()) return;
+    if (e.dataTransfer.files.length) pick([...e.dataTransfer.files]);
+    else pasteLink(e.dataTransfer.getData("text").trim());
+  });
+  async function submitOne(source, opts) {
+    if (demo) {
+      const name =
+        source instanceof File
+          ? source.name.replace(/\.torrent$/i, "")
+          : new URLSearchParams(source.split("?")[1] || "").get("dn") || source;
+      const file = sample(
+        50 + ++revision,
+        name,
+        opts.stream_mode ? "sun" : "folder",
+        opts.paused ? "paused" : "downloading",
+        0,
+        1,
+        opts.paused ? 0 : 3.6,
+        0,
+        opts.paused ? 0 : 4,
+        0,
+      );
+      demoRows.unshift(file);
+      demoLibrary.unshift(file);
+      update(demoData());
+      return file;
+    }
+    if (source instanceof File) {
+      const params = new URLSearchParams(opts);
+      return api("torrents?" + params, "POST", source);
+    }
+    return api("torrents", "POST", { source, ...opts });
+  }
+  $("intake").onsubmit = handle(async e => {
+    e.preventDefault();
+    const casting = e.submitter?.value === "cast";
+    const stream = e.submitter?.value !== "add";
+    const source = $("source").value.trim();
+    if (!source) {
+      focusSource();
+      toast("Paste a magnet link, info hash, torrent URL or local video path.");
+      return;
+    }
+    if (stream && queue.length > 1) {
+      toast("Stream one file at a time.");
+      return;
+    }
+    if (!queue.length && localVideo(source)) {
+      if (!stream) {
+        shortcuts.set(source, { name: basename(source), localPath: source });
+        pick([]);
+        await select(1);
+        toast("Local shortcut added for this session.");
+      } else if (casting) {
+        const tv = await chooseTV(basename(source));
+        if (tv) {
+          await sendToTV({ file_path: source }, tv);
+          pick([]);
+        }
+      } else await streamLocal(source);
+      return;
+    }
+    if (!queue.length && source.startsWith("/") && !/\.torrent$/i.test(source))
+      throw new Error("Enter an absolute video or .torrent path.");
+    const raw = $("indices").value.trim();
+    const opts = {
+      stream_mode: stream,
+      paused: !stream && $("paused").checked,
+      only_video: $("videoOnly").checked,
+      private: $("private").checked,
+    };
+    if (raw) {
+      if (!/^\d+(\s*,\s*\d+)*$/.test(raw)) {
+        options(true);
+        throw new Error("Enter file indices separated by commas.");
+      }
+      opts.only_files = raw.split(",").map(Number);
+    }
+    const inputs = queue.length ? [...queue] : [source];
+    const tv = casting ? await chooseTV(source) : null;
+    if (casting && !tv) return;
+    const controls = [...$("intake").elements];
+    controls.forEach(b => (b.disabled = true));
+    let item,
+      done = 0;
+    try {
+      for (const input of inputs) {
+        item = await submitOne(input, opts);
+        done++;
+      }
+      pick([]);
+      filter = "all";
+      await select(0);
+      if (casting) {
+        if (!item.info_hash) throw new Error("Transfer added. Wait for file metadata, then try Cast again.");
+        await sendToTV({ torrent_id: item.info_hash, file_index: item.main_file ?? undefined }, tv);
+      } else if (stream) await play(item);
+      else toast(inputs.length === 1 ? "Added " + item.name : "Added " + inputs.length + " transfers.");
+    } finally {
+      if (done && queue.length) pick(queue.slice(done));
+      controls.forEach(b => (b.disabled = false));
+      $("stream").disabled = $("cast-source").disabled = queue.length > 1;
+    }
+  });
+  if (nativeApp) {
+    document.querySelector(".status").append(
+      glyph("Open in default browser", "external", () => appAction("openBrowser"), 18),
+      glyph("Stop engine and quit torr", "power", () => appAction("quit"), 18, "remove"),
+    );
+  }
+  window.__torrApp = {
+    openTab(index) {
+      if (index >= 0 && index < titles.length) {
+        select(index);
+        window.scrollTo(0, 0);
+      }
+    },
+    pasteMagnet(link) {
+      if (link) pasteLink(String(link));
+    },
+    pickTorrentFile(name, base64) {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      pick([new File([bytes], name || "file.torrent", { type: "application/x-bittorrent" })]);
+    },
+    syncConfig() {
+      api("config")
+        .then(cfg => {
+          if (cfg?.config?.default_player) preferredPlayer = cfg.config.default_player;
+          if (section === 2) {
+            configData = cfg;
+            renderSettings();
+          }
+        })
+        .catch(() => {});
+    },
+  };
+  select(0);
+  connect();
+  startCast();
+  const handed = new URLSearchParams(location.search).get("add");
+  if (handed) {
+    pasteLink(handed);
+    if (!demo) history.replaceState(null, "", "/");
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,792 @@
+/// Full CLI & TUI frontend for `torr` (Blood engine 0.2.0):
+/// Interactive TUI (`torr` / `torr tui`), `stream`, `cast`, `add`, `list`, `status`,
+/// `pause`, `resume`, `recheck`, `remove`, `catalog`, `config`, `diagnose`, `ui`, `daemon`, `mcp`, `bench-worker`.
+namespace torr
+
+/// Send a control API request to the daemon: prefers owner-only Unix domain socket
+/// (`~/.local/state/torr/torr.sock`, 0 open TCP ports!) with TCP fallback for `--http`/`--loopback`.
+pub fn http_api_call(api_bind: str, method: str, path: str, json_body: Option<str>) -> Option<(u16, str)> needs { std.sys.Env, std.sys.Net, std.os.Libc, torr.sys.OsExt } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let sock_path = torr.sys.default_sock_path(home)
+    let raw_unix = torr.sys.unix_connect_path(sock_path)
+    let fd_opt: Option<std.os.Fd> = if raw_unix >= 0i32 {
+        Option<std.os.Fd>.Some(std.os.from_raw(raw_unix))
+    } else {
+        let hp = torr.sys.parse_host_port(api_bind, 7878u16) ?? torr.sys.HostPort { host: "127.0.0.1", port: 7878u16 }
+        let ip = torr.sys.parse_ipv4(hp.host) ?? 2130706433u32
+        let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), hp.port)
+        try {
+            Option<std.os.Fd>.Some(std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 3i64, nsec: 0i64 }))?)
+        } catch {
+            _ => Option<std.os.Fd>.None,
+        }
+    }
+    let .Some(fd) = fd_opt else { return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    torr.sys.tune_tcp_socket(fd.borrow().raw_fd(), 65536i32, 65536i32)
+
+    let body_str = json_body ?? ""
+    let req = std.bytes.Bytes.with_capacity(256u64 + body_str.len())
+    req.push_str("$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n")
+    if !body_str.is_empty() {
+        req.push_str("Content-Type: application/json\r\nContent-Length: ")
+        req.push_u64(body_str.len())
+        req.push_str("\r\n\r\n")
+        req.push_str(body_str)
+    } else {
+        req.push_str("\r\n")
+    }
+    let ok = try { std.sys.Net.send(fd, req)?; true } catch { _ => false }
+    if !ok {
+        return .None
+    }
+    let resp = std.bytes.Bytes.with_capacity(8192u64)
+    let expected_end: u64 = 0u64
+    let hdr_parsed = false
+    loop {
+        let n = try { std.sys.Net.recv_upto(fd, mut resp, 16384u64)? } catch { _ => 0u64 }
+        if n == 0u64 { break }
+        if !hdr_parsed {
+            let s = std.bytes.find(resp, 0u64, resp.len(), b"\r\n\r\n")
+            if s < resp.len() {
+                hdr_parsed = true
+                let htxt = torr.sys.ascii_lower(std.text.from_utf8_lossy(resp.view_range(0u64, s)))
+                let hlines = htxt.split("\r\n")
+                for hi in 1u64..hlines.len() {
+                    if hlines[hi].starts_with("content-length:") {
+                        let v = hlines[hi][15..hlines[hi].len()].trim()
+                        let cl = try { std.num.parse_u64(v)? } catch { _ => 0u64 }
+                        expected_end = s + 4u64 + cl
+                        break
+                    }
+                }
+            }
+        }
+        if hdr_parsed && expected_end > 0u64 && resp.len() >= expected_end {
+            break
+        }
+    }
+    let sep = std.bytes.find(resp, 0u64, resp.len(), b"\r\n\r\n")
+    if sep == resp.len() {
+        return .None
+    }
+    let first_end = std.bytes.find(resp, 0u64, sep, b"\r\n")
+    let status_line = std.text.from_utf8_lossy(resp.view_range(0u64, first_end))
+    let sp = status_line.split(" ")
+    let code: u16 = if sp.len() >= 2u64 {
+        (try { std.num.parse_u64(sp[1])? } catch { _ => 0u64 }).to_u16()
+    } else {
+        0u16
+    }
+    let body = std.text.from_utf8_lossy(resp.view_range(sep + 4u64, resp.len()))
+    .Some((code, move body))
+}
+
+priv fn env_loopback() -> bool needs { std.sys.Env } {
+    let v = torr.sys.ascii_lower((std.sys.Env.var("TORR_LOOPBACK") ?? "").trim())
+    !v.is_empty() && v != "0" && v != "false" && v != "no" && v != "off"
+}
+
+/// Stdio MCP server forwarding each JSON-RPC line to the running daemon's `POST /mcp` endpoint.
+priv fn serve_mcp_stdio(api_bind: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.os.Libc, torr.sys.OsExt } {
+    let buf = std.bytes.Bytes.with_capacity(16384u64)
+    loop {
+        let n = try { std.sys.Stdio.read_in(mut buf)? } catch { _ => 0u64 }
+        if n == 0u64 {
+            break
+        }
+        loop {
+            let nl = std.bytes.find_byte(buf, 0u64, buf.len(), '\n')
+            if nl == buf.len() {
+                break
+            }
+            let line = std.text.from_utf8_lossy(buf.view_range(0u64, nl)).trim()
+            buf.consume(nl + 1u64)
+            if line.is_empty() {
+                continue
+            }
+            if http_api_call(api_bind, "POST", "/mcp", .Some(move line)) is .Some((code, reply)) {
+                if code == 200u16 && !reply.is_empty() {
+                    let _ = try { std.sys.Stdio.write_out("$reply\n")?; true } catch { _ => false }
+                }
+            }
+        }
+    }
+    0u8
+}
+
+priv fn format_daemon_info_json(
+    running: bool,
+    base_url: str,
+    pid_opt: Option<u64>,
+    uptime_opt: Option<u64>,
+    config_path: str,
+    download_dir: str,
+    log_path: str,
+    started_opt: Option<bool>,
+    stopped_opt: Option<bool>,
+) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"running\":")
+    out.push_str(if running { "true" } else { "false" })
+    if running {
+        out.push_str(",\"url\":")
+        torr.sys.push_json_str(mut out, base_url)
+        out.push_str(",\"ui_url\":")
+        torr.sys.push_json_str(mut out, base_url)
+        out.push_str(",\"api_token\":null")
+        if pid_opt is .Some(p) {
+            out.push_str(",\"pid\":")
+            out.push_u64(p)
+        }
+        if uptime_opt is .Some(u) {
+            out.push_str(",\"uptime_secs\":")
+            out.push_u64(u)
+        }
+        out.push_str(",\"restart_required\":false")
+    }
+    out.push_str(",\"config_path\":")
+    torr.sys.push_json_str(mut out, config_path)
+    out.push_str(",\"download_dir\":")
+    torr.sys.push_json_str(mut out, download_dir)
+    out.push_str(",\"log_path\":")
+    torr.sys.push_json_str(mut out, log_path)
+    if started_opt is .Some(st) {
+        out.push_str(",\"started\":")
+        out.push_str(if st { "true" } else { "false" })
+    }
+    if stopped_opt is .Some(sp) {
+        out.push_str(",\"stopped\":")
+        out.push_str(if sp { "true" } else { "false" })
+    }
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn probe_daemon_health(api_bind: str) -> Option<(str, Option<u64>, Option<u64>)> needs { std.sys.Env, std.sys.Net, std.os.Libc, torr.sys.OsExt } {
+    if http_api_call(api_bind, "GET", "/api/v1/health", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let url = torr.http.json_str_field(raw, "url") ?? ""
+            let sock = torr.http.json_str_field(raw, "socket") ?? ""
+            let ep = if !url.is_empty() { url } else if !sock.is_empty() { "unix://$sock" } else { "unix://torr.sock" }
+            let pid = torr.http.json_u64_field(raw, "pid")
+            let up = torr.http.json_u64_field(raw, "uptime_secs")
+            return .Some((move ep, pid, up))
+        }
+    }
+    .None
+}
+
+priv fn spawn_background_daemon(config_path: str, log_path: str, enable_http: bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let exe = try { std.sys.Process.self_path()? } catch { _ => return false }
+    if exe.is_empty() {
+        return false
+    }
+    let ldir = try { std.path.parent(log_path)? } catch { _ => "" }
+    if !ldir.is_empty() {
+        let _ = try { std.sys.Fs.make_dir_all(ldir)?; true } catch { _ => false }
+    }
+    let args: Vec<str> = ["--config", config_path.clone(), "daemon", "--foreground"]
+    if enable_http { args.push("--http") }
+    let cmd = std.sys.Command {
+        program: move exe,
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.File { path: log_path.clone(), append: true },
+        stderr: std.sys.Stream.MergeStdout,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.File { path: log_path.clone(), append: true },
+        stderr: std.sys.Stream.MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => true,
+        .Err(err) => {
+            let std.sys.IoDetachError { child: ch, error: _ } = move err
+            std.sys.IoChild.abort(move ch)
+            false
+        },
+    }
+}
+
+/// Ensure the local `torr` daemon is running (zero-port Unix socket mode by default!).
+priv fn ensure_daemon(config_path: str, cfg: torr.config.Config) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.os.Libc, torr.sys.OsExt } {
+    if probe_daemon_health(cfg.api_bind).is_some() {
+        return true
+    }
+    let log_path = std.path.join(std.path.join(cfg.download_dir, torr.catalog.STATE_DIR), "daemon.log")
+    if !spawn_background_daemon(config_path, log_path, false) {
+        return false
+    }
+    for _ in 0u64..200u64 {
+        if probe_daemon_health(cfg.api_bind).is_some() {
+            return true
+        }
+        std.time.sleep(std.time.millis(25i64))
+    }
+    false
+}
+
+/// Parse timestamp string `"123"`, `"37:51"`, or `"1:02:15"` into seconds.
+priv fn parse_timestamp_secs(s: str) -> f64 {
+    let t = s.trim()
+    let parts = t.split(":")
+    if parts.len() == 3u64 {
+        let h = try { std.num.parse_f64(parts[0])? } catch { _ => 0.0 }
+        let m = try { std.num.parse_f64(parts[1])? } catch { _ => 0.0 }
+        let sec = try { std.num.parse_f64(parts[2])? } catch { _ => 0.0 }
+        return h * 3600.0 + m * 60.0 + sec
+    }
+    if parts.len() == 2u64 {
+        let m = try { std.num.parse_f64(parts[0])? } catch { _ => 0.0 }
+        let sec = try { std.num.parse_f64(parts[1])? } catch { _ => 0.0 }
+        return m * 60.0 + sec
+    }
+    try { std.num.parse_f64(t)? } catch { _ => 0.0 }
+}
+
+priv fn has_flag(args: [str], start: u64, flag: str) -> bool {
+    for i in start..args.len() {
+        if args[i] == flag { return true }
+    }
+    false
+}
+
+priv fn flag_val(args: [str], start: u64, flag: str) -> Option<str> {
+    for i in start..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    let h = "Opul 0.2.0 (Blood engine) - BitTorrent streamer & native Chromecast player\n\n"
+    let _ = try { std.sys.Stdio.write_out(h)?; true } catch { _ => false }
+    let body = "Usage: opul|bt [--config FILE] [COMMAND]\n\nCommands:\n  (no command)          Launch interactive terminal UI (TUI)\n  tui                   Launch interactive terminal UI\n  app                   Launch native Opul Metal GPU desktop app\n  stream <source>       Stream magnet/.torrent immediately [--cast TV] [--no-open]\n  cast <target|cmd>     Native Chromecast: devices, <file|torrent>, status, pause, resume, seek, volume, sub, stop\n  add <source>          Add magnet, info hash, or .torrent [--paused] [--private]\n  list | ls             List transfers [--json]\n  status <id>           Inspect one transfer and its files [--json]\n  pause | resume <id>   Pause or resume a transfer\n  recheck <id>          Re-verify torrent pieces on disk\n  remove | rm <id>      Remove a transfer [--delete-files]\n  catalog               Browse downloaded library [--json]\n  config show|path|set  View or edit config.toml\n  diagnose              Live speed, peer, CPU, RAM, and disk diagnostics [--json]\n  daemon                Start (0 open ports via Unix socket), inspect (--status), restart (--restart), or stop (--stop); --http opts into local web\n  mcp                   Run MCP server over stdio\n"
+    let _ = try { std.sys.Stdio.write_out(body)?; true } catch { _ => false }
+}
+
+priv fn print_pretty_list(body: str) needs { std.sys.Stdio } {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let arr_opt: Option<std.json.Cursor> = try { Option<std.json.Cursor>.Some(c.field("torrents")?) } catch { _ => Option<std.json.Cursor>.None }
+    let .Some(arr) = arr_opt else {
+        let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+        return
+    }
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    let i: u64 = 0u64
+    loop {
+        let t = try { arr.index(i)? } catch { _ => break }
+        if i == 0u64 {
+            out.push_str("\x1b[1mID        STATE        PROGRESS   SPEED         PEERS   NAME\x1b[0m\n")
+        }
+        i += 1u64
+        let ih = try { t.field("info_hash")?.as_str()? } catch { _ => "" }
+        let short = if ih.len() >= 8u64 { ih[0..8].clone() } else { ih }
+        let st = try { t.field("state")?.as_str()? } catch { _ => "" }
+        let pct = try { t.field("progress_pct")?.as_f64()? } catch { _ => 0.0 }
+        let bps = try { t.field("download_bps")?.as_u64()? } catch { _ => 0u64 }
+        let live = try { t.field("peers")?.field("live")?.as_u64()? } catch { _ => 0u64 }
+        let name = try { t.field("name")?.as_str()? } catch { _ => "" }
+        out.push_str("$short  $st  ${torr.sys.format_f64_2(pct)}%  ${torr.tui.fmt_rate(bps)}  $live  $name\n")
+    }
+    if i == 0u64 {
+        out.push_str("No active transfers. Run `bt stream <magnet>` or `bt` for TUI.\n")
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.Bytes.into_str_lossy(move out))?; true } catch { _ => false }
+}
+
+priv fn print_pretty_devices(body: str) needs { std.sys.Stdio } {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let arr_opt: Option<std.json.Cursor> = try { Option<std.json.Cursor>.Some(c.field("devices")?) } catch { _ => Option<std.json.Cursor>.None }
+    let .Some(arr) = arr_opt else {
+        let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+        return
+    }
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    let i: u64 = 0u64
+    loop {
+        let d = try { arr.index(i)? } catch { _ => break }
+        if i == 0u64 {
+            out.push_str("\x1b[1mDEVICE                MODEL         IP               STATUS\x1b[0m\n")
+        }
+        i += 1u64
+        let name = try { d.field("name")?.as_str()? } catch { _ => "" }
+        let model = try { d.field("model")?.as_str()? } catch { _ => "" }
+        let ip = try { d.field("ip")?.as_str()? } catch { _ => "" }
+        let status = try { d.field("status")?.as_str()? } catch { _ => "" }
+        let busy = try { d.field("busy")?.as_bool()? } catch { _ => false }
+        let st_txt = if !status.is_empty() { status } else if busy { "Busy" } else { "Ready" }
+        out.push_str("$name  ($model)  $ip  $st_txt\n")
+    }
+    if i == 0u64 {
+        out.push_str("No Chromecast devices found on the local network.\n")
+    }
+    let _ = try { std.sys.Stdio.write_out(std.bytes.Bytes.into_str_lossy(move out))?; true } catch { _ => false }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process } {
+    provide { std.tasks.PoolTasks, std.os.Libc, torr.sys.OsExt } {
+        let args = std.os.args()
+        let config_path = std.sys.Env.var("TORR_CONFIG") ?? torr.config.default_config_path()
+        let idx: u64 = 0u64
+        while idx < args.len() {
+            if args[idx] == "--config" && idx + 1u64 < args.len() {
+                config_path = args[idx + 1u64].clone()
+                idx += 2u64
+            } else {
+                break
+            }
+        }
+        let cfg = torr.config.load_or_default(config_path)
+
+        // No subcommand: launch interactive TUI if TTY, else print concise help
+        if idx >= args.len() {
+            let sfd = std.os.from_raw(0i32)
+            let is_tty = try { let _ = std.sys.Tty.winsize(sfd)?; true } catch { _ => false }
+            let _ = std.os.into_raw(move sfd)
+            if is_tty {
+                let _ = ensure_daemon(config_path, cfg)
+                return torr.tui.run_tui(cfg.api_bind)
+            }
+            print_help()
+            return 0u8
+        }
+        let sub = args[idx]
+        if sub == "--version" || sub == "-V" {
+            let _ = try { std.sys.Stdio.write_out("Opul 0.2.0 (Blood)\n")?; true } catch { _ => false }
+            return 0u8
+        }
+        if sub == "--help" || sub == "-h" || sub == "help" {
+            print_help()
+            return 0u8
+        }
+
+        // 0. Interactive TUI or Pure-Blood Native App
+        if sub == "tui" {
+            let _ = ensure_daemon(config_path, cfg)
+            return torr.tui.run_tui(cfg.api_bind)
+        }
+        if sub == "app" || sub == "ui" {
+            let _ = ensure_daemon(config_path, cfg)
+            let target = if (std.sys.Fs.exists("/Applications/Opul.app") ?? false) {
+                "/Applications/Opul.app"
+            } else if (std.sys.Fs.exists("/Applications/torr.app") ?? false) {
+                "/Applications/torr.app"
+            } else {
+                ""
+            }
+            if !target.is_empty() {
+                let cmd = std.sys.Command {
+                    program: "/usr/bin/open", args: ["-a", target], cwd: "",
+                    stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null, timeout_ns: 0u64,
+                }
+                let _ = try { std.sys.Process.run_status(cmd)?; true } catch { _ => false }
+                return 0u8
+            }
+            let home = std.sys.Env.var("HOME") ?? ""
+            let gui = "$home/.local/bin/opul-gui"
+            if (std.sys.Fs.exists(gui) ?? false) {
+                let cmd = std.sys.Command {
+                    program: gui, args: [], cwd: "",
+                    stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null, timeout_ns: 0u64,
+                }
+                let opts = std.sys.SpawnOptions {
+                    stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null,
+                    own_group: true, reset_sigpipe: true, detached: true,
+                }
+                if try { Option<std.sys.IoChild>.Some(std.sys.spawn_io(cmd, opts)?) } catch { _ => Option<std.sys.IoChild>.None } is .Some(ch) {
+                    match std.sys.IoChild.detach(move ch) {
+                        .Ok(_) => (),
+                        .Err(e) => { let std.sys.IoDetachError { child: c2, error: _ } = move e; std.sys.IoChild.abort(move c2) },
+                    }
+                }
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("Opul.app not found; run `bt` for TUI")
+            return 1u8
+        }
+
+        // 1. bench-worker <source>
+        if sub == "bench-worker" && idx + 1u64 < args.len() {
+            let source = args[idx + 1u64]
+            return try {
+                let json = torr.engine.run_bench_worker(cfg, source)?
+                std.sys.Stdio.write_out("$json\n")?
+                0u8
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    let _ = kind
+                    std.sys.Stdio.eprintln("bench-worker io error: $path")
+                    1u8
+                },
+                torr.metainfo.MetaError { message } => {
+                    std.sys.Stdio.eprintln("bench-worker meta error: $message")
+                    1u8
+                },
+            }
+        }
+
+        // 2. daemon [--foreground|--http|--loopback|--status|--stop|--restart|--json]
+        if sub == "daemon" {
+            let fg = false
+            let loopback = env_loopback()
+            let enable_http = false
+            let do_stop = false
+            let do_restart = false
+            let do_status = false
+            let as_json = false
+            for j in (idx + 1u64)..args.len() {
+                if args[j] == "--foreground" { fg = true }
+                else if args[j] == "--http" { enable_http = true }
+                else if args[j] == "--loopback" { loopback = true; fg = true }
+                else if args[j] == "--stop" { do_stop = true }
+                else if args[j] == "--restart" { do_restart = true }
+                else if args[j] == "--status" { do_status = true }
+                else if args[j] == "--json" { as_json = true }
+            }
+            let log_path = std.path.join(std.path.join(cfg.download_dir, torr.catalog.STATE_DIR), "daemon.log")
+            if do_stop || do_restart {
+                let was_running = false
+                if http_api_call(cfg.api_bind, "POST", "/api/v1/shutdown", .None) is .Some(_) {
+                    was_running = true
+                    for _ in 0u64..100u64 {
+                        if probe_daemon_health(cfg.api_bind).is_none() {
+                            break
+                        }
+                        std.time.sleep(std.time.millis(50i64))
+                    }
+                }
+                if !do_restart {
+                    if as_json {
+                        let j = format_daemon_info_json(false, "", .None, .None, config_path, cfg.download_dir, log_path, .None, .Some(was_running))
+                        let _ = try { std.sys.Stdio.write_out("$j\n")?; true } catch { _ => false }
+                    } else {
+                        let msg = if was_running { "stopped\n" } else { "not running\n" }
+                        let _ = try { std.sys.Stdio.write_out(msg)?; true } catch { _ => false }
+                    }
+                    return 0u8
+                }
+            }
+            if do_status {
+                if probe_daemon_health(cfg.api_bind) is .Some((url, pid, up)) {
+                    if as_json {
+                        let j = format_daemon_info_json(true, url, pid, up, config_path, cfg.download_dir, log_path, .None, .None)
+                        let _ = try { std.sys.Stdio.write_out("$j\n")?; true } catch { _ => false }
+                    } else {
+                        let p = pid ?? 0u64
+                        let u = up ?? 0u64
+                        let _ = try { std.sys.Stdio.write_out("running at $url (pid $p, up ${u}s)\n")?; true } catch { _ => false }
+                    }
+                    return 0u8
+                }
+                if as_json {
+                    let j = format_daemon_info_json(false, "", .None, .None, config_path, cfg.download_dir, log_path, .None, .None)
+                    let _ = try { std.sys.Stdio.write_out("$j\n")?; true } catch { _ => false }
+                } else {
+                    let _ = try { std.sys.Stdio.write_out("not running\n")?; true } catch { _ => false }
+                }
+                return 0u8
+            }
+            if !fg && !loopback {
+                if probe_daemon_health(cfg.api_bind) is .Some((url, pid, up)) {
+                    if as_json {
+                        let j = format_daemon_info_json(true, url, pid, up, config_path, cfg.download_dir, log_path, .Some(false), .None)
+                        let _ = try { std.sys.Stdio.write_out("$j\n")?; true } catch { _ => false }
+                    } else {
+                        let _ = try { std.sys.Stdio.write_out("already running at $url\nlog: $log_path\n")?; true } catch { _ => false }
+                    }
+                    return 0u8
+                }
+                if !spawn_background_daemon(config_path, log_path, enable_http) {
+                    std.sys.Stdio.eprintln("failed to start torr daemon")
+                    return 1u8
+                }
+                for _ in 0u64..400u64 {
+                    if probe_daemon_health(cfg.api_bind) is .Some((url, pid, up)) {
+                        if as_json {
+                            let j = format_daemon_info_json(true, url, pid, up, config_path, cfg.download_dir, log_path, .Some(true), .None)
+                            let _ = try { std.sys.Stdio.write_out("$j\n")?; true } catch { _ => false }
+                        } else {
+                            let _ = try { std.sys.Stdio.write_out("started at $url\nlog: $log_path\n")?; true } catch { _ => false }
+                        }
+                        return 0u8
+                    }
+                    std.time.sleep(std.time.millis(25i64))
+                }
+                std.sys.Stdio.eprintln("torr daemon did not start within 10s (check $log_path)")
+                return 1u8
+            }
+            return try {
+                torr.http.run_daemon(config_path, cfg, loopback, enable_http)?
+                0u8
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    let _ = kind
+                    std.sys.Stdio.eprintln("daemon error: $path")
+                    1u8
+                },
+            }
+        }
+
+        // 3. mcp (stdio bridge; auto-starts zero-port Unix socket daemon!)
+        if sub == "mcp" {
+            let _ = ensure_daemon(config_path, cfg)
+            return serve_mcp_stdio(cfg.api_bind)
+        }
+
+        // 5. config show|path|set
+        if sub == "config" && idx + 1u64 < args.len() {
+            let csub = args[idx + 1u64]
+            if csub == "path" {
+                let _ = try { std.sys.Stdio.write_out("$config_path\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            if csub == "show" {
+                let _ = try { std.sys.Stdio.write_out("${cfg.to_json()}\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            if csub == "set" && idx + 3u64 < args.len() {
+                let k = args[idx + 2u64]
+                let v = args[idx + 3u64]
+                torr.config.apply_kv(mut cfg, k, v)
+                let _ = try { std.sys.Fs.write_atomic(config_path, cfg.to_toml())?; true } catch { _ => false }
+                let body = "{\"$k\":\"$v\"}"
+                let _ = http_api_call(cfg.api_bind, "PATCH", "/api/v1/config", .Some(move body))
+                return 0u8
+            }
+        }
+
+        // 6. Native Chromecast CLI (`torr cast devices|status|pause|resume|seek|volume|mute|sub|stop|<file|torrent>`)
+        if sub == "cast" {
+            let as_json = has_flag(args, idx + 1u64, "--json")
+            if !ensure_daemon(config_path, cfg) {
+                std.sys.Stdio.eprintln("failed to start torr daemon")
+                return 1u8
+            }
+            if idx + 1u64 >= args.len() || args[idx + 1u64] == "devices" || args[idx + 1u64] == "ls" {
+                if http_api_call(cfg.api_bind, "GET", "/api/v1/cast/devices", .None) is .Some((_, body)) {
+                    if as_json {
+                        let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    } else {
+                        print_pretty_devices(body)
+                    }
+                    return 0u8
+                }
+                return 1u8
+            }
+            let cact = args[idx + 1u64]
+            if cact == "status" {
+                if http_api_call(cfg.api_bind, "GET", "/api/v1/cast/status", .None) is .Some((_, body)) {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    return 0u8
+                }
+                return 1u8
+            }
+            if cact == "pause" || cact == "resume" || cact == "play" || cact == "stop" || cact == "mute" || cact == "unmute" {
+                let payload = if cact == "mute" {
+                    "{\"action\":\"mute\",\"value\":1}"
+                } else if cact == "unmute" {
+                    "{\"action\":\"mute\",\"value\":0}"
+                } else {
+                    "{\"action\":\"$cact\"}"
+                }
+                if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/control", .Some(payload)) is .Some((code, body)) {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    return if code == 200u16 { 0u8 } else { 1u8 }
+                }
+                return 1u8
+            }
+            if cact == "seek" && idx + 2u64 < args.len() {
+                let secs = parse_timestamp_secs(args[idx + 2u64])
+                let payload = "{\"action\":\"seek\",\"value\":${torr.sys.format_f64_2(secs)}}"
+                if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/control", .Some(move payload)) is .Some((code, body)) {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    return if code == 200u16 { 0u8 } else { 1u8 }
+                }
+                return 1u8
+            }
+            if cact == "volume" && idx + 2u64 < args.len() {
+                let raw_v = try { std.num.parse_f64(args[idx + 2u64])? } catch { _ => 50.0 }
+                let lvl = if raw_v > 1.0 { raw_v / 100.0 } else { raw_v }
+                let payload = "{\"action\":\"volume\",\"value\":${torr.sys.format_f64_2(lvl)}}"
+                if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/control", .Some(move payload)) is .Some((code, body)) {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    return if code == 200u16 { 0u8 } else { 1u8 }
+                }
+                return 1u8
+            }
+            if cact == "sub" && idx + 2u64 < args.len() {
+                let sv = args[idx + 2u64]
+                let payload = if sv == "off" || sv == "0" || sv == "none" {
+                    "{\"action\":\"subtitle\",\"value\":null}"
+                } else {
+                    "{\"action\":\"subtitle\",\"value\":$sv}"
+                }
+                if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/control", .Some(move payload)) is .Some((code, body)) {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                    return if code == 200u16 { 0u8 } else { 1u8 }
+                }
+                return 1u8
+            }
+            // Otherwise `torr cast <file_path_or_torrent_id> [--device TV] [--start 37:51] [--sub 1] [--file 0]`
+            let target = cact
+            let dev_opt = flag_val(args, idx + 2u64, "--device")
+            let start_opt = flag_val(args, idx + 2u64, "--start")
+            let sub_opt = flag_val(args, idx + 2u64, "--sub")
+            let file_opt = flag_val(args, idx + 2u64, "--file")
+            let is_local = std.sys.Fs.exists(torr.sys.expand_home(target)) ?? false
+            let p = std.bytes.Bytes.with_capacity(384u64)
+            p.push_byte('{')
+            if is_local {
+                p.push_str("\"file_path\":")
+                torr.sys.push_json_str(mut p, torr.sys.expand_home(target))
+            } else {
+                p.push_str("\"torrent_id\":")
+                torr.sys.push_json_str(mut p, target)
+            }
+            if dev_opt is .Some(d) {
+                p.push_str(",\"device\":")
+                torr.sys.push_json_str(mut p, d)
+            }
+            if start_opt is .Some(st_s) {
+                p.push_str(",\"start_secs\":")
+                p.push_str(torr.sys.format_f64_2(parse_timestamp_secs(st_s)))
+            }
+            if sub_opt is .Some(sb) {
+                p.push_str(",\"subtitle_track\":$sb")
+            }
+            if file_opt is .Some(fi) {
+                p.push_str(",\"file_index\":$fi")
+            }
+            p.push_byte('}')
+            if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/play", .Some(std.bytes.Bytes.into_str_lossy(move p))) is .Some((code, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return if code == 200u16 { 0u8 } else { 1u8 }
+            }
+            return 1u8
+        }
+
+        // 7. Standard client API commands (auto-start daemon on demand!)
+        let as_json = has_flag(args, idx + 1u64, "--json")
+        if !ensure_daemon(config_path, cfg) {
+            std.sys.Stdio.eprintln("daemon not running at ${cfg.api_bind}")
+            return 1u8
+        }
+        if sub == "list" || sub == "ls" {
+            if http_api_call(cfg.api_bind, "GET", "/api/v1/torrents", .None) is .Some((_, body)) {
+                if as_json {
+                    let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                } else {
+                    print_pretty_list(body)
+                }
+                return 0u8
+            }
+            return 1u8
+        }
+        if sub == "diagnose" {
+            if http_api_call(cfg.api_bind, "GET", "/api/v1/diagnose", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if (sub == "stream" || sub == "add") && idx + 1u64 < args.len() {
+            let source = args[idx + 1u64]
+            let is_stream = sub == "stream"
+            let paused = has_flag(args, idx + 2u64, "--paused")
+            let priv_f = has_flag(args, idx + 2u64, "--private")
+            let cast_dev = flag_val(args, idx + 2u64, "--cast")
+            let no_open = has_flag(args, idx + 2u64, "--no-open")
+            let player_opt = flag_val(args, idx + 2u64, "--player")
+            let out = std.bytes.Bytes.with_capacity(256u64)
+            out.push_str("{\"source\":")
+            torr.sys.push_json_str(mut out, source)
+            out.push_str(",\"stream_mode\":")
+            out.push_str(if is_stream { "true" } else { "false" })
+            out.push_str(",\"paused\":")
+            out.push_str(if paused { "true" } else { "false" })
+            out.push_str(",\"private\":")
+            out.push_str(if priv_f { "true" } else { "false" })
+            if is_stream { out.push_str(",\"wait_ms\":30000") }
+            out.push_byte('}')
+            let payload = std.bytes.Bytes.into_str_lossy(move out)
+            if http_api_call(cfg.api_bind, "POST", "/api/v1/torrents", .Some(move payload)) is .Some((code, body)) {
+                if is_stream && (code == 200u16 || code == 202u16) {
+                    let raw: [u8] = body
+                    let ih = torr.http.json_str_field(raw, "info_hash") ?? ""
+                    if !ih.is_empty() {
+                        if cast_dev is .Some(dev) {
+                            let cp = std.bytes.Bytes.with_capacity(128u64)
+                            cp.push_str("{\"torrent_id\":")
+                            torr.sys.push_json_str(mut cp, ih)
+                            cp.push_str(",\"device\":")
+                            torr.sys.push_json_str(mut cp, dev)
+                            cp.push_byte('}')
+                            if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/play", .Some(std.bytes.Bytes.into_str_lossy(move cp))) is .Some((_, cbody)) {
+                                let _ = try { std.sys.Stdio.write_out("$cbody\n")?; true } catch { _ => false }
+                                return 0u8
+                            }
+                        } else if !no_open && !as_json {
+                            let op = match player_opt {
+                                .Some(pl) => "{\"launch\":true,\"player\":\"$pl\"}",
+                                .None => "{\"launch\":true}",
+                            }
+                            let _ = http_api_call(cfg.api_bind, "POST", "/api/v1/torrents/$ih/open", .Some(op))
+                        }
+                    }
+                }
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if sub == "status" && idx + 1u64 < args.len() {
+            let id = args[idx + 1u64]
+            if http_api_call(cfg.api_bind, "GET", "/api/v1/torrents/$id", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if (sub == "pause" || sub == "resume" || sub == "recheck") && idx + 1u64 < args.len() {
+            let id = args[idx + 1u64]
+            if http_api_call(cfg.api_bind, "POST", "/api/v1/torrents/$id/$sub", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if (sub == "remove" || sub == "rm") && idx + 1u64 < args.len() {
+            let id = args[idx + 1u64]
+            let del = has_flag(args, idx + 2u64, "--delete-files")
+            let q = if del { "true" } else { "false" }
+            if http_api_call(cfg.api_bind, "DELETE", "/api/v1/torrents/$id?delete_files=$q", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if sub == "catalog" {
+            if http_api_call(cfg.api_bind, "GET", "/api/v1/catalog", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+
+        std.sys.Stdio.eprintln("unknown command: $sub (run `torr --help`)")
+        1u8
+    }
+}

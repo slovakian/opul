@@ -1,0 +1,36 @@
+Package {
+    name: "torr"
+    entry: "torr.main"
+    ffi: Ffi {
+        symbols: [
+            "getrusage",
+            "ftruncate",
+            "if_nametoindex",
+            "setsid",
+            "cast_tls_connect",
+            "cast_tls_send",
+            "cast_tls_recv_exact",
+            "cast_tls_close",
+            "cast_local_network_check",
+            "cast_local_ipv4_for",
+            "cast_disk_free_bytes",
+            "cast_file_allocated_bytes",
+            "cast_discover_json",
+            "unix_listen",
+            "unix_accept_nb",
+            "unix_connect",
+            "cast_kill_pgroup",
+            "cast_pid_alive",
+            "cast_trash_path",
+            "cast_power_stay_awake",
+        ]
+        macos: Link {
+            c_sources: ["cast_tls.c"]
+            frameworks: ["Network", "Security", "Foundation", "IOKit"]
+        }
+        linux: Link {
+            c_sources: ["cast_tls_linux.c"]
+            libs: ["ssl", "crypto", "pthread"]
+        }
+    }
+}

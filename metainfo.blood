@@ -1,0 +1,644 @@
+/// BitTorrent metainfo (`.torrent`), magnet URI parsing, and safety validation.
+///
+/// Enforces the exact safety limits of `torr`:
+/// - At most 10,000 files, 16 TiB total, piece length 16 KiB..=64 MiB (any v1 piece length,
+///   including non-power-of-two lengths such as 3,338,240 bytes).
+/// - Exact SHA-1 piece hash count matching `ceil(total_length / piece_length)`.
+/// - Path traversal rejection (`..`, empty segments, leading `/`, NUL/control bytes) and
+///   macOS case-insensitive collision rejection.
+namespace torr.metainfo
+
+pub const MAX_TORRENT_FILE: u64 = 32u64 * 1024u64 * 1024u64
+pub const MAX_FILES: u64 = 10000u64
+pub const MAX_TOTAL_BYTES: u64 = 16u64 * 1024u64 * 1024u64 * 1024u64 * 1024u64
+pub const MIN_PIECE_LEN: u64 = 16384u64
+pub const MAX_PIECE_LEN: u64 = 64u64 * 1024u64 * 1024u64
+pub const BLOCK_LEN: u32 = 16384u32
+
+@derive(Show)
+pub struct MetaError {
+    pub message: str
+}
+
+pub struct FileEntry {
+    pub index: u64
+    pub rel_path: str
+    pub name: str
+    pub offset: u64
+    pub size: u64
+    pub padding: bool
+}
+
+pub struct Metainfo {
+    pub info_hash: torr.sys.InfoHash
+    pub name: str
+    pub piece_length: u32
+    pub total_length: u64
+    pub num_pieces: u32
+    pub piece_hashes: Vec<u8>
+    pub files: Vec<FileEntry>
+    pub trackers: Vec<str>
+    pub private: bool
+    pub raw_info: Vec<u8>
+}
+
+pub struct Magnet {
+    pub info_hash: torr.sys.InfoHash
+    pub name: Option<str>
+    pub trackers: Vec<str>
+    pub peers: Vec<str>
+}
+
+pub fn Metainfo.piece_size(m: Metainfo, piece: u32) -> u32 {
+    let p = piece.to_u64()
+    let pl = m.piece_length.to_u64()
+    let start = p * pl
+    if start >= m.total_length {
+        return 0u32
+    }
+    let rem = m.total_length - start
+    if rem < pl { rem.to_u32() } else { m.piece_length }
+}
+
+pub fn Metainfo.piece_blocks(m: Metainfo, piece: u32) -> u32 {
+    let sz = m.piece_size(piece)
+    if sz == 0u32 { 0u32 } else { (sz + BLOCK_LEN - 1u32) / BLOCK_LEN }
+}
+
+pub fn Metainfo.block_len(m: Metainfo, piece: u32, block: u32) -> u32 {
+    let sz = m.piece_size(piece)
+    let off = block * BLOCK_LEN
+    if off >= sz {
+        return 0u32
+    }
+    let rem = sz - off
+    if rem < BLOCK_LEN { rem } else { BLOCK_LEN }
+}
+
+pub fn Metainfo.piece_hash_matches(m: Metainfo, piece: u32, digest: [u8; 20]) -> bool {
+    let base = piece.to_u64() * 20u64
+    if base + 20u64 > m.piece_hashes.len() {
+        return false
+    }
+    for i in 0u64..20u64 {
+        if m.piece_hashes[base + i] != digest[i] {
+            return false
+        }
+    }
+    true
+}
+
+/// Segment of a piece mapped onto a real file.
+@derive(Copy)
+pub struct PieceFilePart {
+    pub file_index: u64
+    pub file_offset: u64
+    pub piece_offset: u32
+    pub len: u32
+}
+
+/// Map a piece index to the list of non-padding file slices it covers.
+pub fn Metainfo.piece_parts(m: Metainfo, piece: u32) -> Vec<PieceFilePart> {
+    let pl = m.piece_length.to_u64()
+    let p_start = piece.to_u64() * pl
+    let p_end = std.num.min(p_start + m.piece_size(piece).to_u64(), m.total_length)
+    let out: Vec<PieceFilePart> = []
+    for i in 0u64..m.files.len() {
+        let f_off = m.files[i].offset
+        let f_sz = m.files[i].size
+        let f_end = f_off + f_sz
+        if f_end <= p_start {
+            continue
+        }
+        if f_off >= p_end {
+            break
+        }
+        if m.files[i].padding || f_sz == 0u64 {
+            continue
+        }
+        let from = if f_off > p_start { f_off } else { p_start }
+        let to = if f_end < p_end { f_end } else { p_end }
+        out.push(PieceFilePart {
+            file_index: i,
+            file_offset: from - f_off,
+            piece_offset: (from - p_start).to_u32(),
+            len: (to - from).to_u32(),
+        })
+    }
+    out
+}
+
+/// Zero out any BEP 47 padding ranges inside a piece buffer before hashing.
+pub fn Metainfo.zero_padding(m: Metainfo, piece: u32, mut buf: [u8]) {
+    let pl = m.piece_length.to_u64()
+    let p_start = piece.to_u64() * pl
+    let p_end = std.num.min(p_start + m.piece_size(piece).to_u64(), m.total_length)
+    for i in 0u64..m.files.len() {
+        let f_off = m.files[i].offset
+        let f_sz = m.files[i].size
+        let f_end = f_off + f_sz
+        if f_end <= p_start {
+            continue
+        }
+        if f_off >= p_end {
+            break
+        }
+        if !m.files[i].padding || f_sz == 0u64 {
+            continue
+        }
+        let from = if f_off > p_start { f_off } else { p_start }
+        let to = if f_end < p_end { f_end } else { p_end }
+        for j in (from - p_start)..(to - p_start) {
+            if j < buf.len() {
+                buf[j] = 0u8
+            }
+        }
+    }
+}
+
+/// Classify content kind from per-category byte weights and image count.
+pub fn classify_content_weights(
+    vid_b: u64,
+    aud_b: u64,
+    book_b: u64,
+    comic_b: u64,
+    img_b: u64,
+    img_cnt: u64,
+    total_b: u64,
+) -> str {
+    if total_b == 0u64 { return "files" }
+    if vid_b > 0u64 && vid_b >= aud_b && vid_b >= book_b && vid_b >= comic_b && vid_b >= img_b && vid_b * 4u64 >= total_b {
+        return "video"
+    }
+    if aud_b > 0u64 && aud_b >= book_b && aud_b >= comic_b && aud_b >= img_b && aud_b * 4u64 >= total_b {
+        return "audio"
+    }
+    if comic_b > 0u64 && comic_b >= book_b {
+        return "comic"
+    }
+    if img_cnt >= 5u64 && img_b >= book_b && img_b * 3u64 >= total_b {
+        return "comic"
+    }
+    if book_b > 0u64 && book_b * 4u64 >= total_b {
+        return "book"
+    }
+    if vid_b > 0u64 { return "video" }
+    if aud_b > 0u64 { return "audio" }
+    if comic_b > 0u64 { return "comic" }
+    if book_b > 0u64 { return "book" }
+    "files"
+}
+
+/// Detect the primary content type of a torrent (`video`, `audio`, `book`, `comic`, `files`).
+pub fn Metainfo.content_kind(m: Metainfo) -> str {
+    let vid_b: u64 = 0u64
+    let aud_b: u64 = 0u64
+    let book_b: u64 = 0u64
+    let comic_b: u64 = 0u64
+    let img_b: u64 = 0u64
+    let img_cnt: u64 = 0u64
+    let total_b: u64 = 0u64
+    for i in 0u64..m.files.len() {
+        if m.files[i].padding { continue }
+        let sz = m.files[i].size
+        let nm = m.files[i].name
+        total_b += sz
+        if is_video_ext(nm) { vid_b += sz }
+        else if is_audio_ext(nm) { aud_b += sz }
+        else if is_comic_ext(nm) { comic_b += sz }
+        else if is_book_ext(nm) { book_b += sz }
+        else if is_image_ext(nm) { img_b += sz; img_cnt += 1u64 }
+    }
+    classify_content_weights(vid_b, aud_b, book_b, comic_b, img_b, img_cnt, total_b)
+}
+
+/// Find the primary file index according to detected content kind:
+/// - `video`: largest video file
+/// - `audio`: first audio track (natural album order)
+/// - `book`: largest ebook / PDF file
+/// - `comic`: first comic archive (`.cbz`/`.cbr`), else first image
+/// - `files`: largest non-padding file
+pub fn Metainfo.main_file(m: Metainfo) -> Option<u64> {
+    let kind = m.content_kind()
+    let best_match: Option<u64> = .None
+    let best_match_sz: u64 = 0u64
+    let first_audio: Option<u64> = .None
+    let first_comic: Option<u64> = .None
+    let first_img: Option<u64> = .None
+    let best_any: Option<u64> = .None
+    let best_any_sz: u64 = 0u64
+    for i in 0u64..m.files.len() {
+        if m.files[i].padding {
+            continue
+        }
+        let sz = m.files[i].size
+        let nm = m.files[i].name
+        if kind == "video" && is_video_ext(nm) && (best_match.is_none() || sz > best_match_sz) {
+            best_match = .Some(i)
+            best_match_sz = sz
+        } else if kind == "audio" && is_audio_ext(nm) && first_audio.is_none() {
+            first_audio = .Some(i)
+        } else if kind == "book" && is_book_ext(nm) && (best_match.is_none() || sz > best_match_sz) {
+            best_match = .Some(i)
+            best_match_sz = sz
+        } else if kind == "comic" {
+            if is_comic_ext(nm) && first_comic.is_none() { first_comic = .Some(i) }
+            else if is_image_ext(nm) && first_img.is_none() { first_img = .Some(i) }
+        }
+        if best_any.is_none() || sz > best_any_sz {
+            best_any = .Some(i)
+            best_any_sz = sz
+        }
+    }
+    if kind == "audio" && first_audio.is_some() { return first_audio }
+    if kind == "comic" {
+        if first_comic.is_some() { return first_comic }
+        if first_img.is_some() { return first_img }
+    }
+    if best_match.is_some() { best_match } else { best_any }
+}
+
+pub fn is_video_ext(name: str) -> bool {
+    let low = torr.sys.ascii_lower(name)
+    low.ends_with(".mp4") || low.ends_with(".mkv") || low.ends_with(".webm")
+        || low.ends_with(".mov") || low.ends_with(".m4v") || low.ends_with(".avi")
+        || low.ends_with(".ts") || low.ends_with(".m2ts") || low.ends_with(".ogv")
+        || low.ends_with(".wmv") || low.ends_with(".flv") || low.ends_with(".mpg")
+        || low.ends_with(".mpeg")
+}
+
+pub fn is_audio_ext(name: str) -> bool {
+    let low = torr.sys.ascii_lower(name)
+    low.ends_with(".mp3") || low.ends_with(".flac") || low.ends_with(".aac")
+        || low.ends_with(".m4a") || low.ends_with(".m4b") || low.ends_with(".ogg")
+        || low.ends_with(".opus") || low.ends_with(".wav") || low.ends_with(".aiff")
+        || low.ends_with(".aif") || low.ends_with(".alac") || low.ends_with(".wma")
+}
+
+pub fn is_book_ext(name: str) -> bool {
+    let low = torr.sys.ascii_lower(name)
+    low.ends_with(".epub") || low.ends_with(".pdf") || low.ends_with(".mobi")
+        || low.ends_with(".azw") || low.ends_with(".azw3") || low.ends_with(".djvu")
+        || low.ends_with(".fb2") || low.ends_with(".lit") || low.ends_with(".ibooks")
+}
+
+pub fn is_comic_ext(name: str) -> bool {
+    let low = torr.sys.ascii_lower(name)
+    low.ends_with(".cbz") || low.ends_with(".cbr") || low.ends_with(".cb7")
+        || low.ends_with(".cbt")
+}
+
+pub fn is_image_ext(name: str) -> bool {
+    let low = torr.sys.ascii_lower(name)
+    low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".png")
+        || low.ends_with(".webp") || low.ends_with(".gif") || low.ends_with(".bmp")
+        || low.ends_with(".tif") || low.ends_with(".tiff") || low.ends_with(".avif")
+        || low.ends_with(".heic")
+}
+
+pub fn format_label_of(name: str, kind: str) -> str {
+    let raw: [u8] = name
+    let dot: u64 = raw.len()
+    let i: u64 = raw.len()
+    while i > 0u64 {
+        i -= 1u64
+        if raw[i] == '.' {
+            dot = i
+            break
+        }
+        if raw[i] == '/' || raw[i] == '\\' {
+            break
+        }
+    }
+    if dot < raw.len() && dot + 1u64 < raw.len() {
+        let ext_len = raw.len() - dot - 1u64
+        if ext_len >= 2u64 && ext_len <= 5u64 {
+            let out = std.bytes.Bytes.with_capacity(ext_len)
+            let ok = true
+            for k in (dot + 1u64)..raw.len() {
+                let b = raw[k]
+                if b >= 'a' && b <= 'z' { out.push_byte(b - 32u8) }
+                else if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { out.push_byte(b) }
+                else { ok = false; break }
+            }
+            if ok {
+                let s = std.bytes.Bytes.into_str_lossy(move out)
+                if s == "JPEG" { return "JPG" }
+                return s
+            }
+        }
+    }
+    if kind == "video" { "VIDEO" }
+    else if kind == "audio" { "AUDIO" }
+    else if kind == "book" { "BOOK" }
+    else if kind == "comic" { "COMIC" }
+    else if kind == "resolving" { "" }
+    else { "FILES" }
+}
+
+pub fn mime_of(name: str) -> str {
+    let low = torr.sys.ascii_lower(name)
+    if low.ends_with(".mp4") || low.ends_with(".m4v") { "video/mp4" }
+    else if low.ends_with(".mkv") { "video/x-matroska" }
+    else if low.ends_with(".webm") { "video/webm" }
+    else if low.ends_with(".mov") { "video/quicktime" }
+    else if low.ends_with(".avi") { "video/x-msvideo" }
+    else if low.ends_with(".ts") || low.ends_with(".m2ts") { "video/mp2t" }
+    else if low.ends_with(".mp3") { "audio/mpeg" }
+    else if low.ends_with(".flac") { "audio/flac" }
+    else if low.ends_with(".aac") || low.ends_with(".m4a") || low.ends_with(".m4b") { "audio/mp4" }
+    else if low.ends_with(".ogg") || low.ends_with(".opus") { "audio/ogg" }
+    else if low.ends_with(".wav") { "audio/wav" }
+    else if low.ends_with(".aiff") || low.ends_with(".aif") { "audio/aiff" }
+    else if low.ends_with(".epub") { "application/epub+zip" }
+    else if low.ends_with(".pdf") { "application/pdf" }
+    else if low.ends_with(".cbz") { "application/vnd.comicbook+zip" }
+    else if low.ends_with(".cbr") { "application/vnd.comicbook-rar" }
+    else if low.ends_with(".jpg") || low.ends_with(".jpeg") { "image/jpeg" }
+    else if low.ends_with(".png") { "image/png" }
+    else if low.ends_with(".webp") { "image/webp" }
+    else if low.ends_with(".zip") { "application/zip" }
+    else if low.ends_with(".srt") { "application/x-subrip" }
+    else if low.ends_with(".vtt") { "text/vtt" }
+    else { "application/octet-stream" }
+}
+
+priv fn validate_segment(seg: str) -> bool {
+    if seg.is_empty() || seg == "." || seg == ".." {
+        return false
+    }
+    let raw: [u8] = seg
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b == 0u8 || b == '/' || b == '\\' || b < 32u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Parse a full `.torrent` file buffer.
+pub fn parse_torrent(data: [u8]) -> Metainfo fails { MetaError } {
+    if data.len() == 0u64 || data.len() > MAX_TORRENT_FILE {
+        fail MetaError { message: "torrent file is empty or exceeds 32 MiB" }
+    }
+    let root = try { torr.bencode.parse(data)? } catch { _ => fail MetaError { message: "invalid bencode in .torrent" } }
+    let trackers: Vec<str> = []
+    if root.dict_get("announce") is .Some(ann) {
+        if ann.as_str() is .Some(u) {
+            if !u.is_empty() {
+                trackers.push(move u)
+            }
+        }
+    }
+    if root.dict_get("announce-list") is .Some(al) {
+        match al.value {
+            .List(tiers) => {
+                for i in 0u64..tiers.len() {
+                    match tiers[i].value {
+                        .List(urls) => {
+                            for j in 0u64..urls.len() {
+                                if urls[j].as_str() is .Some(u) {
+                                    if !u.is_empty() && !trackers.contains(u) {
+                                        trackers.push(move u)
+                                    }
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    let .Some(info) = root.dict_get("info") else {
+        fail MetaError { message: "missing info dictionary" }
+    }
+    let raw_info = data[info.start..info.end].to_vec()
+    parse_info_dict(move raw_info, move trackers)?
+}
+
+/// Parse a raw bencoded `info` dictionary (used both by `.torrent` and BEP 9 `ut_metadata`).
+pub fn parse_info_dict(move raw_info: Vec<u8>, move trackers: Vec<str>) -> Metainfo fails { MetaError } {
+    let info = try { torr.bencode.parse(raw_info)? } catch { _ => fail MetaError { message: "invalid info dictionary" } }
+    let hash_bytes = std.crypto.sha1(raw_info)
+    let info_hash = torr.sys.InfoHash { bytes: hash_bytes }
+
+    let .Some(pl_node) = info.dict_get("piece length") else {
+        fail MetaError { message: "missing piece length" }
+    }
+    let .Some(pl_i64) = pl_node.as_int() else {
+        fail MetaError { message: "piece length is not an integer" }
+    }
+    if pl_i64 < MIN_PIECE_LEN.to_i64() || pl_i64 > MAX_PIECE_LEN.to_i64() {
+        fail MetaError { message: "piece length must be between 16 KiB and 64 MiB" }
+    }
+    let piece_length = pl_i64.to_u32()
+
+    let .Some(pieces_node) = info.dict_get("pieces") else {
+        fail MetaError { message: "missing pieces" }
+    }
+    let .Some(pieces_slice) = pieces_node.as_bytes() else {
+        fail MetaError { message: "pieces is not a byte string" }
+    }
+    if pieces_slice.len() == 0u64 || (pieces_slice.len() % 20u64) != 0u64 {
+        fail MetaError { message: "pieces length must be a positive multiple of 20" }
+    }
+    let piece_hashes = pieces_slice.to_vec()
+    let num_pieces = (piece_hashes.len() / 20u64).to_u32()
+
+    let name = if info.dict_get("name") is .Some(n) {
+        n.as_str() ?? info_hash.to_hex()
+    } else {
+        info_hash.to_hex()
+    }
+    if !validate_segment(name) {
+        fail MetaError { message: "unsafe torrent name" }
+    }
+
+    let private = if info.dict_get("private") is .Some(p) {
+        (p.as_int() ?? 0i64) == 1i64
+    } else {
+        false
+    }
+
+    let files: Vec<FileEntry> = []
+    let total_length: u64 = 0u64
+
+    if info.dict_get("files") is .Some(fl) {
+        match fl.value {
+            .List(items) => {
+                if items.len() == 0u64 || items.len() > MAX_FILES {
+                    fail MetaError { message: "file count out of range (1..=10000)" }
+                }
+                let seen_lower: Set<str> = Set.new()
+                for i in 0u64..items.len() {
+                    let .Some(len_node) = items[i].dict_get("length") else {
+                        fail MetaError { message: "file missing length" }
+                    }
+                    let .Some(len_i64) = len_node.as_int() else {
+                        fail MetaError { message: "file length is not an integer" }
+                    }
+                    if len_i64 < 0i64 {
+                        fail MetaError { message: "negative file length" }
+                    }
+                    let fsize = len_i64.to_u64()
+                    let is_pad = if items[i].dict_get("attr") is .Some(a) {
+                        let astr = a.as_str() ?? ""
+                        astr.contains("p")
+                    } else {
+                        false
+                    }
+                    let .Some(path_node) = items[i].dict_get("path") else {
+                        fail MetaError { message: "file missing path" }
+                    }
+                    let segs: Vec<str> = []
+                    match path_node.value {
+                        .List(pitems) => {
+                            if pitems.len() == 0u64 {
+                                fail MetaError { message: "empty file path" }
+                            }
+                            for j in 0u64..pitems.len() {
+                                let .Some(seg) = pitems[j].as_str() else {
+                                    fail MetaError { message: "path component is not a string" }
+                                }
+                                if !validate_segment(seg) {
+                                    fail MetaError { message: "unsafe path segment in torrent" }
+                                }
+                                segs.push(move seg)
+                            }
+                        },
+                        _ => fail MetaError { message: "file path is not a list" },
+                    }
+                    let rel_path = std.text.join(segs, "/")
+                    let fname = segs[segs.len() - 1u64].clone()
+                    if !is_pad {
+                        let low = torr.sys.ascii_lower(rel_path)
+                        if !seen_lower.insert(move low) {
+                            fail MetaError { message: "case-colliding file path in torrent" }
+                        }
+                    }
+                    files.push(FileEntry {
+                        index: i,
+                        rel_path: move rel_path,
+                        name: move fname,
+                        offset: total_length,
+                        size: fsize,
+                        padding: is_pad,
+                    })
+                    if total_length > MAX_TOTAL_BYTES - fsize {
+                        fail MetaError { message: "torrent exceeds 16 TiB" }
+                    }
+                    total_length += fsize
+                }
+            },
+            _ => fail MetaError { message: "files is not a list" },
+        }
+    } else if info.dict_get("length") is .Some(len_node) {
+        let .Some(len_i64) = len_node.as_int() else {
+            fail MetaError { message: "length is not an integer" }
+        }
+        if len_i64 <= 0i64 || len_i64.to_u64() > MAX_TOTAL_BYTES {
+            fail MetaError { message: "single-file length out of range" }
+        }
+        let fsize = len_i64.to_u64()
+        total_length = fsize
+        files.push(FileEntry {
+            index: 0u64,
+            rel_path: name.clone(),
+            name: name.clone(),
+            offset: 0u64,
+            size: fsize,
+            padding: false,
+        })
+    } else {
+        fail MetaError { message: "info dictionary has neither length nor files" }
+    }
+
+    let expected_pieces = if total_length == 0u64 {
+        0u64
+    } else {
+        (total_length + piece_length.to_u64() - 1u64) / piece_length.to_u64()
+    }
+    if expected_pieces != num_pieces.to_u64() {
+        fail MetaError { message: "piece hash count ($num_pieces) does not match size ($expected_pieces)" }
+    }
+
+    Metainfo {
+        info_hash,
+        name: move name,
+        piece_length,
+        total_length,
+        num_pieces,
+        piece_hashes: move piece_hashes,
+        files: move files,
+        trackers: move trackers,
+        private,
+        raw_info: move raw_info,
+    }
+}
+
+/// Parse a magnet URI (`magnet:?xt=urn:btih:...`) or bare 40-hex / 32-base32 info hash.
+pub fn parse_magnet(raw: str) -> Magnet fails { MetaError } {
+    let s = raw.trim()
+    if s.len() == 40u64 {
+        if torr.sys.InfoHash.from_hex(s) is .Some(h) {
+            return Magnet { info_hash: h, name: .None, trackers: [], peers: [] }
+        }
+    }
+    if s.len() == 32u64 {
+        if torr.sys.InfoHash.from_base32(s) is .Some(h) {
+            return Magnet { info_hash: h, name: .None, trackers: [], peers: [] }
+        }
+    }
+    if !s.starts_with("magnet:?") {
+        fail MetaError { message: "expected magnet:? URI or info hash" }
+    }
+    let query = s[8..s.len()].clone()
+    let parts = query.split("&")
+    let found_hash: Option<torr.sys.InfoHash> = .None
+    let name: Option<str> = .None
+    let trackers: Vec<str> = []
+    let peers: Vec<str> = []
+    for i in 0u64..parts.len() {
+        let part = parts[i]
+        let eq = try { part.find("=")? } catch { _ => part.len() }
+        if eq == part.len() {
+            continue
+        }
+        let k = part[0..eq]
+        let v = part[(eq + 1u64)..part.len()]
+        if k == "xt" {
+            let dec = torr.sys.percent_decode(v.clone(), false)
+            let low = torr.sys.ascii_lower(dec)
+            if low.starts_with("urn:btih:") {
+                let tail = low[9..low.len()].clone()
+                if torr.sys.InfoHash.from_hex(tail) is .Some(h) {
+                    found_hash = .Some(h)
+                } else if torr.sys.InfoHash.from_base32(tail) is .Some(h) {
+                    found_hash = .Some(h)
+                }
+            }
+        } else if k == "dn" {
+            let dec = torr.sys.percent_decode(v.clone(), true)
+            if !dec.is_empty() {
+                name = .Some(move dec)
+            }
+        } else if k == "tr" {
+            let dec = torr.sys.percent_decode(v.clone(), false)
+            if !dec.is_empty() && !trackers.contains(dec) {
+                trackers.push(move dec)
+            }
+        } else if k == "x.pe" {
+            let dec = torr.sys.percent_decode(v.clone(), false)
+            if !dec.is_empty() && !peers.contains(dec) {
+                peers.push(move dec)
+            }
+        }
+    }
+    let .Some(info_hash) = found_hash else {
+        fail MetaError { message: "magnet URI missing valid xt=urn:btih:..." }
+    }
+    Magnet { info_hash, name, trackers: move trackers, peers: move peers }
+}

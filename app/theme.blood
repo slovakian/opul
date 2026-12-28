@@ -1,0 +1,816 @@
+/// Classic macOS Dark & Light design tokens and pre-interned per-frame UI styles (`app/theme.blood`).
+/// Crafted around classic macOS Sequoia/Sonoma Aqua aesthetics:
+/// - Real behind-window NSVisualEffectMaterialSidebar vibrancy (NOT Liquid Glass)
+/// - Crisp 1pt hairlines, grouped wells, tabular monospace telemetry, and macOS System Blue accent
+/// - Every style is interned ONCE per frame and reused across all list rows for zero loop churn.
+namespace torr_app
+
+pub const SIDEBAR_WIDTH: f32 = 230.0
+pub const TOOLBAR_HEIGHT: f32 = 52.0
+
+pub struct Palette {
+    pub is_light: bool
+    pub canvas: ui.Color
+    pub toolbar: ui.Color
+    pub surface: ui.Color
+    pub surface_hi: ui.Color
+    pub surface_press: ui.Color
+    pub input: ui.Color
+    pub popover: ui.Color
+    pub sidebar_hover: ui.Color
+    pub sidebar_sel: ui.Color
+    pub sidebar_press: ui.Color
+    pub border: ui.Color
+    pub border_hi: ui.Color
+    pub row_sep: ui.Color
+    pub text: ui.Color
+    pub sub: ui.Color
+    pub muted: ui.Color
+    pub accent: ui.Color
+    pub accent_hi: ui.Color
+    pub accent_deep: ui.Color
+    pub accent_soft: ui.Color
+    pub accent_ring: ui.Color
+    pub accent_text: ui.Color
+    pub on_accent: ui.Color
+    pub green: ui.Color
+    pub green_soft: ui.Color
+    pub amber: ui.Color
+    pub amber_soft: ui.Color
+    pub red: ui.Color
+    pub red_hi: ui.Color
+    pub red_deep: ui.Color
+    pub red_soft: ui.Color
+    pub purple: ui.Color
+    pub purple_soft: ui.Color
+    pub teal: ui.Color
+    pub teal_soft: ui.Color
+    pub rail: ui.Color
+    pub scrub_track: ui.Color
+    pub scrub_buf: ui.Color
+    pub scrub_tick: ui.Color
+    pub scrub_notch: ui.Color
+    pub scrim: ui.Color
+    pub drop_scrim: ui.Color
+    pub shadow_a: f32
+    pub pop_shadow_a: f32
+}
+
+pub fn palette(is_light: bool) -> Palette {
+    if is_light {
+        Palette {
+            is_light: true,
+            canvas: ui.Color.from_rgb(0xf5f5f7u32, 1.0),
+            toolbar: ui.Color.from_rgb(0xfbfbfdu32, 1.0),
+            surface: ui.Color.from_rgb(0xffffffu32, 1.0),
+            surface_hi: ui.Color.from_rgb(0xf0f0f4u32, 1.0),
+            surface_press: ui.Color.from_rgb(0xe5e5eau32, 1.0),
+            input: ui.Color.from_rgb(0xffffffu32, 1.0),
+            popover: ui.Color.from_rgb(0xffffffu32, 0.96),
+            sidebar_hover: ui.Color.from_rgb(0x000000u32, 0.045),
+            sidebar_sel: ui.Color.from_rgb(0x000000u32, 0.085),
+            sidebar_press: ui.Color.from_rgb(0x000000u32, 0.125),
+            border: ui.Color.from_rgb(0xdfdfe4u32, 1.0),
+            border_hi: ui.Color.from_rgb(0xc6c6ceu32, 1.0),
+            row_sep: ui.Color.from_rgb(0x000000u32, 0.07),
+            text: ui.Color.from_rgb(0x1d1d1fu32, 1.0),
+            sub: ui.Color.from_rgb(0x5b5b60u32, 1.0),
+            muted: ui.Color.from_rgb(0x84848au32, 1.0),
+            accent: ui.Color.from_rgb(0x007affu32, 1.0),
+            accent_hi: ui.Color.from_rgb(0x1a88ffu32, 1.0),
+            accent_deep: ui.Color.from_rgb(0x0062ccu32, 1.0),
+            accent_soft: ui.Color.from_rgb(0x007affu32, 0.12),
+            accent_ring: ui.Color.from_rgb(0x007affu32, 0.45),
+            accent_text: ui.Color.from_rgb(0x0066d6u32, 1.0),
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0),
+            green: ui.Color.from_rgb(0x248a3du32, 1.0),
+            green_soft: ui.Color.from_rgb(0x248a3du32, 0.11),
+            amber: ui.Color.from_rgb(0xb25000u32, 1.0),
+            amber_soft: ui.Color.from_rgb(0xff9f0au32, 0.14),
+            red: ui.Color.from_rgb(0xd70015u32, 1.0),
+            red_hi: ui.Color.from_rgb(0xe51c2fu32, 1.0),
+            red_deep: ui.Color.from_rgb(0xb30012u32, 1.0),
+            red_soft: ui.Color.from_rgb(0xd70015u32, 0.10),
+            purple: ui.Color.from_rgb(0x8944abu32, 1.0),
+            purple_soft: ui.Color.from_rgb(0x8944abu32, 0.11),
+            teal: ui.Color.from_rgb(0x0071a4u32, 1.0),
+            teal_soft: ui.Color.from_rgb(0x0071a4u32, 0.11),
+            rail: ui.Color.from_rgb(0xe3e3e8u32, 1.0),
+            scrub_track: ui.Color.from_rgb(0x000000u32, 0.12),
+            scrub_buf: ui.Color.from_rgb(0x000000u32, 0.20),
+            scrub_tick: ui.Color.from_rgb(0x1d1d1fu32, 0.65),
+            scrub_notch: ui.Color.from_rgb(0xffffffu32, 0.90),
+            scrim: ui.Color.from_rgb(0x000000u32, 0.14),
+            drop_scrim: ui.Color.from_rgb(0xf5f5f7u32, 0.86),
+            shadow_a: 0.08,
+            pop_shadow_a: 0.22,
+        }
+    } else {
+        Palette {
+            is_light: false,
+            canvas: ui.Color.from_rgb(0x1c1c1eu32, 1.0),
+            toolbar: ui.Color.from_rgb(0x222225u32, 1.0),
+            surface: ui.Color.from_rgb(0x262629u32, 1.0),
+            surface_hi: ui.Color.from_rgb(0x2e2e33u32, 1.0),
+            surface_press: ui.Color.from_rgb(0x37373du32, 1.0),
+            input: ui.Color.from_rgb(0x171719u32, 1.0),
+            popover: ui.Color.from_rgb(0x252529u32, 0.94),
+            sidebar_hover: ui.Color.from_rgb(0x888894u32, 0.14),
+            sidebar_sel: ui.Color.from_rgb(0x888894u32, 0.24),
+            sidebar_press: ui.Color.from_rgb(0x888894u32, 0.32),
+            border: ui.Color.from_rgb(0x333338u32, 1.0),
+            border_hi: ui.Color.from_rgb(0x47474eu32, 1.0),
+            row_sep: ui.Color.from_rgb(0xffffffu32, 0.07),
+            text: ui.Color.from_rgb(0xf2f2f7u32, 1.0),
+            sub: ui.Color.from_rgb(0xa1a1a8u32, 1.0),
+            muted: ui.Color.from_rgb(0x74747cu32, 1.0),
+            accent: ui.Color.from_rgb(0x0a84ffu32, 1.0),
+            accent_hi: ui.Color.from_rgb(0x339bffu32, 1.0),
+            accent_deep: ui.Color.from_rgb(0x006ce0u32, 1.0),
+            accent_soft: ui.Color.from_rgb(0x0a84ffu32, 0.18),
+            accent_ring: ui.Color.from_rgb(0x0a84ffu32, 0.55),
+            accent_text: ui.Color.from_rgb(0x64b5ffu32, 1.0),
+            on_accent: ui.Color.from_rgb(0xffffffu32, 1.0),
+            green: ui.Color.from_rgb(0x30d158u32, 1.0),
+            green_soft: ui.Color.from_rgb(0x30d158u32, 0.16),
+            amber: ui.Color.from_rgb(0xff9f0au32, 1.0),
+            amber_soft: ui.Color.from_rgb(0xff9f0au32, 0.14),
+            red: ui.Color.from_rgb(0xff453au32, 1.0),
+            red_hi: ui.Color.from_rgb(0xff6961u32, 1.0),
+            red_deep: ui.Color.from_rgb(0xd70015u32, 1.0),
+            red_soft: ui.Color.from_rgb(0xff453au32, 0.16),
+            purple: ui.Color.from_rgb(0xbf5af2u32, 1.0),
+            purple_soft: ui.Color.from_rgb(0xbf5af2u32, 0.16),
+            teal: ui.Color.from_rgb(0x5ac8fau32, 1.0),
+            teal_soft: ui.Color.from_rgb(0x5ac8fau32, 0.16),
+            rail: ui.Color.from_rgb(0x38383eu32, 1.0),
+            scrub_track: ui.Color.from_rgb(0xffffffu32, 0.14),
+            scrub_buf: ui.Color.from_rgb(0xffffffu32, 0.24),
+            scrub_tick: ui.Color.from_rgb(0xffffffu32, 0.72),
+            scrub_notch: ui.Color.from_rgb(0x1c1c1eu32, 0.88),
+            scrim: ui.Color.from_rgb(0x000000u32, 0.34),
+            drop_scrim: ui.Color.from_rgb(0x161618u32, 0.82),
+            shadow_a: 0.28,
+            pop_shadow_a: 0.48,
+        }
+    }
+}
+
+pub fn kind_accent(p: Palette, kind: str) -> (ui.Color, ui.Color) {
+    if kind == "video" {
+        (p.accent_text, p.accent_soft)
+    } else if kind == "audio" {
+        (p.purple, p.purple_soft)
+    } else if kind == "book" || kind == "comic" {
+        (p.amber, p.amber_soft)
+    } else {
+        (p.teal, p.teal_soft)
+    }
+}
+
+/// Pre-interned styles for the current frame. Built once per `draw_app` so list loops do 0 `v.style` calls.
+pub struct UiStyles {
+    pub canvas: ui.StyleId
+    pub toolbar: ui.StyleId
+    pub sidebar_pane: ui.StyleId
+    pub sep: ui.StyleId
+    pub row_sep: ui.StyleId
+    pub scroll: ui.StyleId
+
+    // Sidebar source list
+    pub sb_section: ui.StyleId
+    pub sb_item: ui.StyleId
+    pub sb_item_sel: ui.StyleId
+    pub sb_item_subtle_sel: ui.StyleId
+    pub sb_label: ui.StyleId
+    pub sb_label_sel: ui.StyleId
+    pub sb_badge: ui.StyleId
+    pub sb_badge_sel: ui.StyleId
+    pub sb_seg_wrap: ui.StyleId
+    pub sb_seg_on: ui.StyleId
+    pub sb_seg_off: ui.StyleId
+
+    // Toolbar & buttons
+    pub wordmark: ui.StyleId
+    pub view_title: ui.StyleId
+    pub toolbar_icon_btn: ui.StyleId
+    pub toolbar_pill: ui.StyleId
+    pub toolbar_pill_tv: ui.StyleId
+    pub search_input: ui.StyleId
+    pub input: ui.StyleId
+    pub btn_primary: ui.StyleId
+    pub btn_secondary: ui.StyleId
+    pub btn_sm: ui.StyleId
+    pub btn_sm_primary: ui.StyleId
+    pub btn_sm_danger: ui.StyleId
+    pub btn_sm_active: ui.StyleId
+    pub chip_on: ui.StyleId
+    pub chip_off: ui.StyleId
+
+    // Surfaces & grouped macOS containers
+    pub group_well: ui.StyleId
+    pub list_row: ui.StyleId
+    pub card: ui.StyleId
+    pub empty_card: ui.StyleId
+    pub warn_bar: ui.StyleId
+    pub remote_dock: ui.StyleId
+    pub badge_pill: ui.StyleId
+    pub badge_txt: ui.StyleId
+    pub kind_icon_video: ui.StyleId
+    pub kind_icon_audio: ui.StyleId
+    pub kind_icon_book: ui.StyleId
+    pub kind_icon_files: ui.StyleId
+
+    // Progress bars (hoisted out of loops)
+    pub prog_rail: ui.StyleId
+    pub prog_fill_active: ui.StyleId
+    pub prog_fill_done: ui.StyleId
+    pub prog_fill_zero: ui.StyleId
+
+    // Popover / Command Palette options
+    pub opt_on: ui.StyleId
+    pub opt_off: ui.StyleId
+
+    // Typography
+    pub h1_center: ui.StyleId
+    pub sub_center: ui.StyleId
+    pub h2: ui.StyleId
+    pub label: ui.StyleId
+    pub on_accent_label: ui.StyleId
+    pub btn_txt: ui.StyleId
+    pub sub_txt: ui.StyleId
+    pub sel_sub: ui.StyleId
+    pub muted_txt: ui.StyleId
+    pub mono_time: ui.StyleId
+    pub speed_txt: ui.StyleId
+    pub green_txt: ui.StyleId
+    pub amber_txt: ui.StyleId
+
+    // Status dots & toasts
+    pub dot_green: ui.StyleId
+    pub dot_amber: ui.StyleId
+    pub dot_accent: ui.StyleId
+    pub dot_muted: ui.StyleId
+    pub toast_ok: ui.StyleId
+    pub toast_err: ui.StyleId
+
+    // Scrubber pieces
+    pub scrub_track: ui.StyleId
+    pub scrub_buf: ui.StyleId
+    pub scrub_fill: ui.StyleId
+    pub scrub_notch: ui.StyleId
+    pub scrub_tick: ui.StyleId
+    pub clear_hit: ui.StyleId
+}
+
+pub fn build_styles(mut v: ui.View<Msg>, p: Palette, anim: bool) -> UiStyles {
+    let dy_sm: f32 = if anim { 5.0 } else { 0.0 }
+    let dy_rem: f32 = if anim { 8.0 } else { 0.0 }
+    let snap_t = ui.Transition.Curve(motion.SNAP.enter)
+    let quick_t = ui.Transition.Curve(motion.SWIFT.enter)
+
+    let sb_hover = p.sidebar_hover
+    let sb_sel = p.sidebar_sel
+    let sb_press = p.sidebar_press
+
+    UiStyles {
+        canvas: v.style(ui.Style { bg: .Some(p.canvas) }),
+        toolbar: v.style(ui.Style {
+            bg: .Some(p.toolbar),
+            pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 },
+        }),
+        // Gentle translucent tint lets macOS NSVisualEffectMaterialSidebar shine through
+        // cleanly in both Dark and Light modes without losing contrast over any wallpaper.
+        sidebar_pane: v.style(ui.Style {
+            bg: .Some(if p.is_light {
+                ui.Color.from_rgb(0xefeff2u32, 0.78)
+            } else {
+                ui.Color.from_rgb(0x18181bu32, 0.28)
+            }),
+        }),
+        sep: v.style(ui.Style { bg: .Some(p.border) }),
+        row_sep: v.style(ui.Style { bg: .Some(p.row_sep) }),
+        scroll: v.style(ui.Style { overscroll: .Stretch }),
+
+        sb_section: v.style(ui.Style {
+            color: .Some(p.muted),
+            font: ui.Font { size_pt: 10.5, face: ui.FACE_SEMIBOLD },
+        }),
+        sb_item: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(sb_hover),
+            pressed_bg: .Some(sb_press),
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 6.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        sb_item_sel: v.style(ui.Style {
+            bg: .Some(sb_sel),
+            hover_bg: .Some(sb_sel),
+            pressed_bg: .Some(sb_press),
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 6.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        sb_item_subtle_sel: v.style(ui.Style {
+            bg: .Some(sb_sel),
+            hover_bg: .Some(sb_sel),
+            pressed_bg: .Some(sb_press),
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 6.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        sb_label: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR },
+            inherit_hover: true,
+        }),
+        sb_label_sel: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD },
+            inherit_hover: true,
+        }),
+        sb_badge: v.style(ui.Style {
+            color: .Some(p.muted),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO },
+        }),
+        sb_badge_sel: v.style(ui.Style {
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO },
+        }),
+        sb_seg_wrap: v.style(ui.Style {
+            bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.06) } else { ui.Color.from_rgb(0x000000u32, 0.24) }),
+            border: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.07) } else { ui.Color.from_rgb(0xffffffu32, 0.07) }),
+            border_w: 1.0,
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.all(2.0),
+        }),
+        sb_seg_on: v.style(ui.Style {
+            bg: .Some(p.surface),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 5.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 4.0),
+            shadow_blur: 3.0,
+            shadow_dy: 1.0,
+            shadow_alpha: p.shadow_a,
+            animate: anim,
+            transition: quick_t,
+        }),
+        sb_seg_off: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(sb_hover),
+            radius: 5.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 4.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+
+        wordmark: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD },
+        }),
+        view_title: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD },
+        }),
+        toolbar_icon_btn: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.06) } else { ui.Color.from_rgb(0xffffffu32, 0.08) }),
+            pressed_bg: .Some(if p.is_light { ui.Color.from_rgb(0x000000u32, 0.11) } else { ui.Color.from_rgb(0xffffffu32, 0.13) }),
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(7.0, 6.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        toolbar_pill: v.style(ui.Style {
+            bg: .Some(p.surface),
+            hover_bg: .Some(p.surface_hi),
+            pressed_bg: .Some(p.surface_press),
+            border: .Some(p.border),
+            hover_border: .Some(p.border_hi),
+            border_w: 1.0,
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 5.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        toolbar_pill_tv: v.style(ui.Style {
+            bg: .Some(p.accent_soft),
+            hover_bg: .Some(ui.Color.from_rgb(if p.is_light { 0x007affu32 } else { 0x0a84ffu32 }, 0.22)),
+            pressed_bg: .Some(ui.Color.from_rgb(if p.is_light { 0x007affu32 } else { 0x0a84ffu32 }, 0.28)),
+            border: .Some(p.accent_ring),
+            border_w: 1.0,
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 5.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        search_input: v.style(ui.Style {
+            bg: .Some(p.input),
+            border: .Some(p.border),
+            hover_border: .Some(p.border_hi),
+            pressed_border: .Some(p.accent),
+            border_w: 1.0,
+            radius: 7.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 5.0),
+            color: .Some(p.text),
+            caret_ink: .Some(p.accent),
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_REGULAR },
+        }),
+        input: v.style(ui.Style {
+            bg: .Some(p.input),
+            border: .Some(p.border),
+            hover_border: .Some(p.border_hi),
+            pressed_border: .Some(p.accent),
+            border_w: 1.0,
+            radius: 8.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(12.0, 8.0),
+            color: .Some(p.text),
+            caret_ink: .Some(p.accent),
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR },
+        }),
+        btn_primary: v.style(ui.Style {
+            bg: .Some(p.accent),
+            hover_bg: .Some(p.accent_hi),
+            pressed_bg: .Some(p.accent_deep),
+            radius: 7.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(14.0, 7.0),
+            shadow_blur: 4.0,
+            shadow_dy: 1.0,
+            shadow_alpha: p.shadow_a,
+            animate: anim,
+            transition: quick_t,
+        }),
+        btn_secondary: v.style(ui.Style {
+            bg: .Some(p.surface),
+            hover_bg: .Some(p.surface_hi),
+            pressed_bg: .Some(p.surface_press),
+            border: .Some(p.border),
+            hover_border: .Some(p.border_hi),
+            border_w: 1.0,
+            radius: 7.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(12.0, 7.0),
+            shadow_blur: 2.0,
+            shadow_dy: 1.0,
+            shadow_alpha: if p.is_light { 0.05 } else { 0.14 },
+            animate: anim,
+            transition: quick_t,
+        }),
+        btn_sm: v.style(ui.Style {
+            bg: .Some(p.surface),
+            hover_bg: .Some(p.surface_hi),
+            pressed_bg: .Some(p.surface_press),
+            border: .Some(p.border),
+            hover_border: .Some(p.border_hi),
+            border_w: 1.0,
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 5.0),
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM },
+            text_trim: .Cap,
+            animate: anim,
+            transition: quick_t,
+        }),
+        btn_sm_primary: v.style(ui.Style {
+            bg: .Some(p.accent),
+            hover_bg: .Some(p.accent_hi),
+            pressed_bg: .Some(p.accent_deep),
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(11.0, 5.0),
+            color: .Some(p.on_accent),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            text_trim: .Cap,
+            animate: anim,
+            transition: quick_t,
+        }),
+        btn_sm_danger: v.style(ui.Style {
+            bg: .Some(p.red),
+            hover_bg: .Some(p.red_hi),
+            pressed_bg: .Some(p.red_deep),
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(11.0, 5.0),
+            color: .Some(p.on_accent),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            text_trim: .Cap,
+            animate: anim,
+            transition: quick_t,
+        }),
+        btn_sm_active: v.style(ui.Style {
+            bg: .Some(p.accent_soft),
+            hover_bg: .Some(ui.Color.from_rgb(if p.is_light { 0x007affu32 } else { 0x0a84ffu32 }, 0.22)),
+            border: .Some(p.accent_ring),
+            border_w: 1.0,
+            radius: 6.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(10.0, 5.0),
+            color: .Some(p.accent_text),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
+            text_trim: .Cap,
+            animate: anim,
+            transition: quick_t,
+        }),
+        chip_on: v.style(ui.Style {
+            bg: .Some(p.accent_soft),
+            border: .Some(p.accent_ring),
+            border_w: 1.0,
+            radius: 5.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(8.0, 4.0),
+            color: .Some(p.accent_text),
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_SEMIBOLD },
+            text_trim: .Cap,
+        }),
+        chip_off: v.style(ui.Style {
+            bg: .Some(p.input),
+            hover_bg: .Some(p.surface_hi),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 5.5,
+            corners: .Rounded,
+            pad: ui.Insets.xy(8.0, 4.0),
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM },
+            text_trim: .Cap,
+        }),
+
+        group_well: v.style(ui.Style {
+            bg: .Some(p.surface),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 10.0,
+            corners: .Rounded,
+            clip_children: true,
+            shadow_blur: 6.0,
+            shadow_dy: 1.0,
+            shadow_alpha: if p.is_light { 0.05 } else { 0.16 },
+        }),
+        list_row: v.style(ui.Style {
+            bg: .Some(p.surface),
+            hover_bg: .Some(p.surface_hi),
+            pad: ui.Insets.xy(16.0, 12.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        card: v.style(ui.Style {
+            bg: .Some(p.surface),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 10.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(16.0, 13.0),
+            shadow_blur: 6.0,
+            shadow_dy: 1.0,
+            shadow_alpha: if p.is_light { 0.05 } else { 0.16 },
+            fade_enter: anim,
+            enter_dy: dy_sm,
+            animate: anim,
+            transition: snap_t,
+        }),
+        empty_card: v.style(ui.Style {
+            bg: .Some(p.surface),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 12.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(36.0, 32.0),
+            shadow_blur: 14.0,
+            shadow_dy: 4.0,
+            shadow_alpha: p.shadow_a,
+        }),
+        warn_bar: v.style(ui.Style {
+            bg: .Some(p.amber_soft),
+            border: .Some(ui.Color.from_rgb(0xff9f0au32, 0.36)),
+            border_w: 1.0,
+            radius: 9.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(14.0, 9.0),
+        }),
+        remote_dock: v.style(ui.Style {
+            bg: .Some(p.toolbar),
+            pad: ui.Insets.xy(20.0, 11.0),
+            fade_enter: anim,
+            enter_dy: dy_rem,
+            animate: anim,
+            transition: snap_t,
+        }),
+        badge_pill: v.style(ui.Style {
+            bg: .Some(p.canvas),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 5.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(6.0, 2.0),
+        }),
+        badge_txt: v.style(ui.Style {
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 10.0, face: ui.FACE_TABULAR_MONO },
+        }),
+        kind_icon_video: v.style(ui.Style {
+            bg: .Some(p.accent_soft),
+            radius: 8.0,
+            corners: .Squircle,
+        }),
+        kind_icon_audio: v.style(ui.Style {
+            bg: .Some(p.purple_soft),
+            radius: 8.0,
+            corners: .Squircle,
+        }),
+        kind_icon_book: v.style(ui.Style {
+            bg: .Some(p.amber_soft),
+            radius: 8.0,
+            corners: .Squircle,
+        }),
+        kind_icon_files: v.style(ui.Style {
+            bg: .Some(p.teal_soft),
+            radius: 8.0,
+            corners: .Squircle,
+        }),
+
+        prog_rail: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.rail),
+            clip_children: true,
+        }),
+        prog_fill_active: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.accent),
+            opacity: 1.0,
+            animate: anim,
+            transition: .Curve(motion.SETTLE.enter),
+        }),
+        prog_fill_done: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.green),
+            opacity: 1.0,
+            animate: anim,
+            transition: .Curve(motion.SETTLE.enter),
+        }),
+        prog_fill_zero: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.accent),
+            opacity: 0.0,
+        }),
+
+        opt_on: v.style(ui.Style {
+            bg: .Some(p.accent_soft),
+            hover_bg: .Some(ui.Color.from_rgb(if p.is_light { 0x007affu32 } else { 0x0a84ffu32 }, 0.22)),
+            pressed_bg: .Some(ui.Color.from_rgb(if p.is_light { 0x007affu32 } else { 0x0a84ffu32 }, 0.28)),
+            border: .Some(p.accent_ring),
+            border_w: 1.0,
+            radius: 8.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(11.0, 8.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+        opt_off: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            hover_bg: .Some(p.surface_hi),
+            pressed_bg: .Some(p.surface_press),
+            border: .Some(ui.Color.clear()),
+            border_w: 1.0,
+            radius: 8.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(11.0, 8.0),
+            animate: anim,
+            transition: quick_t,
+        }),
+
+        h1_center: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 20.0, face: ui.FACE_SEMIBOLD, align: ui.TextAlign.Center },
+        }),
+        sub_center: v.style(ui.Style {
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR, align: ui.TextAlign.Center },
+        }),
+        h2: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 13.5, face: ui.FACE_SEMIBOLD },
+        }),
+        label: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD },
+            inherit_hover: true,
+        }),
+        on_accent_label: v.style(ui.Style {
+            color: .Some(p.on_accent),
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD },
+            inherit_hover: true,
+        }),
+        btn_txt: v.style(ui.Style {
+            color: .Some(p.text),
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM },
+            inherit_hover: true,
+        }),
+        sub_txt: v.style(ui.Style {
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR },
+        }),
+        sel_sub: v.style(ui.Style {
+            color: .Some(p.accent_text),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM },
+        }),
+        muted_txt: v.style(ui.Style {
+            color: .Some(p.muted),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM },
+        }),
+        mono_time: v.style(ui.Style {
+            color: .Some(p.sub),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO },
+        }),
+        speed_txt: v.style(ui.Style {
+            color: .Some(p.accent_text),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO },
+        }),
+        green_txt: v.style(ui.Style {
+            color: .Some(p.green),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM },
+        }),
+        amber_txt: v.style(ui.Style {
+            color: .Some(p.amber),
+            font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM },
+        }),
+
+        dot_green: v.style(ui.Style { bg: .Some(p.green), corners: .Circle }),
+        dot_amber: v.style(ui.Style { bg: .Some(p.amber), corners: .Circle }),
+        dot_accent: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle }),
+        dot_muted: v.style(ui.Style { bg: .Some(p.muted), corners: .Circle }),
+        toast_ok: v.style(ui.Style {
+            bg: .Some(p.surface),
+            border: .Some(p.border_hi),
+            border_w: 1.0,
+            radius: 9.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(14.0, 9.0),
+            shadow_blur: 14.0,
+            shadow_dy: 4.0,
+            shadow_alpha: p.pop_shadow_a,
+            fade_enter: anim,
+            fade_exit: anim,
+            enter_dy: dy_sm,
+            animate: anim,
+            transition: quick_t,
+        }),
+        toast_err: v.style(ui.Style {
+            bg: .Some(if p.is_light { ui.Color.from_rgb(0xfff2f2u32, 1.0) } else { ui.Color.from_rgb(0x321c1eu32, 1.0) }),
+            border: .Some(p.red),
+            border_w: 1.0,
+            radius: 9.0,
+            corners: .Rounded,
+            pad: ui.Insets.xy(14.0, 9.0),
+            shadow_blur: 14.0,
+            shadow_dy: 4.0,
+            shadow_alpha: p.pop_shadow_a,
+            fade_enter: anim,
+            fade_exit: anim,
+            enter_dy: dy_sm,
+            animate: anim,
+            transition: quick_t,
+        }),
+
+        scrub_track: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.scrub_track),
+            clip_children: true,
+        }),
+        scrub_buf: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.scrub_buf),
+        }),
+        scrub_fill: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.accent),
+        }),
+        scrub_notch: v.style(ui.Style {
+            bg: .Some(p.scrub_notch),
+        }),
+        scrub_tick: v.style(ui.Style {
+            corners: .Capsule,
+            bg: .Some(p.scrub_tick),
+        }),
+        clear_hit: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+        }),
+    }
+}

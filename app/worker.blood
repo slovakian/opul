@@ -1,0 +1,844 @@
+/// Background worker threads and Unix-socket JSON IPC helpers (`app/worker.blood`).
+/// Zero-blocking architecture: ALL Unix IPC, daemon spawns, mDNS discovery, and CastV2 TLS calls
+/// execute on dedicated background threads and wake the macOS CFRunLoop via `Shell.fd` in <50us.
+namespace torr_app
+
+priv fn emit_event(
+    events: std.sync.Shared<std.sync.Mutex<Vec<WorkerEvent>>>,
+    wake_w: i32,
+    move ev: WorkerEvent,
+) needs { torr_app.ipc.IpcBridge } {
+    std.sync.Shared.with_mutex(events, { mut q => q.push(move ev) })
+    torr_app.ipc.signal_wake(wake_w)
+}
+
+priv fn fetch_fast(sock_path: str) -> (bool, u64, Vec<TransferItem>, str) needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let dl_bps: u64 = 0u64
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/stats", .None) is .Some((code, body)) {
+        if code != 200u16 { return (false, 0u64, [], "") }
+        let raw: [u8] = body
+        dl_bps = try { std.json.Cursor.new(raw).field("download_bps")?.as_u64()? } catch { _ => 0u64 }
+    } else {
+        return (false, 0u64, [], "")
+    }
+
+    let rows: Vec<TransferItem> = []
+    let raw_sig = ""
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/torrents", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            raw_sig = body.clone()
+            let raw: [u8] = body
+            if try { Option<std.json.Cursor>.Some(std.json.Cursor.new(raw).field("torrents")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+                let i: u64 = 0u64
+                loop {
+                    let t = try { arr.index(i)? } catch { _ => break }
+                    i += 1u64
+                    let ih = try { t.field("info_hash")?.as_str()? } catch { _ => "" }
+                    let name = try { t.field("name")?.as_str()? } catch { _ => ih.clone() }
+                    let state = try { t.field("state")?.as_str()? } catch { _ => "" }
+                    let ckind = try { t.field("content_kind")?.as_str()? } catch { _ => if state == "resolving" { "resolving" } else { "video" } }
+                    let flbl = try { t.field("format_label")?.as_str()? } catch { _ => "" }
+                    let ofold = try { t.field("output_folder")?.as_str()? } catch { _ => "" }
+                    let fcnt = try { t.field("file_count")?.as_u64()? } catch { _ => 0u64 }
+                    let paused = try { t.field("paused")?.as_bool()? } catch { _ => false }
+                    let pct = try { t.field("progress_pct")?.as_f64()? } catch { _ => 0.0 }
+                    let dl = try { t.field("download_bps")?.as_u64()? } catch { _ => 0u64 }
+                    let tot = try { t.field("total_bytes")?.as_u64()? } catch { _ => 0u64 }
+                    let eta = try { t.field("eta_secs")?.as_u64()? } catch { _ => 0u64 }
+                    rows.push(TransferItem {
+                        info_hash: move ih, name: move name, state: move state,
+                        content_kind: move ckind, format_label: move flbl,
+                        output_folder: move ofold, file_count: fcnt, paused,
+                        progress_pct: pct, download_bps: dl, total_bytes: tot, eta_secs: eta,
+                    })
+                }
+            }
+        }
+    }
+    (true, dl_bps, move rows, "$dl_bps|$raw_sig")
+}
+
+priv fn parse_cast_snap(body: str) -> CastSnap {
+    let raw: [u8] = body
+    let c = std.json.Cursor.new(raw)
+    let active = try { c.field("active")?.as_bool()? } catch { _ => false }
+    if !active {
+        return CastSnap {
+            active: false, device: "", device_ip: "", title: "", state: "IDLE",
+            current_time: 0.0, duration: 0.0, hls_base: 0.0, hls_end: 0.0, streaming: false,
+            sub_count: 0u64, active_sub: 0u64, sub_offset: 0.0, sub_scale: 1.15, subtitles: [],
+            audio_tracks: [], active_audio: 0u64, audio_passthrough: false, chapters: [],
+            airplay: false, media_url: "",
+            next_episode_title: "", next_episode_path: "", next_episode_torrent: "", next_episode_file_index: .None,
+        }
+    }
+    let device = try { c.field("device")?.as_str()? } catch { _ => "" }
+    let device_ip = try { c.field("device_ip")?.as_str()? } catch { _ => "" }
+    let title = try { c.field("title")?.as_str()? } catch { _ => "" }
+    let state = try { c.field("state")?.as_str()? } catch { _ => "" }
+    let current_time = try { c.field("current_time")?.as_f64()? } catch { _ => 0.0 }
+    let duration = try { c.field("duration")?.as_f64()? } catch { _ => 0.0 }
+    let hls_base = try { c.field("hls_base")?.as_f64()? } catch { _ => 0.0 }
+    let hls_end = try { c.field("hls_end")?.as_f64()? } catch { _ => duration }
+    let streaming = try { c.field("streaming")?.as_bool()? } catch { _ => false }
+    let active_sub = try { c.field("active_subtitle")?.as_u64()? } catch { _ => 0u64 }
+    let sub_offset = try { c.field("sub_offset")?.as_f64()? } catch { _ => 0.0 }
+    let raw_sc = try { c.field("sub_scale")?.as_f64()? } catch { _ => 1.15 }
+    let sub_scale = if raw_sc >= 0.6 && raw_sc <= 2.0 { raw_sc } else { 1.15 }
+    let subs: Vec<CastSubItem> = []
+    if try { Option<std.json.Cursor>.Some(c.field("subtitles")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let sc: u64 = 0u64
+        loop {
+            let elem = try { arr.index(sc)? } catch { _ => break }
+            sc += 1u64
+            let sid = try { elem.field("id")?.as_u64()? } catch { _ => sc }
+            let sname = try { elem.field("name")?.as_str()? } catch { _ => "Track $sid" }
+            let slang = try { elem.field("language")?.as_str()? } catch { _ => "" }
+            subs.push(CastSubItem { id: sid, name: move sname, language: move slang })
+        }
+    }
+    let atracks: Vec<CastAudioItem> = []
+    if try { Option<std.json.Cursor>.Some(c.field("audio_tracks")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let ai: u64 = 0u64
+        loop {
+            let elem = try { arr.index(ai)? } catch { _ => break }
+            ai += 1u64
+            let ord = try { elem.field("ord")?.as_u64()? } catch { _ => ai - 1u64 }
+            let codec = try { elem.field("codec")?.as_str()? } catch { _ => "" }
+            let ch = try { elem.field("channels")?.as_u64()? } catch { _ => 2u64 }
+            let lang = try { elem.field("language")?.as_str()? } catch { _ => "" }
+            let atitle = try { elem.field("title")?.as_str()? } catch { _ => "" }
+            atracks.push(CastAudioItem { ord, codec: move codec, channels: ch, language: move lang, title: move atitle })
+        }
+    }
+    let active_audio = try { c.field("active_audio")?.as_u64()? } catch { _ => 0u64 }
+    let audio_passthrough = try { c.field("audio_passthrough")?.as_bool()? } catch { _ => false }
+    let chaps: Vec<CastChapterItem> = []
+    if try { Option<std.json.Cursor>.Some(c.field("chapters")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let ci: u64 = 0u64
+        loop {
+            let elem = try { arr.index(ci)? } catch { _ => break }
+            ci += 1u64
+            let st_s = try { elem.field("start")?.as_f64()? } catch { _ => 0.0 }
+            let en_s = try { elem.field("end")?.as_f64()? } catch { _ => st_s }
+            let ctitle = try { elem.field("title")?.as_str()? } catch { _ => "Chapter $ci" }
+            chaps.push(CastChapterItem { start: st_s, end: en_s, title: move ctitle })
+        }
+    }
+    let airplay = try { c.field("airplay")?.as_bool()? } catch { _ => false }
+    let media_url = try { c.field("media_url")?.as_str()? } catch { _ => "" }
+    let next_title = ""
+    let next_path = ""
+    let next_torrent = ""
+    let next_fi: Option<u64> = .None
+    if try { Option<std.json.Cursor>.Some(c.field("next_episode")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(nc) {
+        next_title = try { nc.field("title")?.as_str()? } catch { _ => "" }
+        next_path = try { nc.field("file_path")?.as_str()? } catch { _ => "" }
+        next_torrent = try { nc.field("torrent_id")?.as_str()? } catch { _ => "" }
+        next_fi = try { Option<u64>.Some(nc.field("file_index")?.as_u64()?) } catch { _ => Option<u64>.None }
+    }
+    let sc = subs.len()
+    CastSnap {
+        active: true, device: move device, device_ip: move device_ip, title: move title,
+        state: move state, current_time, duration, hls_base, hls_end, streaming,
+        sub_count: sc, active_sub, sub_offset, sub_scale, subtitles: move subs,
+        audio_tracks: move atracks, active_audio, audio_passthrough, chapters: move chaps,
+        airplay, media_url: move media_url,
+        next_episode_title: move next_title, next_episode_path: move next_path,
+        next_episode_torrent: move next_torrent, next_episode_file_index: next_fi,
+    }
+}
+
+priv fn fetch_last_cast(sock_path: str) -> LastCastSnap needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/cast/last", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let c = std.json.Cursor.new(raw)
+            let avail = try { c.field("available")?.as_bool()? } catch { _ => false }
+            if avail {
+                if try { Option<std.json.Cursor>.Some(c.field("session")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(sc) {
+                    let t = try { sc.field("title")?.as_str()? } catch { _ => "" }
+                    let d = try { sc.field("device_name")?.as_str()? } catch { _ => "" }
+                    let ct = try { sc.field("current_time")?.as_f64()? } catch { _ => 0.0 }
+                    let dur = try { sc.field("duration")?.as_f64()? } catch { _ => 0.0 }
+                    if !t.is_empty() {
+                        return LastCastSnap { available: true, title: move t, device_name: move d, current_time: ct, duration: dur }
+                    }
+                }
+            }
+        }
+    }
+    LastCastSnap { available: false, title: "", device_name: "", current_time: 0.0, duration: 0.0 }
+}
+
+priv fn fetch_cast(sock_path: str) -> Option<(CastSnap, str)> needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/cast/status", .None) is .Some((code, body)) {
+        if code == 200u16 { return .Some((parse_cast_snap(body), body)) }
+    }
+    .None
+}
+
+priv fn pretty_catalog_name(raw: str) -> str {
+    let s = if raw.len() > 10u64 {
+        let dash_pos = raw.len() - 9u64
+        let bytes: [u8] = raw
+        if bytes[dash_pos] == '-' {
+            let all_hex = true
+            for k in (dash_pos + 1u64)..raw.len() {
+                let b = bytes[k]
+                let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+                if !ok { all_hex = false; break }
+            }
+            if all_hex { raw[0..dash_pos].clone() } else { raw.clone() }
+        } else { raw.clone() }
+    } else { raw.clone() }
+    if !s.contains(" ") && s.contains("-") {
+        let out = std.bytes.Bytes.with_capacity(s.len())
+        let b: [u8] = s
+        for i in 0u64..b.len() {
+            out.push_byte(if b[i] == '-' { ' ' } else { b[i] })
+        }
+        return std.bytes.Bytes.into_str_lossy(move out)
+    }
+    s
+}
+
+priv fn fetch_library(sock_path: str) -> (str, Vec<LibraryItem>, str) needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let ddir = ""
+    let items: Vec<LibraryItem> = []
+    let rev = ""
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/catalog", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let cur = std.json.Cursor.new(raw)
+            ddir = try { cur.field("library")?.as_str()? } catch { _ => "" }
+            rev = try { cur.field("catalog_revision")?.as_str()? } catch { _ => "" }
+            let arr_opt: Option<std.json.Cursor> = try { Option<std.json.Cursor>.Some(cur.field("entries")?) } catch {
+                _ => try { Option<std.json.Cursor>.Some(cur.field("items")?) } catch { _ => Option<std.json.Cursor>.None },
+            }
+            if arr_opt is .Some(arr) {
+                let i: u64 = 0u64
+                loop {
+                    let it = try { arr.index(i)? } catch { _ => break }
+                    i += 1u64
+                    let ih = try { it.field("info_hash")?.as_str()? } catch { _ => "" }
+                    let raw_name = try { it.field("name")?.as_str()? } catch { _ => ih.clone() }
+                    let ckind = try { it.field("content_kind")?.as_str()? } catch { _ => "video" }
+                    let flbl = try { it.field("format_label")?.as_str()? } catch { _ => "" }
+                    let fcnt = try { it.field("file_count")?.as_u64()? } catch { _ => 0u64 }
+                    let tot = try { it.field("total_bytes")?.as_u64()? } catch { _ => 0u64 }
+                    let dl = try { it.field("downloaded_bytes")?.as_u64()? } catch { _ => tot }
+                    let comp = try { it.field("completed")?.as_bool()? } catch { _ => true }
+                    let pinned = try { it.field("pinned")?.as_bool()? } catch { _ => false }
+                    let dir = try { it.field("dir")?.as_str()? } catch { _ => "" }
+                    let mf = try { it.field("main_file_path")?.as_str()? } catch { _ => "" }
+                    items.push(LibraryItem {
+                        info_hash: move ih, name: pretty_catalog_name(raw_name),
+                        content_kind: move ckind, format_label: move flbl,
+                        file_count: fcnt, total_bytes: tot, downloaded_bytes: dl, completed: comp, pinned,
+                        dir: move dir, main_file: move mf,
+                    })
+                }
+            }
+        }
+    }
+    (move ddir, move items, "$rev|${items.len()}")
+}
+
+priv fn fetch_tvs(sock_path: str) -> Vec<CastDeviceItem> needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let devs: Vec<CastDeviceItem> = []
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/cast/devices", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            if try { Option<std.json.Cursor>.Some(std.json.Cursor.new(raw).field("devices")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+                let i: u64 = 0u64
+                loop {
+                    let d = try { arr.index(i)? } catch { _ => break }
+                    i += 1u64
+                    let name = try { d.field("name")?.as_str()? } catch { _ => "" }
+                    let ip = try { d.field("ip")?.as_str()? } catch { _ => "" }
+                    let port = try { d.field("port")?.as_u64()? } catch { _ => 8009u64 }
+                    let proto = try { d.field("protocol")?.as_str()? } catch { _ => "chromecast" }
+                    let status = try { d.field("status")?.as_str()? } catch { _ => "" }
+                    let busy = try { d.field("busy")?.as_bool()? } catch { _ => false }
+                    if !ip.is_empty() {
+                        devs.push(CastDeviceItem { name, ip, port, protocol: move proto, status, busy })
+                    }
+                }
+            }
+        }
+    }
+    devs
+}
+
+priv fn fetch_local_net_denied(sock_path: str, ip: str) -> Option<bool> needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let path = if ip.is_empty() { "/api/v1/cast/permissions" } else { "/api/v1/cast/permissions?ip=$ip" }
+    if torr_app.ipc.call(sock_path, "GET", path, .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let status = try { std.json.Cursor.new(raw).field("local_network")?.as_str()? } catch { _ => "" }
+            if status == "denied" { return .Some(true) }
+            if status == "allowed" { return .Some(false) }
+        }
+    }
+    .None
+}
+
+priv fn is_daemon_binary_stale(sock_path: str) -> bool needs { std.sys.Fs, std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let bundled = "/Applications/Opul.app/Contents/MacOS/opul-cli"
+    let disk_st = try { std.sys.Fs.stat(bundled)? } catch { _ => return false }
+    if torr_app.ipc.call(sock_path, "GET", "/api/v1/health", .None) is .Some((code, body)) {
+        if code == 200u16 {
+            let raw: [u8] = body
+            let c = std.json.Cursor.new(raw)
+            let d_inode = try { c.field("exe_inode")?.as_u64()? } catch { _ => 0u64 }
+            let d_size = try { c.field("exe_size")?.as_u64()? } catch { _ => 0u64 }
+            if d_inode == 0u64 && d_size == 0u64 { return true }
+            return d_inode != disk_st.inode || d_size != disk_st.len
+        }
+    }
+    false
+}
+
+priv fn wait_daemon_stopped(sock_path: str) needs { std.sys.Net, std.sys.Clock, std.os.Libc, torr_app.ipc.IpcBridge } {
+    for _ in 0u64..45u64 {
+        if torr_app.ipc.call(sock_path, "GET", "/api/v1/health", .None).is_none() {
+            std.time.sleep(std.time.millis(60i64))
+            return
+        }
+        std.time.sleep(std.time.millis(60i64))
+    }
+}
+
+priv fn restart_bundled_daemon(sock_path: str, home_dir: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let _ = torr_app.ipc.call(sock_path, "POST", "/api/v1/shutdown", .None)
+    wait_daemon_stopped(sock_path)
+    torr_app.ipc.spawn_daemon(home_dir)
+}
+
+priv fn exec_play_target(
+    sock_path: str,
+    hash_opt: Option<str>,
+    file_index_opt: Option<u64>,
+    file_opt: Option<str>,
+    content_kind: str,
+    target_ip: str,
+    target_name: str,
+    target_port: u64,
+    target_proto: str,
+    events: std.sync.Shared<std.sync.Mutex<Vec<WorkerEvent>>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.sys.Process, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let want_cast = (!target_ip.is_empty() || target_proto == "airplay") && is_castable_kind(content_kind)
+    if !want_cast {
+        if hash_opt is .Some(ih) {
+            match torr_app.ipc.call(sock_path, "POST", "/api/v1/torrents/$ih/open", .Some("{\"launch\":true}")) {
+                .Some((code, body)) => {
+                    if code == 200u16 {
+                        let raw: [u8] = body
+                        let pl = try { std.json.Cursor.new(raw).field("player")?.as_str()? } catch { _ => "" }
+                        let ok_msg = if pl == "finder" {
+                            "Opened folder in Finder"
+                        } else if pl == "system" {
+                            "Opening in default app..."
+                        } else if content_kind == "audio" {
+                            "Opening audio player..."
+                        } else {
+                            "Opening player..."
+                        }
+                        emit_event(events, wake_w, WorkerEvent.ActionDone { msg: move ok_msg, is_err: false })
+                    } else {
+                        emit_event(events, wake_w, WorkerEvent.ActionDone { msg: torr_app.ipc.parse_error_msg(body, "Could not open item"), is_err: true })
+                    }
+                },
+                .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not reach download service", is_err: true }),
+            }
+        } else if file_opt is .Some(fp) {
+            torr_app.ipc.open_path(fp)
+            let ok_msg = if content_kind == "files" { "Opened in Finder" } else { "Opening on this Mac..." }
+            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: move ok_msg, is_err: false })
+        }
+        return
+    }
+
+    let p = std.bytes.Bytes.with_capacity(256u64)
+    p.push_byte('{')
+    if hash_opt is .Some(ih) {
+        p.push_str("\"torrent_id\":")
+        torr_app.ipc.push_json_str(mut p, ih)
+        if file_index_opt is .Some(fi) {
+            p.push_str(",\"file_index\":")
+            p.push_u64(fi)
+        }
+    } else if file_opt is .Some(fp) {
+        p.push_str("\"file_path\":")
+        torr_app.ipc.push_json_str(mut p, fp)
+    } else {
+        return
+    }
+    p.push_str(",\"device\":")
+    torr_app.ipc.push_json_str(mut p, target_name)
+    if target_proto == "airplay" {
+        p.push_str(",\"protocol\":\"airplay\"")
+        if !target_ip.is_empty() && target_ip != "airplay" {
+            p.push_str(",\"device_ip\":")
+            torr_app.ipc.push_json_str(mut p, target_ip)
+        }
+    } else {
+        p.push_str(",\"device_ip\":")
+        torr_app.ipc.push_json_str(mut p, target_ip)
+        p.push_str(",\"device_port\":")
+        p.push_u64(target_port)
+    }
+    p.push_byte('}')
+
+    match torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/play", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+        .Some((code, body)) => {
+            if code == 200u16 {
+                let snap = parse_cast_snap(body)
+                let lbl = if snap.airplay {
+                    "Choose your Apple TV in AirPlay"
+                } else if snap.state == "PLAYING" || snap.state == "BUFFERING" || snap.state == "PAUSED" {
+                    "Playing on $target_name"
+                } else {
+                    "Started on $target_name"
+                }
+                emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: false, force: true })
+                emit_event(events, wake_w, WorkerEvent.CastSync { snap: move snap, from_action: true })
+                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: move lbl, is_err: false })
+            } else {
+                let err_msg = torr_app.ipc.parse_error_msg(body, "Could not cast to $target_name")
+                if err_msg.contains("Local Network blocked") {
+                    emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: true, force: true })
+                }
+                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: move err_msg, is_err: true })
+            }
+        },
+        .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not connect to $target_name", is_err: true }),
+    }
+}
+
+/// Dedicated Thread A: executes user-triggered actions immediately (never waits behind background polls).
+pub fn run_action_worker(
+    sock_path: str,
+    home_dir: str,
+    rx: std.sync.Receiver<WorkerJob>,
+    events: std.sync.Shared<std.sync.Mutex<Vec<WorkerEvent>>>,
+    seek_gen: std.sync.Shared<std.sync.Atomic<u64>>,
+    wake_w: i32,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.os.Libc, torr_app.ipc.IpcBridge } {
+    loop {
+        let job = try { rx.recv()? } catch { _ => break }
+        match move job {
+            .Shutdown => break,
+            .Startup => {
+                let (on1, dl1, tr1, _) = fetch_fast(sock_path)
+                let online_now = on1
+                let dl_now = dl1
+                let tr_now = move tr1
+                if !online_now {
+                    let _ = torr_app.ipc.spawn_daemon(home_dir)
+                    let (on2, dl2, tr2, _) = fetch_fast(sock_path)
+                    online_now = on2
+                    dl_now = dl2
+                    tr_now = move tr2
+                } else if is_daemon_binary_stale(sock_path) {
+                    let cast_busy = match fetch_cast(sock_path) {
+                        .Some((cs, _)) => cs.active,
+                        .None => false,
+                    }
+                    if !cast_busy && tr_now.is_empty() {
+                        let _ = restart_bundled_daemon(sock_path, home_dir)
+                        let (on2, dl2, tr2, _) = fetch_fast(sock_path)
+                        online_now = on2
+                        dl_now = dl2
+                        tr_now = move tr2
+                    }
+                }
+                emit_event(events, wake_w, WorkerEvent.FastSync { online: online_now, dl_bps: dl_now, transfers: move tr_now })
+                let (dd, lib, _) = fetch_library(sock_path)
+                emit_event(events, wake_w, WorkerEvent.LibrarySync { download_dir: move dd, items: move lib })
+                let cast_active_now = false
+                if fetch_cast(sock_path) is .Some((cs, _)) {
+                    cast_active_now = cs.active
+                    emit_event(events, wake_w, WorkerEvent.CastSync { snap: move cs, from_action: false })
+                }
+                let last_c = fetch_last_cast(sock_path)
+                emit_event(events, wake_w, WorkerEvent.LastCastSync { last: move last_c })
+                let devs = fetch_tvs(sock_path)
+                let probe_ip = if devs.is_empty() { "" } else { devs[0].ip.clone() }
+                let any_casting_tv = false
+                for di in 0u64..devs.len() {
+                    if devs[di].status.starts_with("Casting:") || devs[di].status == "Default Media Receiver" {
+                        any_casting_tv = true
+                        break
+                    }
+                }
+                emit_event(events, wake_w, WorkerEvent.TvsSync { devices: move devs, notify: false })
+                if cast_active_now || any_casting_tv {
+                    emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if fetch_local_net_denied(sock_path, probe_ip) is .Some(denied) {
+                    if denied {
+                        std.time.sleep(std.time.millis(250i64))
+                        let d2 = fetch_local_net_denied(sock_path, probe_ip) ?? false
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: d2, force: d2 })
+                    } else {
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: false, force: true })
+                    }
+                }
+            },
+            .ScanTvs { notify } => {
+                let devs = fetch_tvs(sock_path)
+                let probe_ip = if devs.is_empty() { "" } else { devs[0].ip.clone() }
+                emit_event(events, wake_w, WorkerEvent.TvsSync { devices: move devs, notify })
+                let cast_busy = match fetch_cast(sock_path) {
+                    .Some((cs, _)) => cs.active,
+                    .None => false,
+                }
+                if cast_busy {
+                    emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if fetch_local_net_denied(sock_path, probe_ip) is .Some(denied) {
+                    let (_, _, tr_now, _) = fetch_fast(sock_path)
+                    if denied && is_daemon_binary_stale(sock_path) && tr_now.is_empty() {
+                        let _ = restart_bundled_daemon(sock_path, home_dir)
+                        let d2 = fetch_local_net_denied(sock_path, probe_ip) ?? false
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: d2, force: !d2 })
+                    } else {
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                    }
+                }
+            },
+            .SyncLibrary => {
+                let (dd, lib, _) = fetch_library(sock_path)
+                emit_event(events, wake_w, WorkerEvent.LibrarySync { download_dir: move dd, items: move lib })
+            },
+            .LaunchSource { source, target_ip, target_name, target_port, target_proto } => {
+                let (online, _, _, _) = fetch_fast(sock_path)
+                if !online {
+                    let _ = torr_app.ipc.spawn_daemon(home_dir)
+                }
+                let is_torrent = source.starts_with("magnet:") || source.ends_with(".torrent") || source.len() == 40u64
+                if is_torrent {
+                    let p = std.bytes.Bytes.with_capacity(256u64)
+                    p.push_str("{\"source\":")
+                    torr_app.ipc.push_json_str(mut p, source)
+                    p.push_str(",\"stream_mode\":true,\"wait_ms\":8000}")
+                    match torr_app.ipc.call(sock_path, "POST", "/api/v1/torrents", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+                        .Some((code, body)) => {
+                            if code == 200u16 || code == 201u16 || code == 202u16 {
+                                let raw: [u8] = body
+                                let cur = std.json.Cursor.new(raw)
+                                let ih = try { cur.field("info_hash")?.as_str()? } catch { _ => "" }
+                                let st_s = try { cur.field("state")?.as_str()? } catch { _ => "" }
+                                let ckind = try { cur.field("content_kind")?.as_str()? } catch { _ => if st_s == "resolving" { "resolving" } else { "files" } }
+                                let (on, dl, tr, _) = fetch_fast(sock_path)
+                                emit_event(events, wake_w, WorkerEvent.FastSync { online: on, dl_bps: dl, transfers: move tr })
+                                if !ih.is_empty() && (ckind == "video" || (ckind == "audio" && (!target_ip.is_empty() || target_proto == "airplay"))) {
+                                    exec_play_target(sock_path, .Some(ih), .None, .None, ckind, target_ip, target_name, target_port, target_proto, events, wake_w)
+                                } else {
+                                    let msg = if ckind == "audio" {
+                                        "Downloading audio..."
+                                    } else if ckind == "book" {
+                                        if st_s == "seeding" { "Book ready to read" } else { "Downloading book..." }
+                                    } else if ckind == "comic" {
+                                        "Downloading comic..."
+                                    } else if st_s == "resolving" || ckind == "resolving" {
+                                        "Added to downloads, finding peers..."
+                                    } else {
+                                        "Downloading files..."
+                                    }
+                                    emit_event(events, wake_w, WorkerEvent.ActionDone { msg: move msg, is_err: false })
+                                }
+                            } else {
+                                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: torr_app.ipc.parse_error_msg(body, "Could not open that link"), is_err: true })
+                            }
+                        },
+                        .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not start download", is_err: true }),
+                    }
+                } else {
+                    let lkind = infer_local_kind(source)
+                    exec_play_target(sock_path, .None, .None, .Some(source), lkind, target_ip, target_name, target_port, target_proto, events, wake_w)
+                }
+            },
+            .PlayTransfer { hash, content_kind, target_ip, target_name, target_port, target_proto } => {
+                exec_play_target(sock_path, .Some(hash), .None, .None, content_kind, target_ip, target_name, target_port, target_proto, events, wake_w)
+            },
+            .PlayFile { path, content_kind, target_ip, target_name, target_port, target_proto } => {
+                exec_play_target(sock_path, .None, .None, .Some(path), content_kind, target_ip, target_name, target_port, target_proto, events, wake_w)
+            },
+            .PlayNextEpisode { torrent_id, file_index, file_path, target_ip, target_name, target_port, target_proto } => {
+                if !torrent_id.is_empty() && file_index.is_some() {
+                    exec_play_target(sock_path, .Some(torrent_id), file_index, .None, "video", target_ip, target_name, target_port, target_proto, events, wake_w)
+                } else if !file_path.is_empty() {
+                    exec_play_target(sock_path, .None, .None, .Some(file_path), "video", target_ip, target_name, target_port, target_proto, events, wake_w)
+                }
+            },
+            .ResumeLastCast => {
+                match torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/resume", .Some("{}")) {
+                    .Some((code, body)) => {
+                        if code == 200u16 {
+                            let snap = parse_cast_snap(body)
+                            let dn = snap.device.clone()
+                            emit_event(events, wake_w, WorkerEvent.CastSync { snap: move snap, from_action: true })
+                            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Resumed on $dn", is_err: false })
+                        } else {
+                            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: torr_app.ipc.parse_error_msg(body, "Could not resume session"), is_err: true })
+                        }
+                    },
+                    .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not reach download service", is_err: true }),
+                }
+            },
+            .PinLibraryItem { dir, pinned } => {
+                let p = std.bytes.Bytes.with_capacity(256u64)
+                p.push_str("{\"dir\":")
+                torr_app.ipc.push_json_str(mut p, dir)
+                p.push_str(",\"pinned\":")
+                p.push_str(if pinned { "true" } else { "false" })
+                p.push_byte('}')
+                let _ = torr_app.ipc.call(sock_path, "POST", "/api/v1/catalog/pin", .Some(std.bytes.Bytes.into_str_lossy(move p)))
+                let (dd, lib, _) = fetch_library(sock_path)
+                emit_event(events, wake_w, WorkerEvent.LibrarySync { download_dir: move dd, items: move lib })
+                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: if pinned { "Pinned in Library (kept during auto-cleanup)" } else { "Unpinned from Library" }, is_err: false })
+            },
+            .TogglePause { hash, paused } => {
+                let act = if paused { "resume" } else { "pause" }
+                let _ = torr_app.ipc.call(sock_path, "POST", "/api/v1/torrents/$hash/$act", .None)
+                let (on, dl, tr, _) = fetch_fast(sock_path)
+                emit_event(events, wake_w, WorkerEvent.FastSync { online: on, dl_bps: dl, transfers: move tr })
+            },
+            .RemoveTransfer { hash, delete_files } => {
+                let del = if delete_files { "true" } else { "false" }
+                let _ = torr_app.ipc.call(sock_path, "DELETE", "/api/v1/torrents/$hash?delete_files=$del", .None)
+                let (on, dl, tr, _) = fetch_fast(sock_path)
+                emit_event(events, wake_w, WorkerEvent.FastSync { online: on, dl_bps: dl, transfers: move tr })
+                let (dd, lib, _) = fetch_library(sock_path)
+                emit_event(events, wake_w, WorkerEvent.LibrarySync { download_dir: move dd, items: move lib })
+                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: if delete_files { "Moved files to Trash" } else { "Removed from downloads" }, is_err: false })
+            },
+            .CastControl { action, val, seek_seq } => {
+                if action == "seek" && seek_seq > 0u64 {
+                    let cur_seq = seek_gen.with { a => a.load(std.sync.Ordering.Acquire) }
+                    if seek_seq < cur_seq { continue }
+                }
+                let p = std.bytes.Bytes.with_capacity(128u64)
+                p.push_str("{\"action\":")
+                torr_app.ipc.push_json_str(mut p, action)
+                if action == "seek" || action == "volume" {
+                    p.push_str(",\"value\":")
+                    p.push_str(torr_app.ipc.format_f64_2(val))
+                }
+                p.push_byte('}')
+                match torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(std.bytes.Bytes.into_str_lossy(move p))) {
+                    .Some((code, body)) => {
+                        if action == "seek" && seek_seq > 0u64 {
+                            let cur_seq = seek_gen.with { a => a.load(std.sync.Ordering.Acquire) }
+                            if seek_seq < cur_seq { continue }
+                        }
+                        if code == 200u16 {
+                            let snap = parse_cast_snap(body)
+                            emit_event(events, wake_w, WorkerEvent.CastSync { snap: move snap, from_action: true })
+                            if action == "stop" {
+                                emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Stopped casting", is_err: false })
+                            }
+                        } else {
+                            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: torr_app.ipc.parse_error_msg(body, "Cast command failed"), is_err: true })
+                        }
+                    },
+                    .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not reach Cast device", is_err: true }),
+                }
+            },
+            .CastSubtitle { track_id } => {
+                let body = if track_id == 0u64 { "{\"action\":\"subtitle\",\"value\":null}" } else { "{\"action\":\"subtitle\",\"value\":$track_id}" }
+                if torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+                    if code == 200u16 {
+                        emit_event(events, wake_w, WorkerEvent.CastSync { snap: parse_cast_snap(resp), from_action: true })
+                    }
+                }
+            },
+            .CastAudio { ord, passthrough } => {
+                let pt = if passthrough { "true" } else { "false" }
+                let body = "{\"action\":\"audio\",\"value\":$ord,\"passthrough\":$pt}"
+                match torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(body)) {
+                    .Some((code, resp)) => {
+                        if code == 200u16 {
+                            emit_event(events, wake_w, WorkerEvent.CastSync { snap: parse_cast_snap(resp), from_action: true })
+                            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Switched audio stream", is_err: false })
+                        } else {
+                            emit_event(events, wake_w, WorkerEvent.ActionDone { msg: torr_app.ipc.parse_error_msg(resp, "Audio switch failed"), is_err: true })
+                        }
+                    },
+                    .None => emit_event(events, wake_w, WorkerEvent.ActionDone { msg: "Could not switch audio track", is_err: true }),
+                }
+            },
+            .CastSubOffset { delta, reset } => {
+                let body = if reset {
+                    "{\"action\":\"sub_offset\",\"value\":0.0}"
+                } else {
+                    "{\"action\":\"sub_offset\",\"delta\":${torr_app.ipc.format_f64_2(delta)}}"
+                }
+                if torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+                    if code == 200u16 {
+                        emit_event(events, wake_w, WorkerEvent.CastSync { snap: parse_cast_snap(resp), from_action: true })
+                    }
+                }
+            },
+            .CastSubScale { scale } => {
+                let body = "{\"action\":\"sub_scale\",\"value\":${torr_app.ipc.format_f64_2(scale)}}"
+                if torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(body)) is .Some((code, resp)) {
+                    if code == 200u16 {
+                        emit_event(events, wake_w, WorkerEvent.CastSync { snap: parse_cast_snap(resp), from_action: true })
+                    }
+                }
+            },
+            .AirPlaySync { current_time, duration, state } => {
+                let p = std.bytes.Bytes.with_capacity(128u64)
+                p.push_str("{\"action\":\"airplay_sync\",\"current_time\":")
+                p.push_str(torr_app.ipc.format_f64_2(current_time))
+                p.push_str(",\"duration\":")
+                p.push_str(torr_app.ipc.format_f64_2(duration))
+                p.push_str(",\"state\":")
+                torr_app.ipc.push_json_str(mut p, state)
+                p.push_byte('}')
+                let _ = torr_app.ipc.call(sock_path, "POST", "/api/v1/cast/control", .Some(std.bytes.Bytes.into_str_lossy(move p)))
+            },
+            .OpenPath { path } => {
+                torr_app.ipc.open_path(path)
+            },
+            .CheckPermissions { ip } => {
+                let cast_busy = match fetch_cast(sock_path) {
+                    .Some((cs, _)) => cs.active,
+                    .None => false,
+                }
+                if cast_busy {
+                    emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: false, force: true })
+                } else if fetch_local_net_denied(sock_path, ip) is .Some(denied) {
+                    let (_, _, tr_now, _) = fetch_fast(sock_path)
+                    if denied && is_daemon_binary_stale(sock_path) && tr_now.is_empty() {
+                        let _ = restart_bundled_daemon(sock_path, home_dir)
+                        let d2 = fetch_local_net_denied(sock_path, ip) ?? false
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: d2, force: !d2 })
+                    } else {
+                        emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                    }
+                }
+            },
+            .StopDaemonForRelaunch => {
+                let _ = torr_app.ipc.call(sock_path, "POST", "/api/v1/shutdown", .None)
+                wait_daemon_stopped(sock_path)
+                emit_event(events, wake_w, WorkerEvent.ReadyToRelaunch)
+            },
+        }
+    }
+}
+
+/// Dedicated Thread B: change-detecting adaptive background poller (0 wakeups & 0% CPU when unchanged!).
+pub fn run_live_poller(
+    sock_path: str,
+    events: std.sync.Shared<std.sync.Mutex<Vec<WorkerEvent>>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    perm_denied: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.sys.Clock, std.os.Libc, torr_app.ipc.IpcBridge } {
+    std.time.sleep(std.time.millis(550i64))
+    let cycle: u64 = 0u64
+    let last_cast_active = false
+    let last_fast_sig = ""
+    let last_cast_sig = ""
+    let last_lib_sig = ""
+    let perm_emitted = false
+    let last_perm_checked_ns: u64 = 0u64
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        cycle += 1u64
+
+        let (online, dl_bps, transfers, fast_sig) = fetch_fast(sock_path)
+        let has_active = !transfers.is_empty() || last_cast_active
+        if fast_sig != last_fast_sig {
+            last_fast_sig = move fast_sig
+            emit_event(events, wake_w, WorkerEvent.FastSync { online, dl_bps, transfers: move transfers })
+        }
+
+        if online {
+            let cur_denied = perm_denied.with { a => a.load(std.sync.Ordering.Acquire) }
+            if cur_denied {
+                let pnow = std.perf.now_ns()
+                if last_perm_checked_ns == 0u64 || pnow >= last_perm_checked_ns + 2_000_000_000u64 {
+                    last_perm_checked_ns = pnow
+                    if fetch_local_net_denied(sock_path, "") is .Some(denied) {
+                        let prev = perm_denied.with { a => a.swap(denied, std.sync.Ordering.AcqRel) }
+                        if !denied || denied != prev || !perm_emitted {
+                            perm_emitted = true
+                            emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: denied, force: !denied })
+                        } else {
+                            emit_event(events, wake_w, WorkerEvent.PermissionsSync { local_net_denied: true, force: false })
+                        }
+                    }
+                }
+            }
+        }
+
+        let want_cast_poll = online && ((last_cast_active && (cycle % 2u64 == 0u64)) || (cycle % 4u64 == 0u64))
+        if want_cast_poll {
+            if fetch_cast(sock_path) is .Some((cs, cast_sig)) {
+                last_cast_active = cs.active
+                if cast_sig != last_cast_sig {
+                    last_cast_sig = move cast_sig
+                    emit_event(events, wake_w, WorkerEvent.CastSync { snap: move cs, from_action: false })
+                }
+            }
+        }
+
+        if online && (cycle % 18u64 == 0u64) {
+            let (dd, lib, lib_sig) = fetch_library(sock_path)
+            if lib_sig != last_lib_sig {
+                last_lib_sig = move lib_sig
+                emit_event(events, wake_w, WorkerEvent.LibrarySync { download_dir: move dd, items: move lib })
+            }
+        }
+
+        let sleep_steps: u64 = if has_active { 16u64 } else { 40u64 }
+        for _ in 0u64..sleep_steps {
+            if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            std.time.sleep(std.time.millis(50i64))
+        }
+    }
+}
+
+/// Dedicated Thread C: latest-wins scrubber thumbnail fetcher (0% CPU at idle, zero backlog when dragging!).
+pub fn run_thumb_worker(
+    sock_path: str,
+    thumb_rx: std.sync.Receiver<u64>,
+    thumb_req: std.sync.Shared<std.sync.Mutex<ThumbReqState>>,
+    events: std.sync.Shared<std.sync.Mutex<Vec<WorkerEvent>>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+    wake_w: i32,
+) needs { std.sys.Net, std.os.Libc, torr_app.ipc.IpcBridge } {
+    let last_seq: u64 = 0u64
+    loop {
+        if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+        let _ = try { thumb_rx.recv()? } catch { _ => break }
+        loop {
+            if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            while thumb_rx.try_recv() is .Ok(_) {}
+            let (seq, bucket, title) = std.sync.Shared.with_mutex(thumb_req, { mut q =>
+                (q.seq, q.bucket, q.title.clone())
+            })
+            if seq == 0u64 || seq == last_seq || title.is_empty() { break }
+            last_seq = seq
+            match torr_app.ipc.call_bytes(sock_path, "GET", "/api/v1/cast/thumb?t=$bucket") {
+                .Some((code, bytes)) => {
+                    if code == 200u16 && bytes.len() == 240u64 * 135u64 * 4u64 {
+                        emit_event(events, wake_w, WorkerEvent.ThumbReady {
+                            title: move title, bucket, rgba: move bytes, unbuffered: false,
+                        })
+                    } else {
+                        emit_event(events, wake_w, WorkerEvent.ThumbReady {
+                            title: move title, bucket, rgba: [], unbuffered: true,
+                        })
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+}

@@ -1,0 +1,1472 @@
+/// Pure-Blood Metal GPU macOS Split-View UI (`app/view.blood`).
+/// Classic macOS Sequoia/Sonoma aesthetic: native NSVisualEffectMaterialSidebar source list,
+/// unified toolbar, grouped inset list wells, Dark & Light themes, and Opul app icon identity.
+namespace torr_app
+
+// ============================================================================
+// Reusable Atoms
+// ============================================================================
+
+priv fn draw_opul_icon(st: AppState, mut v: ui.View<Msg>, key: str, sz: f32) {
+    if !st.app_icon_id.is_none() {
+        v.image(key, ui.Size { w: sz, h: sz }, st.app_icon_id)
+    } else {
+        v.icon(key, "/Applications/Opul.app", ui.Size { w: sz, h: sz }, ui.IconSpec {
+            kind: ui.IconKind.File,
+            tint: ui.IconTint.Native {},
+        })
+    }
+}
+
+priv fn draw_icon(mut v: ui.View<Msg>, key: str, sym: str, pt: f32, col: ui.Color) {
+    v.icon(key, sym, ui.Size { w: pt + 2.0, h: pt + 2.0 }, ui.IconSpec {
+        pt_size: pt,
+        weight: 1u8,
+        tint: ui.IconTint.Color { color: col },
+    })
+}
+
+priv fn draw_spinner(mut v: ui.View<Msg>, key: str, sz: f32, col: ui.Color, reduce_motion: bool) {
+    if reduce_motion {
+        draw_icon(mut v, key, "ellipsis", sz, col)
+    } else {
+        ui.kit.spinner(mut v, key, sz, col)
+    }
+}
+
+priv fn draw_kind_badge_icon(mut v: ui.View<Msg>, key: str, kind: str, p: Palette, s: UiStyles) {
+    let box_st = if kind == "video" {
+        s.kind_icon_video
+    } else if kind == "audio" {
+        s.kind_icon_audio
+    } else if kind == "book" || kind == "comic" {
+        s.kind_icon_book
+    } else {
+        s.kind_icon_files
+    }
+    let (ic_col, _) = kind_accent(p, kind)
+    v.row(key, ui.Box { style: box_st, w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, { mut v =>
+        draw_icon(mut v, "ki", kind_icon_name(kind), 15.0, ic_col)
+    })
+}
+
+/// Zero-allocation fluid progress bar reusing pre-interned styles.
+priv fn draw_fluid_progress(mut v: ui.View<Msg>, key: str, pct: f64, done: bool, s: UiStyles) {
+    let frac = ui.clamp01((pct / 100.0).to_f32())
+    let rest = 1.0 - frac
+    let cols: [ui.GridTrack; 2] = if frac <= 0.002 {
+        [.Fixed { pt: 0.0 }, .Fr { n: 1.0 }]
+    } else if rest <= 0.002 {
+        [.Fr { n: 1.0 }, .Fixed { pt: 0.0 }]
+    } else {
+        [.Fr { n: frac }, .Fr { n: rest }]
+    }
+    let fill_st = if frac <= 0.002 {
+        s.prog_fill_zero
+    } else if done {
+        s.prog_fill_done
+    } else {
+        s.prog_fill_active
+    }
+    v.grid(key, ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: s.prog_rail }, cols, { mut v =>
+        v.rect("fill", ui.Box { w: .Fill, h: .Fixed { pt: 4.0 }, style: fill_st })
+        v.spacer("rest", .Fill, .Fixed { pt: 4.0 })
+    })
+}
+
+priv fn count_in_progress(st: AppState) -> u64 {
+    let n: u64 = 0u64
+    for i in 0u64..st.transfers.len() {
+        if is_transfer_in_progress(st.transfers[i]) { n += 1u64 }
+    }
+    n
+}
+
+priv fn count_kind(st: AppState, filter: KindFilter) -> u64 {
+    let n: u64 = 0u64
+    if st.nav == NavView.Library {
+        for i in 0u64..st.library.len() {
+            if matches_kind_filter(filter, st.library[i].content_kind) { n += 1u64 }
+        }
+    } else {
+        for i in 0u64..st.transfers.len() {
+            let t = st.transfers[i]
+            if st.nav == NavView.InProgress && !is_transfer_in_progress(t) { continue }
+            if matches_kind_filter(filter, t.content_kind) { n += 1u64 }
+        }
+    }
+    n
+}
+
+priv fn nav_title(nav: NavView, kind: KindFilter) -> str {
+    let base = match nav {
+        .Downloads => "Downloads",
+        .InProgress => "In Progress",
+        .Library => "Library",
+    }
+    match kind {
+        .All => base,
+        .Video => "$base · Video",
+        .Audio => "$base · Audio",
+        .Books => "$base · Books & Comics",
+        .Files => "$base · Files",
+    }
+}
+
+priv fn transfer_matches_search(q_low: str, t: TransferItem) -> bool {
+    if q_low.is_empty() { return true }
+    if torr_app.ipc.ascii_lower(t.name).contains(q_low) { return true }
+    if !t.format_label.is_empty() && torr_app.ipc.ascii_lower(t.format_label).contains(q_low) { return true }
+    torr_app.ipc.ascii_lower(t.content_kind).contains(q_low)
+}
+
+priv fn library_matches_search(q_low: str, it: LibraryItem) -> bool {
+    if q_low.is_empty() { return true }
+    if torr_app.ipc.ascii_lower(it.name).contains(q_low) { return true }
+    if !it.format_label.is_empty() && torr_app.ipc.ascii_lower(it.format_label).contains(q_low) { return true }
+    torr_app.ipc.ascii_lower(it.content_kind).contains(q_low)
+}
+
+// ============================================================================
+// Left Sidebar (Real macOS NSVisualEffectMaterialSidebar Source List)
+// ============================================================================
+
+priv fn draw_sb_nav_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    sym: str,
+    title: str,
+    count: u64,
+    selected: bool,
+    p: Palette,
+    s: UiStyles,
+    move msg: Msg,
+) {
+    let ic_col = if selected { p.accent } else { p.sub }
+    v.row(key, ui.Box { style: if selected { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+            draw_icon(mut v, "ic", sym, 13.5, ic_col)
+            v.text("tx", title, if selected { s.sb_label_sel } else { s.sb_label })
+        })
+        if count > 0u64 {
+            v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
+        }
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_sb_filter_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    sym: str,
+    title: str,
+    count: u64,
+    selected: bool,
+    p: Palette,
+    s: UiStyles,
+    move msg: Msg,
+) {
+    let ic_col = if selected { p.accent } else { p.sub }
+    v.row(key, ui.Box { style: if selected { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+            draw_icon(mut v, "ic", sym, 13.0, ic_col)
+            v.text("tx", title, if selected { s.sb_label_sel } else { s.sb_label })
+        })
+        if count > 0u64 {
+            v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
+        }
+    })
+    v.on_click(move msg)
+}
+
+priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let in_prog_n = count_in_progress(st)
+
+    v.col("sidebar", ui.Box { style: s.sidebar_pane, w: .Fixed { pt: SIDEBAR_WIDTH }, h: .Fill }, { mut v =>
+        // Unified titlebar region over traffic lights
+        v.row("sb-hdr", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: TOOLBAR_HEIGHT },
+            align: .Center,
+            justify: .SpaceBetween,
+            pad: ui.Insets { left: 76.0, top: 0.0, right: 10.0, bottom: 0.0 },
+        }, { mut v =>
+            v.row("sb-brand", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                draw_opul_icon(st, mut v, "sb-logo", 20.0)
+                v.text("sb-name", "Opul", s.wordmark)
+            })
+            v.row("sb-hide", ui.Box { style: s.toolbar_icon_btn, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                draw_icon(mut v, "sb-hi", "sidebar.left", 13.5, p.sub)
+            })
+            v.on_click(Msg.ToggleSidebar)
+        })
+
+        // Scrollable source list sections
+        v.scroll("sb-scroll", ui.Box {
+            style: s.scroll,
+            w: .Fill,
+            h: .Fill,
+            pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 10.0 },
+            gap: 16.0,
+        }, { mut v =>
+            // ---- ACTIVITY ----
+            v.col("sb-sec-act", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                v.row("sb-act-h", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 4.0 } }, { mut v =>
+                    v.text("t", "ACTIVITY", s.sb_section)
+                })
+                draw_sb_nav_row(mut v, "nav-dl", "arrow.down.circle.fill", "Downloads", st.transfers.len(), st.nav == NavView.Downloads, p, s, Msg.SelectNav { nav: NavView.Downloads })
+                draw_sb_nav_row(mut v, "nav-ip", "bolt.circle.fill", "In Progress", in_prog_n, st.nav == NavView.InProgress, p, s, Msg.SelectNav { nav: NavView.InProgress })
+                draw_sb_nav_row(mut v, "nav-lib", "tray.full.fill", "Library", st.library.len(), st.nav == NavView.Library, p, s, Msg.SelectNav { nav: NavView.Library })
+            })
+
+            // ---- MEDIA FILTERS ----
+            v.col("sb-sec-kind", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                v.row("sb-knd-h", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 4.0 } }, { mut v =>
+                    v.text("t", "CATEGORIES", s.sb_section)
+                })
+                draw_sb_filter_row(mut v, "kf-all", "square.grid.2x2", "All Media", count_kind(st, KindFilter.All), false, p, s, Msg.SelectKind { kind: KindFilter.All })
+                draw_sb_filter_row(mut v, "kf-vid", "film", "Video", count_kind(st, KindFilter.Video), st.kind_filter == KindFilter.Video, p, s, Msg.SelectKind { kind: KindFilter.Video })
+                draw_sb_filter_row(mut v, "kf-aud", "music.note", "Audio", count_kind(st, KindFilter.Audio), st.kind_filter == KindFilter.Audio, p, s, Msg.SelectKind { kind: KindFilter.Audio })
+                draw_sb_filter_row(mut v, "kf-bk", "book.closed", "Books & Comics", count_kind(st, KindFilter.Books), st.kind_filter == KindFilter.Books, p, s, Msg.SelectKind { kind: KindFilter.Books })
+                draw_sb_filter_row(mut v, "kf-fl", "doc.zipper", "Files", count_kind(st, KindFilter.Files), st.kind_filter == KindFilter.Files, p, s, Msg.SelectKind { kind: KindFilter.Files })
+            })
+
+            // ---- PLAYBACK DEVICES ----
+            v.col("sb-sec-dev", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                v.row("sb-dev-h", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 4.0 } }, { mut v =>
+                    v.text("t", "DEVICES", s.sb_section)
+                    v.row("sb-scan", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.all(2.0) }, { mut v =>
+                        if st.scanning_tvs {
+                            draw_spinner(mut v, "sp", 10.5, p.muted, st.reduce_motion)
+                        } else {
+                            draw_icon(mut v, "ic", "arrow.clockwise", 10.5, p.muted)
+                        }
+                    })
+                    v.on_click(Msg.ScanDevices)
+                })
+
+                // This Mac
+                let mac_sel = !is_tv
+                v.row("sb-mac", ui.Box { style: s.sb_item, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "laptopcomputer", 13.0, if mac_sel { p.accent } else { p.sub })
+                        v.text("tx", "This Mac", if mac_sel { s.sb_label_sel } else { s.sb_label })
+                    })
+                    if mac_sel {
+                        draw_icon(mut v, "ck", "checkmark", 10.5, p.accent)
+                    }
+                })
+                v.on_click(Msg.SelectMac)
+
+                // Discovered TVs
+                for i in 0u64..st.devices.len() {
+                    let d = st.devices[i]
+                    let sel = d.ip == st.target_ip
+                    let is_ap = d.protocol == "airplay"
+                    let is_ours = (st.cast_active && d.ip == st.cast_device_ip) || d.status.starts_with("Casting:") || d.status == "Default Media Receiver"
+                    let dot_st = if is_ours { s.dot_accent } else if d.busy { s.dot_amber } else { s.dot_green }
+                    v.row("sb-tv-$i", ui.Box { style: if sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                            draw_icon(mut v, "ic", if is_ap { "airplayvideo" } else { "tv" }, 13.0, if sel { p.accent } else { p.sub })
+                            v.text("tx", trunc_label(d.name, 19u64), if sel { s.sb_label_sel } else { s.sb_label })
+                        })
+                        v.rect("dt", ui.Box { style: dot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                    })
+                    v.on_click(Msg.SelectTv { ip: d.ip.clone(), name: d.name.clone(), port: d.port, proto: d.protocol.clone(), busy: d.busy, status: d.status.clone() })
+                }
+
+                // AirPlay / Apple TV
+                let ap_sel = st.target_proto == "airplay" && st.target_ip == "airplay"
+                v.row("sb-ap", ui.Box { style: if ap_sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "airplayvideo", 13.0, if ap_sel { p.accent } else { p.sub })
+                        v.text("tx", "AirPlay", if ap_sel { s.sb_label_sel } else { s.sb_label })
+                    })
+                    if ap_sel {
+                        draw_icon(mut v, "ck", "checkmark", 10.5, p.accent)
+                    }
+                })
+                v.on_click(Msg.SelectAirPlay)
+            })
+        })
+
+        // Sidebar footer: live engine status + Dark/Light appearance switch
+        v.rect("sb-fsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.col("sb-foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 9.0 }, { mut v =>
+            v.row("sb-stat", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                v.row("sb-stl", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                    let dot = if st.cast_active { s.dot_accent } else if st.daemon_online { s.dot_green } else { s.dot_muted }
+                    v.rect("st-d", ui.Box { style: dot, w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 } })
+                    let txt = if st.dl_bps > 0u64 {
+                        "↓ ${torr_app.ipc.fmt_speed(st.dl_bps)}"
+                    } else if st.cast_active {
+                        "Casting to TV"
+                    } else if st.daemon_online {
+                        "Ready"
+                    } else {
+                        "Starting engine..."
+                    }
+                    v.text("st-t", txt, if st.dl_bps > 0u64 { s.speed_txt } else { s.muted_txt })
+                })
+                v.row("sb-dir", ui.Box { style: s.toolbar_icon_btn, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                    draw_icon(mut v, "di", "folder", 12.5, p.sub)
+                })
+                v.on_click(Msg.OpenDownloadsFolder)
+            })
+
+            // Classic macOS Appearance Segmented Control (Dark | Light)
+            v.row("theme-seg", ui.Box { style: s.sb_seg_wrap, w: .Fill, h: .Hug, align: .Center, gap: 2.0 }, { mut v =>
+                v.row("th-dark", ui.Box { style: if !st.is_light { s.sb_seg_on } else { s.sb_seg_off }, w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 5.0 }, { mut v =>
+                    draw_icon(mut v, "ic", "moon.fill", 11.0, if !st.is_light { p.accent_text } else { p.muted })
+                    v.text("t", "Dark", if !st.is_light { s.label } else { s.muted_txt })
+                })
+                v.on_click(Msg.SetTheme { is_light: false })
+
+                v.row("th-light", ui.Box { style: if st.is_light { s.sb_seg_on } else { s.sb_seg_off }, w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 5.0 }, { mut v =>
+                    draw_icon(mut v, "ic", "sun.max.fill", 11.5, if st.is_light { p.amber } else { p.muted })
+                    v.text("t", "Light", if st.is_light { s.label } else { s.muted_txt })
+                })
+                v.on_click(Msg.SetTheme { is_light: true })
+            })
+        })
+    })
+}
+
+// ============================================================================
+// Content Toolbar (Unified 52pt macOS Toolbar)
+// ============================================================================
+
+priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let is_airplay_target = st.target_proto == "airplay"
+    let is_busy = !st.busy_action.is_empty()
+    let out_label = if is_tv { trunc_label(st.target_name, 18u64) } else { "This Mac" }
+    let left_pad: f32 = if st.sidebar_open { 18.0 } else { 78.0 }
+
+    v.row("toolbar", ui.Box {
+        style: s.toolbar,
+        w: .Fill,
+        h: .Fixed { pt: TOOLBAR_HEIGHT },
+        align: .Center,
+        justify: .SpaceBetween,
+        gap: 12.0,
+        pad: ui.Insets { left: left_pad, top: 0.0, right: 16.0, bottom: 0.0 },
+    }, { mut v =>
+        // Left: restore sidebar button (if hidden) + view title
+        v.row("tb-l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+            if !st.sidebar_open {
+                v.row("tb-sb", ui.Box { style: s.toolbar_icon_btn, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                    draw_icon(mut v, "ic", "sidebar.left", 14.0, p.sub)
+                })
+                v.on_click(Msg.ToggleSidebar)
+                draw_opul_icon(st, mut v, "tb-logo", 20.0)
+            }
+            v.text("tb-title", nav_title(st.nav, st.kind_filter), s.view_title)
+            if is_busy {
+                v.row("tb-busy", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                    draw_spinner(mut v, "sp", 12.0, p.accent, st.reduce_motion)
+                    v.text("bt", st.busy_action, s.muted_txt)
+                })
+            }
+        })
+
+        // Right: inline filter field + Add Link + Cmd+K + Output Target pill
+        v.row("tb-r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            // Inline Filter box
+            v.row("tb-search-wrap", ui.Box { w: .Fixed { pt: 176.0 }, h: .Hug, align: .Center, gap: 4.0 }, { mut v =>
+                v.text_field("tb-search", "Filter...", st.search_field, ui.FieldSpec {
+                    w: .Fill, h: .Fixed { pt: 29.0 }, style: s.search_input,
+                }, { move ch => Msg.SearchEdit { change: move ch } })
+                if !st.search_field.value.is_empty() {
+                    v.row("tb-sclear", ui.Box { style: s.toolbar_icon_btn, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                        draw_icon(mut v, "ic", "xmark.circle.fill", 12.0, p.muted)
+                    })
+                    v.on_click(Msg.ClearSearch)
+                }
+            })
+
+            // Toggle Add Magnet/File bar
+            v.row("tb-add", ui.Box { style: if st.show_add_bar { s.toolbar_pill_tv } else { s.toolbar_pill }, w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                draw_icon(mut v, "ic", "plus", 12.0, if st.show_add_bar { p.accent_text } else { p.sub })
+                v.text("tx", "Add", s.btn_txt)
+            })
+            v.on_click(Msg.ToggleAddBar)
+
+            // Cmd+K Quick Jump
+            v.row("cmdk-btn", ui.Box { style: s.toolbar_pill, w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                draw_icon(mut v, "ic", "magnifyingglass", 11.5, p.sub)
+                v.text("k", "⌘K", s.muted_txt)
+            })
+            v.on_click(Msg.ToggleCmdK)
+
+            // Active Output Device Pill
+            v.row("out-pick", ui.Box { style: if is_tv { s.toolbar_pill_tv } else { s.toolbar_pill }, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                let out_ic = if is_airplay_target { "airplayvideo" } else if is_tv { "tv" } else { "laptopcomputer" }
+                draw_icon(mut v, "ic", out_ic, 12.5, if is_tv { p.accent_text } else { p.sub })
+                v.text("nm", out_label, s.btn_txt)
+                if st.cast_active && is_tv && (st.cast_device == st.target_name || (st.cast_airplay && is_airplay_target)) {
+                    v.rect("lv", ui.Box { style: s.dot_accent, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                }
+                draw_icon(mut v, "ch", "chevron.down", 9.5, p.muted)
+            })
+            v.on_click(Msg.ToggleOutputMenu)
+        })
+    })
+}
+
+// ============================================================================
+// Permission Banner, Quick-Add Strip, Continue Watching
+// ============================================================================
+
+priv fn draw_perm_banner(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if !(st.local_net_denied && !st.perm_dismissed && !st.cast_active) { return }
+    let perm_stale = st.perm_opened_settings && st.perm_denied_polls >= 4u64
+    let perm_title = if perm_stale {
+        "Still blocked by macOS Local Network?"
+    } else if st.perm_opened_settings {
+        "Waiting for Local Network access"
+    } else {
+        "Local Network access needed"
+    }
+    let perm_sub = if perm_stale {
+        "Remove and re-add Opul in Local Network, then relaunch."
+    } else if st.perm_opened_settings {
+        "Switch on Opul in System Settings > Privacy & Security > Local Network."
+    } else {
+        "Allow Opul in System Settings to discover and cast to TVs on your Wi-Fi."
+    }
+    v.row("perm-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 0.0 } }, { mut v =>
+        v.row("perm-banner", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+            v.row("perm-l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                draw_icon(mut v, "ic", "exclamationmark.triangle.fill", 15.0, p.amber)
+                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                    v.text("t", perm_title, s.label)
+                    v.text("s", perm_sub, s.sub_txt)
+                })
+            })
+            v.row("perm-r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                if st.perm_opened_settings {
+                    v.button_styled("rl", "Relaunch", s.btn_sm, Msg.RelaunchApp)
+                }
+                v.button_styled("btn", "Open Settings", s.btn_sm, Msg.OpenLocalNetSettings)
+                v.row("x", ui.Box { style: s.toolbar_icon_btn, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                    draw_icon(mut v, "xi", "xmark", 10.5, p.muted)
+                })
+                v.on_click(Msg.DismissPermBanner)
+            })
+        })
+    })
+}
+
+priv fn draw_add_bar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let is_busy = !st.busy_action.is_empty()
+    v.row("add-bar-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 22.0, top: 14.0, right: 22.0, bottom: 4.0 } }, { mut v =>
+        v.row("add-bar", ui.Box { style: s.card, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.text_field("src-in", "Paste a magnet link, info hash, or drop a .torrent...", st.input_field, ui.FieldSpec {
+                w: .Fill, h: .Fixed { pt: 34.0 }, style: s.input,
+            }, { move ch => Msg.FieldEdit { change: move ch } })
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.WatchInput)
+
+            v.row("go-btn", ui.Box { style: s.btn_primary, w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, gap: 6.0 }, { mut v =>
+                if is_busy {
+                    draw_spinner(mut v, "sp", 12.5, p.on_accent, st.reduce_motion)
+                } else {
+                    draw_icon(mut v, "ic", if is_tv { "tv" } else { "arrow.down" }, 12.0, p.on_accent)
+                }
+                v.text("t", if is_tv { "Cast" } else { "Add" }, s.on_accent_label)
+            })
+            v.on_click(Msg.WatchInput)
+
+            v.button_styled("ab-paste", "Paste", s.btn_sm, Msg.PasteAndWatch)
+            v.button_styled("ab-file", "Open File...", s.btn_sm, Msg.OpenFilePicker)
+        })
+    })
+}
+
+priv fn draw_continue_watching(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if st.cast_active || !st.last_cast.available || st.last_cast.title.is_empty() { return }
+    v.row("cw-card", ui.Box { style: s.card, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 11.0 }, { mut v =>
+            draw_icon(mut v, "ic", "play.circle.fill", 22.0, p.accent)
+            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.5 }, { mut v =>
+                v.text("k", "CONTINUE WATCHING", s.sb_section)
+                v.text("t", trunc_label(st.last_cast.title, 56u64), s.h2)
+                let dur_s = if st.last_cast.duration > 1.0 { " / ${torr_app.ipc.fmt_clock(st.last_cast.duration)}" } else { "" }
+                let dev_s = if st.last_cast.device_name.is_empty() { "" } else { " · ${st.last_cast.device_name}" }
+                v.text("m", "${torr_app.ipc.fmt_clock(st.last_cast.current_time)}$dur_s$dev_s", s.sub_txt)
+            })
+        })
+        v.button_styled("btn", "Resume", s.btn_sm_primary, Msg.ResumeLastCast)
+    })
+}
+
+priv fn draw_busy_tv_notice(st: AppState, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    if !(is_tv && st.target_proto != "airplay" && st.target_busy && !is_our_cast_target(st)) { return }
+    v.row("busy-note", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+        let desc = if st.target_status.is_empty() { "${st.target_name} is currently in use." } else { "${st.target_name}: ${st.target_status}" }
+        v.text("t", desc, s.amber_txt)
+        v.button_styled("b", if st.allow_busy_tv { "Will switch TV" } else { "Play anyway" }, s.btn_sm, Msg.ToggleAllowBusy)
+    })
+}
+
+// ============================================================================
+// Main Content: Transfers & Library (Grouped macOS Inset List)
+// ============================================================================
+
+priv fn draw_empty_state(
+    st: AppState,
+    p: Palette,
+    s: UiStyles,
+    title: str,
+    subtitle: str,
+    has_filter: bool,
+    is_library: bool,
+    mut v: ui.View<Msg>,
+) {
+    v.col("empty-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(28.0, 24.0), gap: 14.0 }, { mut v =>
+        if !is_library {
+            v.col("empty-cw", ui.Box { w: .Fill, max_w: 520.0, h: .Hug }, { mut v =>
+                draw_continue_watching(st, p, s, mut v)
+            })
+        }
+        v.col("empty-box", ui.Box { style: s.empty_card, w: .Fixed { pt: 520.0 }, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
+            draw_opul_icon(st, mut v, "empty-logo", 60.0)
+            v.col("ec", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                v.text("t", title, s.h1_center)
+                v.text("s", subtitle, s.sub_center)
+            })
+            if !has_filter && !is_library {
+                let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+                let is_busy = !st.busy_action.is_empty()
+                v.row("empty-in-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                    v.text_field("empty-in", "Paste a magnet link or info hash...", st.input_field, ui.FieldSpec {
+                        w: .Fill, h: .Fixed { pt: 36.0 }, style: s.input,
+                    }, { move ch => Msg.FieldEdit { change: move ch } })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.WatchInput)
+                    v.row("empty-go", ui.Box { style: s.btn_primary, w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center, gap: 6.0 }, { mut v =>
+                        if is_busy {
+                            draw_spinner(mut v, "sp", 12.5, p.on_accent, st.reduce_motion)
+                        } else {
+                            draw_icon(mut v, "ic", if is_tv { "tv" } else { "arrow.down" }, 12.0, p.on_accent)
+                        }
+                        v.text("t", if is_tv { "Cast" } else { "Add" }, s.on_accent_label)
+                    })
+                    v.on_click(Msg.WatchInput)
+                })
+            }
+            v.row("ea", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                if has_filter {
+                    v.button_styled("clr", "Reset Filter", s.btn_sm_primary, Msg.ClearSearch)
+                } else if is_library {
+                    v.row("eo", ui.Box { style: s.btn_secondary, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "folder", 12.5, p.sub)
+                        v.text("tx", "Open Downloads Folder", s.btn_txt)
+                    })
+                    v.on_click(Msg.OpenDownloadsFolder)
+                } else {
+                    v.row("ep", ui.Box { style: s.btn_secondary, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "doc.on.clipboard", 12.5, p.sub)
+                        v.text("tx", "Paste from Clipboard", s.btn_txt)
+                    })
+                    v.on_click(Msg.PasteAndWatch)
+
+                    v.row("ef", ui.Box { style: s.btn_secondary, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "folder", 12.5, p.sub)
+                        v.text("tx", "Open File or Torrent...", s.btn_txt)
+                    })
+                    v.on_click(Msg.OpenFilePicker)
+                }
+            })
+        })
+    })
+}
+
+priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let q_low = torr_app.ipc.ascii_lower(st.search_field.value.trim())
+    let only_ip = st.nav == NavView.InProgress
+
+    // Collect matching indices once
+    let idxs: Vec<u64> = []
+    for i in 0u64..st.transfers.len() {
+        let t = st.transfers[i]
+        if only_ip && !is_transfer_in_progress(t) { continue }
+        if !matches_kind_filter(st.kind_filter, t.content_kind) { continue }
+        if !transfer_matches_search(q_low, t) { continue }
+        idxs.push(i)
+    }
+
+    if idxs.is_empty() {
+        let has_filter = !q_low.is_empty() || st.kind_filter != KindFilter.All
+        let title = if has_filter {
+            "No matching downloads"
+        } else if only_ip {
+            "Nothing downloading right now"
+        } else {
+            "Ready for downloads"
+        }
+        let sub = if has_filter {
+            "Try clearing the filter or switching categories in the sidebar."
+        } else {
+            "Paste a magnet link, open a file, or drop a .torrent anywhere in this window."
+        }
+        draw_empty_state(st, p, s, title, sub, has_filter, false, mut v)
+        return
+    }
+
+    v.scroll("main-scroll", ui.Box {
+        style: s.scroll,
+        w: .Fill,
+        h: .Fill,
+        pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 20.0 },
+        gap: 12.0,
+    }, { mut v =>
+        draw_busy_tv_notice(st, s, mut v)
+        draw_continue_watching(st, p, s, mut v)
+
+        v.col("tr-well", ui.Box { style: s.group_well, w: .Fill, h: .Hug }, { mut v =>
+            for k in 0u64..idxs.len() {
+                let idx = idxs[k]
+                let t = st.transfers[idx]
+                let done = t.state == "seeding" || t.progress_pct >= 99.9
+                let resolving = t.state == "resolving" || t.content_kind == "resolving"
+                let pct = if t.progress_pct < 0.0 { 0.0 } else if t.progress_pct > 100.0 { 100.0 } else { t.progress_pct }
+                let badge = kind_badge_text(t.content_kind, t.format_label, t.file_count)
+                let status_txt = if t.paused {
+                    "Paused · ${torr_app.ipc.format_f64_1(pct)}%"
+                } else if done {
+                    "${kind_done_verb(t.content_kind)} · ${torr_app.ipc.fmt_size(t.total_bytes)}"
+                } else if resolving {
+                    "Finding peers..."
+                } else if t.download_bps > 0u64 {
+                    let eta_s = fmt_eta(t.eta_secs)
+                    if eta_s.is_empty() {
+                        "${torr_app.ipc.format_f64_1(pct)}% · ${torr_app.ipc.fmt_speed(t.download_bps)} · ${torr_app.ipc.fmt_size(t.total_bytes)}"
+                    } else {
+                        "${torr_app.ipc.format_f64_1(pct)}% · ${torr_app.ipc.fmt_speed(t.download_bps)} · $eta_s"
+                    }
+                } else {
+                    "Connecting · ${torr_app.ipc.format_f64_1(pct)}%"
+                }
+
+                if k > 0u64 {
+                    v.rect("sep-${t.info_hash}", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+
+                v.row("tr-${t.info_hash}", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                        draw_kind_badge_icon(mut v, "ki", t.content_kind, p, s)
+                        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, { mut v =>
+                            v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                                v.text("nm", trunc_label(t.name, 62u64), s.h2)
+                                if !badge.is_empty() {
+                                    v.row("bp", ui.Box { style: s.badge_pill, w: .Hug, h: .Hug, align: .Center }, { mut v =>
+                                        v.text("bt", badge, s.badge_txt)
+                                    })
+                                }
+                            })
+                            v.row("sub", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                                v.text("st", status_txt, if done { s.green_txt } else { s.mono_time })
+                            })
+                            if !done {
+                                draw_fluid_progress(mut v, "pg", pct, done, s)
+                            }
+                        })
+                    })
+
+                    v.row("act", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                        if st.confirm_remove == t.info_hash {
+                            v.button_styled("rk", "Keep Files", s.btn_sm, Msg.ConfirmRemove { hash: t.info_hash.clone(), delete_files: false })
+                            v.button_styled("rd", "Move to Trash", s.btn_sm_danger, Msg.ConfirmRemove { hash: t.info_hash.clone(), delete_files: true })
+                            v.button_styled("rc", "Cancel", s.btn_sm, Msg.CancelRemove)
+                        } else {
+                            if !resolving {
+                                if t.content_kind == "video" {
+                                    let play_lbl = if is_tv { "Cast" } else { "Watch" }
+                                    v.button_styled("p", play_lbl, s.btn_sm_primary, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                } else if t.content_kind == "audio" {
+                                    let play_lbl = if is_tv { "Cast" } else { "Listen" }
+                                    v.button_styled("p", play_lbl, s.btn_sm_primary, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                } else if t.content_kind == "book" && done {
+                                    v.button_styled("p", "Read", s.btn_sm_primary, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                } else if t.content_kind == "comic" && done && (t.format_label == "CBZ" || t.format_label == "CBR" || t.format_label == "CB7") {
+                                    v.button_styled("p", "Read", s.btn_sm_primary, Msg.WatchTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() })
+                                }
+                                if !t.output_folder.is_empty() {
+                                    let is_primary_folder = (t.content_kind == "files") || (t.content_kind == "comic" && !(done && (t.format_label == "CBZ" || t.format_label == "CBR" || t.format_label == "CB7"))) || (t.content_kind == "book" && !done)
+                                    let flbl = if is_primary_folder { "Reveal" } else { "Finder" }
+                                    let fstyle = if is_primary_folder && done { s.btn_sm_primary } else { s.btn_sm }
+                                    v.button_styled("fd", flbl, fstyle, Msg.RevealPath { path: t.output_folder.clone(), select_file: true })
+                                }
+                            }
+                            v.button_styled("ps", if t.paused { "Resume" } else { "Pause" }, s.btn_sm, Msg.TogglePause { hash: t.info_hash.clone(), paused: t.paused })
+                            v.button_styled("rm", "Remove", s.btn_sm, Msg.AskRemove { hash: t.info_hash.clone() })
+                        }
+                    })
+                })
+            }
+        })
+    })
+}
+
+priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let q_low = torr_app.ipc.ascii_lower(st.search_field.value.trim())
+
+    let idxs: Vec<u64> = []
+    for i in 0u64..st.library.len() {
+        let it = st.library[i]
+        if !matches_kind_filter(st.kind_filter, it.content_kind) { continue }
+        if !library_matches_search(q_low, it) { continue }
+        idxs.push(i)
+    }
+
+    if idxs.is_empty() {
+        let has_filter = !q_low.is_empty() || st.kind_filter != KindFilter.All
+        let title = if has_filter { "No matching library items" } else { "Your library is empty" }
+        let sub = if has_filter {
+            "Try a different search term or pick All Media in the sidebar."
+        } else {
+            "Completed movies, albums, books, comics, and archives will appear here."
+        }
+        draw_empty_state(st, p, s, title, sub, has_filter, true, mut v)
+        return
+    }
+
+    v.scroll("lib-scroll", ui.Box {
+        style: s.scroll,
+        w: .Fill,
+        h: .Fill,
+        pad: ui.Insets { left: 22.0, top: 14.0, right: 22.0, bottom: 20.0 },
+        gap: 12.0,
+    }, { mut v =>
+        draw_busy_tv_notice(st, s, mut v)
+        v.row("lib-meta-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }, { mut v =>
+            v.text("ct", "${idxs.len()} item(s)", s.muted_txt)
+            v.row("op", ui.Box { style: s.toolbar_pill, w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                draw_icon(mut v, "ic", "folder", 12.0, p.sub)
+                v.text("tx", "Open Folder", s.btn_txt)
+            })
+            v.on_click(Msg.OpenDownloadsFolder)
+        })
+
+        v.col("lib-well", ui.Box { style: s.group_well, w: .Fill, h: .Hug }, { mut v =>
+            for k in 0u64..idxs.len() {
+                let idx = idxs[k]
+                let item = st.library[idx]
+                let badge = kind_badge_text(item.content_kind, item.format_label, item.file_count)
+                let size_str = if item.completed {
+                    torr_app.ipc.fmt_size(item.total_bytes)
+                } else {
+                    "Incomplete (${torr_app.ipc.fmt_size(item.downloaded_bytes)} / ${torr_app.ipc.fmt_size(item.total_bytes)})"
+                }
+                let meta_line = if badge.is_empty() { size_str } else { "$size_str · $badge" }
+                let act_lbl = if item.content_kind == "video" {
+                    if is_tv { "Cast" } else { "Watch" }
+                } else if item.content_kind == "audio" {
+                    if is_tv { "Cast" } else { "Listen" }
+                } else if item.content_kind == "book" {
+                    "Read"
+                } else if item.content_kind == "comic" && !item.main_file.is_empty() {
+                    "Read"
+                } else {
+                    "Open"
+                }
+
+                if k > 0u64 {
+                    v.rect("lsep-$idx", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+
+                v.row("li-$idx", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                        draw_kind_badge_icon(mut v, "ki", item.content_kind, p, s)
+                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                            v.row("nr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                                v.text("n", trunc_label(item.name, 60u64), s.h2)
+                                if item.pinned {
+                                    draw_icon(mut v, "pi", "pin.fill", 10.5, p.accent_text)
+                                }
+                            })
+                            v.text("s", meta_line, s.muted_txt)
+                        })
+                    })
+                    v.row("r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                        if !item.dir.is_empty() {
+                            v.button_styled("pin", if item.pinned { "Pinned" } else { "Pin" }, if item.pinned { s.btn_sm_active } else { s.btn_sm }, Msg.TogglePinLibrary { dir: item.dir.clone(), pinned: !item.pinned })
+                        }
+                        if act_lbl != "Open" && (!item.main_file.is_empty() || !item.dir.is_empty()) {
+                            let reveal_p = if !item.main_file.is_empty() { item.main_file.clone() } else { item.dir.clone() }
+                            v.button_styled("fd", "Finder", s.btn_sm, Msg.RevealPath { path: move reveal_p, select_file: true })
+                        }
+                        v.button_styled("w", act_lbl, s.btn_sm_primary, Msg.WatchLibrary { hash: item.info_hash.clone(), file_path: item.main_file.clone(), dir_path: item.dir.clone(), content_kind: item.content_kind.clone() })
+                    })
+                })
+            }
+        })
+    })
+}
+
+// ============================================================================
+// Bottom Cast Remote Dock + GPU Timeline Scrubber
+// ============================================================================
+
+priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if !st.cast_active { return }
+    v.rect("rem-sep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+    v.col("rem-dock", ui.Box { style: s.remote_dock, w: .Fill, h: .Hug, gap: 8.0 }, { mut v =>
+        if st.cast_duration > 1.0 {
+            let vp_w = v.vp().w
+            let side_w: f32 = if st.sidebar_open { SIDEBAR_WIDTH + 1.0 } else { 0.0 }
+            let raw_w = vp_w - side_w - 156.0
+            let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
+            let dur_f = st.cast_duration
+            let disp_time = if st.scrub_dragging { st.scrub_hover_secs } else { st.cast_time }
+            let disp_ratio = ui.clamp01((disp_time / dur_f).to_f32())
+            let buf_r0 = ui.clamp01((st.cast_hls_base / dur_f).to_f32())
+            let buf_r1 = ui.clamp01((if st.cast_hls_end > st.cast_hls_base { st.cast_hls_end / dur_f } else { disp_time / dur_f }).to_f32())
+            let thumb_sz: f32 = if st.scrub_dragging { 14.0 } else if st.scrub_hovering { 13.0 } else { 11.0 }
+            let track_h: f32 = if st.scrub_hovering || st.scrub_dragging { 6.0 } else { 4.0 }
+            let travel = if scrub_w > thumb_sz { scrub_w - thumb_sz } else { 1.0 }
+            let thumb_x = travel * disp_ratio
+            let fill_w = if disp_ratio > 0.0 { thumb_x + thumb_sz * 0.5 } else { 0.0 }
+            let buf_left = scrub_w * buf_r0
+            let buf_w = if buf_r1 > buf_r0 { scrub_w * (buf_r1 - buf_r0) } else { 0.0 }
+            let hover_x_local = travel * st.scrub_hover_ratio + thumb_sz * 0.5
+
+            v.row("rem-scrub-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                v.text("rem-t0", torr_app.ipc.fmt_clock(disp_time), s.mono_time)
+                v.stack("rem-scrub", ui.Box { w: .Fixed { pt: scrub_w }, h: .Fixed { pt: 26.0 } }, { mut v =>
+                    v.stack("scrub-vis", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                        v.decorative()
+                        v.row("scrub-tr-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, { mut v =>
+                            v.stack("scrub-tr", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: s.scrub_track }, { mut v =>
+                                if buf_w > 2.0 {
+                                    v.row("scrub-buf-pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: buf_left, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                        v.rect("scrub-buf", ui.Box { w: .Fixed { pt: buf_w }, h: .Fill, style: s.scrub_buf })
+                                    })
+                                }
+                                if fill_w > 0.5 {
+                                    v.rect("scrub-fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: s.scrub_fill })
+                                }
+                                if !st.cast_chapters.is_empty() {
+                                    for ci in 0u64..st.cast_chapters.len() {
+                                        let cs = st.cast_chapters[ci].start
+                                        if cs > 2.0 && cs < dur_f - 2.0 {
+                                            let cx = scrub_w * ui.clamp01((cs / dur_f).to_f32())
+                                            v.row("ch-tk-$ci", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                                v.rect("ch-b-$ci", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: s.scrub_notch })
+                                            })
+                                        }
+                                    }
+                                }
+                            })
+                        })
+                        if st.scrub_hovering && !st.scrub_dragging {
+                            let hx = if hover_x_local > 1.0 { hover_x_local - 1.0 } else { 0.0 }
+                            v.row("scrub-tick-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: hx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                v.rect("scrub-tick", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 11.0 }, style: s.scrub_tick })
+                            })
+                        }
+                        let thumb_st = v.style(ui.Style {
+                            corners: .Circle,
+                            bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
+                            border: .Some(ui.Color.from_rgb(0x000000u32, if p.is_light { 0.22 } else { 0.35 })),
+                            border_w: 1.0,
+                            shadow_blur: 5.0,
+                            shadow_dy: 1.5,
+                            shadow_alpha: 0.32,
+                        })
+                        v.row("scrub-th-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                            v.rect("scrub-th", ui.Box { w: .Fixed { pt: thumb_sz }, h: .Fixed { pt: thumb_sz }, style: thumb_st })
+                        })
+                    })
+
+                    v.rect("scrub-hit", ui.Box { w: .Fill, h: .Fill, style: s.clear_hit })
+                    v.on_input({ move ev =>
+                        let span = if ev.rect.w > 14.0 { ev.rect.w - 14.0 } else { 1.0 }
+                        let r = ui.clamp01((ev.x - 7.0) / span)
+                        let secs = r.to_f64() * dur_f
+                        match ev.kind {
+                            .Move => ui.Reply.Send(Msg.ScrubMove { secs, ratio: r, tx: ev.rect.x, ty: ev.rect.y, tw: ev.rect.w }),
+                            .Leave => ui.Reply.Send(Msg.ScrubLeave),
+                            .Down { button, clicks: _ } => {
+                                if button is .Left {
+                                    ui.Reply.Send(Msg.ScrubDown { secs, ratio: r, tx: ev.rect.x, ty: ev.rect.y, tw: ev.rect.w })
+                                } else {
+                                    ui.Reply.Pass
+                                }
+                            },
+                            .Up { button } => {
+                                if button is .Left {
+                                    ui.Reply.Send(Msg.ScrubUp { secs, ratio: r })
+                                } else {
+                                    ui.Reply.Pass
+                                }
+                            },
+                            .Cancel => ui.Reply.Send(Msg.ScrubCancel),
+                            .Key { key, repeat: _ } => {
+                                match key {
+                                    .Left => ui.Reply.Send(Msg.CastSeekDelta { delta: -5.0 }),
+                                    .Right => ui.Reply.Send(Msg.CastSeekDelta { delta: 5.0 }),
+                                    .Home => ui.Reply.Send(Msg.CastControl { action: "seek", val: 0.0 }),
+                                    .End => ui.Reply.Send(Msg.CastControl { action: "seek", val: dur_f }),
+                                    _ => ui.Reply.Pass,
+                                }
+                            },
+                            _ => ui.Reply.Pass,
+                        }
+                    })
+                })
+                v.text("rem-t1", torr_app.ipc.fmt_clock(st.cast_duration), s.mono_time)
+            })
+        }
+
+        v.row("rem-bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+            v.row("rem-l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                draw_icon(mut v, "ic", if st.cast_airplay { "airplayvideo" } else { "tv.fill" }, 15.0, p.accent)
+                v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                    v.text("t", trunc_label(st.cast_title, 48u64), s.label)
+                    let state_lbl = if st.busy_action == "Seeking..." { "Seeking..." } else if st.busy_action == "Switching audio..." { "Switching audio..." } else if st.cast_state == "PAUSED" { "Paused" } else if st.cast_state == "PREPARING" { "Connecting" } else if st.cast_state == "BUFFERING" { "Buffering" } else if st.cast_state == "PLAYING" { "Playing" } else { st.cast_state }
+                    let dev_lbl = if st.cast_airplay {
+                        if st.cast_airplay_ext { "AirPlay TV" } else { "AirPlay" }
+                    } else {
+                        st.cast_device.clone()
+                    }
+                    let sub_line = if st.cast_state == "PREPARING" {
+                        "$dev_lbl · Connecting..."
+                    } else if st.cast_state == "BUFFERING" && st.cast_time < 1.0 {
+                        "$dev_lbl · Buffering..."
+                    } else if st.cast_duration > 0.0 {
+                        "$dev_lbl · $state_lbl"
+                    } else {
+                        "$dev_lbl · $state_lbl · ${torr_app.ipc.fmt_clock(st.cast_time)}"
+                    }
+                    v.text("s", sub_line, s.muted_txt)
+                })
+            })
+            v.row("rem-r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                let seek_back = if st.cast_time > 30.0 { st.cast_time - 30.0 } else { 0.0 }
+                let seek_fwd = st.cast_time + 30.0
+                let paused = st.cast_state == "PAUSED"
+                v.button_styled("bk", "-30s", s.btn_sm, Msg.CastControl { action: "seek", val: seek_back })
+                v.button_styled("pp", if paused { "Play" } else { "Pause" }, s.btn_sm_primary, Msg.CastControl { action: if paused { "resume" } else { "pause" }, val: 0.0 })
+                v.button_styled("fw", "+30s", s.btn_sm, Msg.CastControl { action: "seek", val: seek_fwd })
+                if !st.cast_next_title.is_empty() {
+                    v.button_styled("nxt", "Next", s.btn_sm, Msg.CastPlayNext)
+                }
+                if st.cast_airplay {
+                    v.button_styled("ap", "AirPlay", s.btn_sm, Msg.OpenAirPlayPicker)
+                }
+                let has_51 = for ai in 0u64..st.cast_audio_tracks.len() {
+                    let ac = st.cast_audio_tracks[ai].codec
+                    if ac == "ac3" || ac == "eac3" || st.cast_audio_tracks[ai].channels > 2u64 {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                let show_tracks_btn = st.cast_sub_count > 0u64 || st.cast_audio_tracks.len() > 1u64 || has_51
+                if show_tracks_btn {
+                    let cc_lbl = if st.cast_active_sub > 0u64 { "CC On" } else if st.cast_sub_count > 0u64 { "CC" } else { "Audio" }
+                    v.button_styled("cc", cc_lbl, if st.cast_active_sub > 0u64 || st.cast_audio_passthrough { s.btn_sm_active } else { s.btn_sm }, Msg.ToggleCcMenu)
+                }
+                v.button_styled("stop", "Stop", s.btn_sm_danger, Msg.CastControl { action: "stop", val: 0.0 })
+            })
+        })
+    })
+}
+
+// ============================================================================
+// Overlays (Output Popover, Cmd+K Palette, Thumbnail Preview, CC/Audio, Drop, Toast)
+// ============================================================================
+
+priv fn draw_output_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
+    if !st.show_output_menu { return }
+    let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
+    let dy_pop: f32 = if anim { -5.0 } else { 0.0 }
+    let quick_t = ui.Transition.Curve(motion.SWIFT.enter)
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim) })
+    let pop_st = v.style(ui.Style {
+        overlay: true, blocks_input: true,
+        bg: .Some(p.popover), border: .Some(p.border_hi), border_w: 1.0,
+        radius: 11.0, corners: .Rounded, pad: ui.Insets.all(12.0),
+        shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: p.pop_shadow_a,
+        fade_enter: anim, fade_exit: anim, enter_dy: dy_pop,
+        animate: anim, transition: quick_t,
+    })
+
+    v.stack("tv-popover-layer", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseOutputMenu)
+        v.rect("tv-scrim", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseOutputMenu)
+        v.decorative()
+
+        v.col("tv-pop-pos", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 16.0, top: 56.0, right: 16.0, bottom: 16.0 } }, { mut v =>
+            v.row("tv-pop-row", ui.Box { w: .Fill, h: .Hug, justify: .End }, { mut v =>
+                v.col("tv-pop-panel", ui.Box { style: pop_st, w: .Fixed { pt: 304.0 }, h: .Hug, gap: 6.0 }, { mut v =>
+                    v.row("tp-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 2.0) }, { mut v =>
+                        v.text("t", "PLAYBACK TARGET", s.sb_section)
+                        v.row("ref", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                            if st.scanning_tvs {
+                                draw_spinner(mut v, "sp", 10.5, p.sub, st.reduce_motion)
+                            } else {
+                                draw_icon(mut v, "ri", "arrow.clockwise", 10.5, p.sub)
+                            }
+                            v.text("rt", if st.scanning_tvs { "Scanning" } else { "Refresh" }, s.muted_txt)
+                        })
+                        v.on_click(Msg.ScanDevices)
+                    })
+
+                    if st.local_net_denied && !st.cast_active {
+                        v.row("tp-perm", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.text("pt", "Local Network off", s.amber_txt)
+                            v.button_styled("pb", "Open Settings", s.btn_sm, Msg.OpenLocalNetSettings)
+                        })
+                    }
+
+                    v.row("tp-mac", ui.Box { style: if !is_tv { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                            draw_icon(mut v, "ic", "laptopcomputer", 14.0, if !is_tv { p.accent } else { p.sub })
+                            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                v.text("n", "This Mac", s.label)
+                                v.text("s", "Local player (IINA / VLC)", if !is_tv { s.sel_sub } else { s.muted_txt })
+                            })
+                        })
+                        if !is_tv { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                    })
+                    v.on_click(Msg.SelectMac)
+
+                    for i in 0u64..st.devices.len() {
+                        let d = st.devices[i]
+                        let sel = d.ip == st.target_ip
+                        let is_ap = d.protocol == "airplay"
+                        let is_our_tv = (st.cast_active && d.ip == st.cast_device_ip) || d.status.starts_with("Casting:") || d.status == "Default Media Receiver"
+                        let sub_lbl = if is_our_tv {
+                            if st.cast_state == "PAUSED" { "Paused here" } else if st.cast_state == "PREPARING" { "Connecting..." } else { "Playing here" }
+                        } else if is_ap {
+                            "AirPlay"
+                        } else if d.busy {
+                            if d.status.is_empty() { "In use" } else { trunc_label(d.status, 28u64) }
+                        } else {
+                            "Ready"
+                        }
+                        let sub_st = if is_our_tv { s.sel_sub } else if d.busy { s.amber_txt } else { s.green_txt }
+                        v.row("tp-tv-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                                draw_icon(mut v, "ic", if is_ap { "airplayvideo" } else { "tv" }, 14.0, if sel { p.accent } else { p.sub })
+                                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                    v.text("n", d.name, s.label)
+                                    v.text("s", sub_lbl, sub_st)
+                                })
+                            })
+                            if sel {
+                                draw_icon(mut v, "ck", "checkmark", 11.5, p.accent)
+                            } else {
+                                v.rect("dt", ui.Box { style: if d.busy && !is_our_tv { s.dot_amber } else { s.dot_green }, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                            }
+                        })
+                        v.on_click(Msg.SelectTv { ip: d.ip.clone(), name: d.name.clone(), port: d.port, proto: d.protocol.clone(), busy: d.busy, status: d.status.clone() })
+                    }
+
+                    let ap_generic_sel = st.target_proto == "airplay" && st.target_ip == "airplay"
+                    v.row("tp-ap", ui.Box { style: if ap_generic_sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                            draw_icon(mut v, "ic", "airplayvideo", 14.0, if ap_generic_sel { p.accent } else { p.sub })
+                            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                v.text("n", "AirPlay / Apple TV", s.label)
+                                v.text("s", "Choose via macOS AirPlay picker", if ap_generic_sel { s.sel_sub } else { s.muted_txt })
+                            })
+                        })
+                        if ap_generic_sel { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                    })
+                    v.on_click(Msg.SelectAirPlay)
+
+                    if is_tv && st.target_proto != "airplay" && st.target_busy && !is_our_cast_target(st) {
+                        v.row("tp-busy", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.text("bt", "${st.target_name} is busy", s.amber_txt)
+                            v.button_styled("bb", if st.allow_busy_tv { "Will switch" } else { "Play anyway" }, s.btn_sm, Msg.ToggleAllowBusy)
+                        })
+                    }
+                })
+            })
+        })
+    })
+}
+
+priv fn draw_cmdk_palette(st: AppState, rows: Vec<CmdKEntry>, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
+    if !st.cmdk_open { return }
+    let dy_pop: f32 = if anim { -6.0 } else { 0.0 }
+    let quick_t = ui.Transition.Curve(motion.SWIFT.enter)
+    let scrim_k = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim) })
+    let card_k = v.style(ui.Style {
+        overlay: true, blocks_input: true,
+        bg: .Some(p.popover), border: .Some(p.border_hi), border_w: 1.0,
+        radius: 13.0, corners: .Rounded, pad: ui.Insets.all(12.0),
+        shadow_blur: 28.0, shadow_dy: 12.0, shadow_alpha: p.pop_shadow_a,
+        fade_enter: anim, fade_exit: anim, enter_dy: dy_pop,
+        animate: anim, transition: quick_t,
+    })
+
+    v.stack("cmdk-layer", ui.Box { style: scrim_k, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCmdK)
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.CmdKMove { delta: -1i64 })
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.CmdKMove { delta: 1i64 })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.CmdKRunSelected)
+        v.rect("cmdk-scrim", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseCmdK)
+        v.decorative()
+
+        v.col("cmdk-pos", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 72.0, right: 20.0, bottom: 20.0 } }, { mut v =>
+            v.col("cmdk-card", ui.Box { style: card_k, w: .Fixed { pt: 510.0 }, h: .Hug, gap: 8.0 }, { mut v =>
+                v.row("cmdk-in-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+                    draw_icon(mut v, "si", "magnifyingglass", 14.0, p.sub)
+                    v.text_field("cmdk-in", "Search library, downloads, TVs, or actions...", st.cmdk_field, ui.FieldSpec {
+                        w: .Fill, h: .Fixed { pt: 34.0 }, style: s.input,
+                    }, { move ch => Msg.CmdKFieldEdit { change: move ch } })
+                    v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.CmdKMove { delta: -1i64 })
+                    v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.CmdKMove { delta: 1i64 })
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.CmdKRunSelected)
+                    v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCmdK)
+                })
+
+                if rows.is_empty() {
+                    v.row("cmdk-empty", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets.xy(8.0, 16.0) }, { mut v =>
+                        v.text("et", "No matching items or actions", s.muted_txt)
+                    })
+                } else {
+                    v.col("cmdk-list", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
+                        for i in 0u64..rows.len() {
+                            let row = rows[i]
+                            let sel = i == st.cmdk_selected
+                            v.row("ck-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+                                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                                    draw_icon(mut v, "ic", row.icon, 13.5, if sel { p.accent } else { p.sub })
+                                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                        v.text("t", trunc_label(row.title, 44u64), s.label)
+                                        v.text("s", trunc_label(row.subtitle, 54u64), if sel { s.sel_sub } else { s.muted_txt })
+                                    })
+                                })
+                                if sel {
+                                    draw_icon(mut v, "ret", "return", 11.0, p.accent)
+                                }
+                            })
+                            v.on_click(Msg.CmdKRunIdx { idx: i })
+                        }
+                    })
+                }
+            })
+        })
+    })
+}
+
+priv fn draw_thumb_preview(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if !(st.cast_active && st.cast_duration > 1.0 && (st.scrub_hovering || st.scrub_dragging) && !st.cmdk_open && !st.show_output_menu && !st.show_cc_menu) { return }
+    let vp = v.vp()
+    let card_w: f32 = 168.0
+    let card_h: f32 = 116.0
+    let ptr_x = st.scrub_track_x + st.scrub_hover_ratio * (if st.scrub_track_w > 14.0 { st.scrub_track_w - 14.0 } else { 1.0 }) + 7.0
+    let raw_left = ptr_x - card_w * 0.5
+    let max_left = if vp.w > card_w + 14.0 { vp.w - card_w - 14.0 } else { 14.0 }
+    let left_pt = if raw_left < 14.0 { 14.0 } else if raw_left > max_left { max_left } else { raw_left }
+    let raw_top = if st.scrub_track_y > card_h + 10.0 { st.scrub_track_y - card_h - 10.0 } else { vp.h - card_h - 104.0 }
+    let top_pt = if raw_top < 12.0 { 12.0 } else { raw_top }
+
+    let thumb_layer_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    let thumb_card_st = v.style(ui.Style {
+        overlay: true, blocks_input: false,
+        bg: .Some(p.popover),
+        border: .Some(p.border_hi), border_w: 1.0,
+        radius: 9.0, corners: .Rounded,
+        pad: ui.Insets.all(4.0),
+        shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: p.pop_shadow_a,
+    })
+    let frame_box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x111113u32, 1.0)),
+        radius: 6.0, corners: .Rounded,
+        clip_children: true,
+    })
+    let ts_txt_st = v.style(ui.Style {
+        color: .Some(p.text),
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO },
+        text_trim: .Cap,
+    })
+    let jump_txt_st = v.style(ui.Style {
+        color: .Some(p.accent_text),
+        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD },
+        text_trim: .Cap,
+    })
+    let outside_buf = st.cast_hls_end > 1.0 && (st.scrub_hover_secs < st.cast_hls_base || st.scrub_hover_secs > st.cast_hls_end)
+
+    v.col("thumb-preview-layer", ui.Box {
+        style: thumb_layer_st, w: .Fill, h: .Fill,
+        pad: ui.Insets { left: left_pt, top: top_pt, right: 0.0, bottom: 0.0 },
+    }, { mut v =>
+        v.decorative()
+        v.col("thumb-card", ui.Box { style: thumb_card_st, w: .Fixed { pt: card_w }, h: .Hug, align: .Center, gap: 4.0 }, { mut v =>
+            v.stack("thumb-frame", ui.Box { style: frame_box_st, w: .Fixed { pt: 160.0 }, h: .Fixed { pt: 90.0 } }, { mut v =>
+                if !st.thumb_img_id.is_none() && st.thumb_has_frame && !st.thumb_unbuffered {
+                    v.image_styled("thumb-img", ui.Size { w: 160.0, h: 90.0 }, st.thumb_img_id, frame_box_st)
+                } else if st.thumb_unbuffered {
+                    v.col("thumb-unbuf", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }, { mut v =>
+                        draw_icon(mut v, "ic", "bolt.fill", 14.0, p.accent)
+                        v.text("t", "Click to jump", s.muted_txt)
+                    })
+                } else {
+                    v.col("thumb-load", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+                        draw_spinner(mut v, "sp", 14.0, p.sub, st.reduce_motion)
+                    })
+                }
+            })
+            v.row("thumb-meta", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(4.0, 1.0) }, { mut v =>
+                v.text("ts", torr_app.ipc.fmt_clock(st.scrub_hover_secs), ts_txt_st)
+                if outside_buf && st.cast_streaming {
+                    v.text("jmp", "Stream", jump_txt_st)
+                }
+            })
+            if !st.cast_chapters.is_empty() {
+                let hov_ch = ""
+                for ci in 0u64..st.cast_chapters.len() {
+                    if st.scrub_hover_secs >= st.cast_chapters[ci].start {
+                        hov_ch = st.cast_chapters[ci].title.clone()
+                    }
+                }
+                if !hov_ch.is_empty() {
+                    v.text("ch", trunc_label(hov_ch, 24u64), s.muted_txt)
+                }
+            }
+        })
+    })
+}
+
+priv fn draw_cc_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
+    if !(st.show_cc_menu && st.cast_active) { return }
+    let dy_sm: f32 = if anim { 5.0 } else { 0.0 }
+    let scrim_cc = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim) })
+    let pop_cc = v.style(ui.Style {
+        overlay: true, blocks_input: true,
+        bg: .Some(p.popover), border: .Some(p.border_hi), border_w: 1.0,
+        radius: 11.0, corners: .Rounded, pad: ui.Insets.all(10.0),
+        shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: p.pop_shadow_a,
+        fade_enter: anim, fade_exit: anim, enter_dy: dy_sm,
+    })
+
+    v.stack("cc-popover-layer", ui.Box { style: scrim_cc, w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCcMenu)
+        v.rect("cc-scrim", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(Msg.CloseCcMenu)
+        v.decorative()
+
+        v.col("cc-pop-pos", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 16.0, top: 16.0, right: 64.0, bottom: 72.0 } }, { mut v =>
+            v.col("cc-pop-panel", ui.Box { style: pop_cc, w: .Fixed { pt: 292.0 }, h: .Hug, gap: 6.0 }, { mut v =>
+                if !st.cast_subtitles.is_empty() {
+                    v.row("cc-hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 2.0) }, { mut v =>
+                        v.text("t", "SUBTITLES", s.sb_section)
+                    })
+                    let off_sel = st.cast_active_sub == 0u64
+                    v.row("cc-off", ui.Box { style: if off_sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                        v.text("t", "Off", s.label)
+                        if off_sel { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                    })
+                    v.on_click(Msg.CastSubtitleSelect { track_id: 0u64 })
+                    let max_s = if st.cast_subtitles.len() > 7u64 { 7u64 } else { st.cast_subtitles.len() }
+                    for i in 0u64..max_s {
+                        let tr = st.cast_subtitles[i]
+                        let sel = st.cast_active_sub == tr.id
+                        let lbl = if tr.language.is_empty() || tr.language == "und" {
+                            trunc_label(tr.name, 28u64)
+                        } else {
+                            "${trunc_label(tr.name, 22u64)} (${tr.language})"
+                        }
+                        v.row("cc-tr-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.text("n", lbl, s.label)
+                            if sel { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                        })
+                        v.on_click(Msg.CastSubtitleSelect { track_id: tr.id })
+                    }
+                    v.row("cc-sz-row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 2.0) }, { mut v =>
+                        v.text("l", "Size", s.muted_txt)
+                        v.row("bs", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, { mut v =>
+                            v.button_styled("s1", "S", if st.cast_sub_scale < 0.92 { s.chip_on } else { s.chip_off }, Msg.CastSubScale { scale: 0.85 })
+                            v.button_styled("s2", "M", if st.cast_sub_scale >= 0.92 && st.cast_sub_scale < 1.08 { s.chip_on } else { s.chip_off }, Msg.CastSubScale { scale: 1.0 })
+                            v.button_styled("s3", "L", if st.cast_sub_scale >= 1.08 && st.cast_sub_scale < 1.30 { s.chip_on } else { s.chip_off }, Msg.CastSubScale { scale: 1.15 })
+                            v.button_styled("s4", "XL", if st.cast_sub_scale >= 1.30 { s.chip_on } else { s.chip_off }, Msg.CastSubScale { scale: 1.45 })
+                        })
+                    })
+                    let off_sign = if st.cast_sub_offset > 0.01 { "+" } else { "" }
+                    let off_lbl = "${off_sign}${torr_app.ipc.format_f64_2(st.cast_sub_offset)}s"
+                    v.row("cc-of-row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 2.0) }, { mut v =>
+                        v.text("l", "Sync", s.muted_txt)
+                        v.row("bs", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, { mut v =>
+                            v.button_styled("om", "-0.25s", s.chip_off, Msg.CastSubOffset { delta: -0.25, reset: false })
+                            v.button_styled("or", off_lbl, if st.cast_sub_offset > 0.01 || st.cast_sub_offset < -0.01 { s.chip_on } else { s.chip_off }, Msg.CastSubOffset { delta: 0.0, reset: true })
+                            v.button_styled("op", "+0.25s", s.chip_off, Msg.CastSubOffset { delta: 0.25, reset: false })
+                        })
+                    })
+                }
+
+                if !st.cast_audio_tracks.is_empty() {
+                    if !st.cast_subtitles.is_empty() {
+                        v.rect("cc-aud-sep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    }
+                    v.row("aud-hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 2.0) }, { mut v =>
+                        v.text("t", "AUDIO", s.sb_section)
+                    })
+                    let max_a = if st.cast_audio_tracks.len() > 6u64 { 6u64 } else { st.cast_audio_tracks.len() }
+                    let active_can_pt = false
+                    for i in 0u64..max_a {
+                        let at = st.cast_audio_tracks[i]
+                        let sel = st.cast_active_audio == at.ord
+                        if sel && (at.codec == "ac3" || at.codec == "eac3") { active_can_pt = true }
+                        let ch_lbl = if at.channels >= 6u64 { "5.1" } else if at.channels == 2u64 { "2.0" } else { "${at.channels}ch" }
+                        let base_nm = if !at.title.is_empty() {
+                            trunc_label(at.title, 20u64)
+                        } else if !at.language.is_empty() && at.language != "und" {
+                            at.language.clone()
+                        } else {
+                            "Track ${at.ord + 1u64}"
+                        }
+                        let albl = "$base_nm · ${at.codec} $ch_lbl"
+                        v.row("aud-tr-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.text("n", albl, s.label)
+                            if sel { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                        })
+                        v.on_click(Msg.CastAudioSelect { ord: at.ord })
+                    }
+                    if active_can_pt || st.cast_audio_passthrough {
+                        v.row("aud-pt", ui.Box { style: if st.cast_audio_passthrough { s.opt_on } else { s.opt_off }, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
+                            v.text("t", "5.1 AC-3/EAC-3 Passthrough", s.label)
+                            if st.cast_audio_passthrough { draw_icon(mut v, "ck", "checkmark", 11.5, p.accent) }
+                        })
+                        v.on_click(Msg.CastAudioPassthroughToggle)
+                    }
+                }
+            })
+        })
+    })
+}
+
+priv fn draw_drop_overlay(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if !st.drop_hovering { return }
+    let drop_scrim = v.style(ui.Style {
+        overlay: true,
+        bg: .Some(p.drop_scrim),
+        pad: ui.Insets.all(24.0),
+    })
+    let drop_frame = v.style(ui.Style {
+        bg: .Some(p.accent_soft),
+        border: .Some(p.accent),
+        border_w: 2.0,
+        radius: 16.0,
+        corners: .Rounded,
+        pad: ui.Insets.all(32.0),
+    })
+    v.col("drop-layer", ui.Box { style: drop_scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+        v.col("drop-box", ui.Box { style: drop_frame, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }, { mut v =>
+            draw_icon(mut v, "ic", "arrow.down.doc.fill", 34.0, p.accent)
+            v.text("t", "Drop to stream or download", s.h1_center)
+            v.text("s", "Release a .torrent file, magnet link, movie, music, or book.", s.sub_center)
+        })
+    })
+}
+
+priv fn draw_toast_overlay(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+    if st.toast_msg.is_empty() { return }
+    let toast_layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let bottom_pad: f32 = if st.cast_active { 96.0 } else { 20.0 }
+    let left_pad: f32 = if st.sidebar_open { SIDEBAR_WIDTH } else { 0.0 }
+    v.col("toast-layer", ui.Box {
+        style: toast_layer,
+        w: .Fill,
+        h: .Fill,
+        justify: .End,
+        align: .Center,
+        pad: ui.Insets { left: left_pad, top: 0.0, right: 0.0, bottom: bottom_pad },
+    }, { mut v =>
+        v.row("toast", ui.Box { style: if st.toast_is_err { s.toast_err } else { s.toast_ok }, w: .Hug, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+            draw_icon(mut v, "ti", if st.toast_is_err { "exclamationmark.circle.fill" } else { "checkmark.circle.fill" }, 13.0, if st.toast_is_err { p.red } else { p.green })
+            v.text("t", st.toast_msg, s.btn_txt)
+            draw_icon(mut v, "x", "xmark", 10.5, p.muted)
+        })
+        v.on_click(Msg.DismissToast)
+    })
+}
+
+// ============================================================================
+// Root Draw Entrypoint
+// ============================================================================
+
+pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
+    // Native macOS keyboard shortcuts
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Downloads })
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.InProgress })
+    v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Library })
+    v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme)
+    v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.ToggleAddBar)
+    v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleCmdK)
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, Msg.OpenFilePicker)
+    v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
+
+    if st.cast_active && !st.cmdk_open {
+        v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
+        v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
+        v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })
+        v.key(ui.KeyIn.Left, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: -60.0 })
+        v.key(ui.KeyIn.Right, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: 60.0 })
+        v.key(ui.KeyIn.Left, ui.Mods { opt: true }, Msg.CastChapterJump { dir: -1i64 })
+        v.key(ui.KeyIn.Right, ui.Mods { opt: true }, Msg.CastChapterJump { dir: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.CastUndoSeek)
+        v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.CastSubtitleToggle)
+        v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.CastSubOffset { delta: -0.25, reset: false })
+        v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods {}, Msg.CastSubOffset { delta: 0.25, reset: false })
+        if !st.cast_next_title.is_empty() {
+            v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods {}, Msg.CastPlayNext)
+        }
+        for d in 0u64..10u64 {
+            v.key(ui.KeyIn.Char { ch: (48u64 + d).to_u32() }, ui.Mods {}, Msg.CastJumpTenth { tenth: d })
+        }
+    }
+
+    let anim = !st.reduce_motion
+    let p = palette(st.is_light)
+    let s = build_styles(mut v, p, anim)
+
+    // Root stack has NO opaque background so the left sidebar lets macOS NSVisualEffectView shine through!
+    v.stack("window-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        v.row("split-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            if st.sidebar_open {
+                draw_sidebar(st, p, s, mut v)
+                v.rect("sb-vsep", ui.Box { style: s.sep, w: .Fixed { pt: 1.0 }, h: .Fill })
+            }
+
+            v.col("content-pane", ui.Box { style: s.canvas, w: .Fill, h: .Fill }, { mut v =>
+                draw_toolbar(st, p, s, mut v)
+                v.rect("tb-hsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
+                draw_perm_banner(st, p, s, mut v)
+
+                if st.show_add_bar || (st.nav != NavView.Library && !st.transfers.is_empty()) {
+                    draw_add_bar(st, p, s, mut v)
+                }
+
+                if st.nav == NavView.Library {
+                    draw_library_list(st, p, s, mut v)
+                } else {
+                    draw_transfers_list(st, p, s, mut v)
+                }
+
+                draw_remote_dock(st, p, s, mut v)
+            })
+        })
+
+        draw_toast_overlay(st, p, s, mut v)
+        draw_output_popover(st, p, s, anim, mut v)
+        draw_cmdk_palette(st, cmdk_rows, p, s, anim, mut v)
+        draw_thumb_preview(st, p, s, mut v)
+        draw_cc_popover(st, p, s, anim, mut v)
+        draw_drop_overlay(st, p, s, mut v)
+    })
+}

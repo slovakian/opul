@@ -1,0 +1,3041 @@
+/// Native Google Cast (CastV2) engine in pure Blood + Apple Network.framework TLS:
+/// - Passive mDNS discovery via macOS mDNSResponder (zero Cast traffic)
+/// - CastV2 Protobuf framing + Default Media Receiver (`CC1AD845`) control over TLS
+/// - Smart `ffprobe` + lossless HEVC/H.264 video copy + 256k stereo AAC + WebVTT subtitles
+/// - Dedicated capability-tokenized LAN HTTP server with CORS + kernel zero-copy `sendfile`
+/// - Per-media resume timestamp memory in `<download_dir>/.torr-state/resume.json`
+namespace torr.cast
+
+pub const NS_CONN: str = "urn:x-cast:com.google.cast.tp.connection"
+pub const NS_HB: str = "urn:x-cast:com.google.cast.tp.heartbeat"
+pub const NS_RECV: str = "urn:x-cast:com.google.cast.receiver"
+pub const NS_MEDIA: str = "urn:x-cast:com.google.cast.media"
+pub const DEFAULT_APP_ID: str = "CC1AD845"
+const SENDER_ID: str = "sender-torr-0"
+
+pub struct CastDevice {
+    pub id: str
+    pub name: str
+    pub model: str
+    pub ip: str
+    pub port: u16
+    pub protocol: str
+    pub status: str
+    pub busy: bool
+}
+
+pub struct SubTrack {
+    pub id: u32
+    pub name: str
+    pub language: str
+    pub vtt_path: str
+}
+
+pub struct AudioTrack {
+    pub ord: u32
+    pub codec: str
+    pub channels: u32
+    pub language: str
+    pub title: str
+}
+
+pub struct Chapter {
+    pub start_secs: f64
+    pub end_secs: f64
+    pub title: str
+}
+
+pub struct PendingSubExtract {
+    pub subs_dir: str
+    pub input_target: str
+    pub start_id: u32
+    pub ords: Vec<u32>
+    pub names: Vec<str>
+    pub langs: Vec<str>
+}
+
+pub struct CastMessage {
+    pub source_id: str
+    pub destination_id: str
+    pub ns: str
+    pub payload: str
+}
+
+pub struct MediaProbe {
+    pub duration_secs: f64
+    pub video_codec: str
+    pub audio_codec: str
+    pub audio_channels: u32
+    pub audio_tracks: Vec<AudioTrack>
+    pub chapters: Vec<Chapter>
+    pub sub_indices: Vec<u32>
+    pub sub_names: Vec<str>
+    pub sub_langs: Vec<str>
+}
+
+pub struct CastSession {
+    pub active: bool
+    pub device_name: str
+    pub device_ip: str
+    pub device_port: u16
+    pub title: str
+    pub source_kind: str        // "torrent" | "file"
+    pub source_key: str         // info_hash or canonical file path
+    pub state: str              // "PLAYING" | "PAUSED" | "BUFFERING" | "IDLE" | "PREPARING"
+    pub current_time: f64
+    pub duration: f64
+    pub volume: f64
+    pub muted: bool
+    pub remuxing: bool
+    pub video_codec: str
+    pub audio_codec: str
+    pub audio_channels: u32
+    pub audio_tracks: Vec<AudioTrack>
+    pub active_audio: u32
+    pub audio_passthrough: bool
+    pub chapters: Vec<Chapter>
+    pub subtitles: Vec<SubTrack>
+    pub active_subtitle: Option<u32>
+    pub sub_offset_secs: f64
+    pub sub_scale: f64
+    pub sub_rev: u64
+    pub airplay_mode: bool
+    pub airplay_media_url: str
+    pub next_episode_title: str
+    pub next_episode_path: str
+    pub next_episode_file_idx: Option<u64>
+    pub next_prefetched: bool
+    pub token: str
+    pub media_file_path: str    // non-empty for direct compatible MP4 or audio (served via zero-copy sendfile)
+    pub media_content_type: str // MIME type for media_file_path (e.g. video/mp4, audio/flac, audio/mpeg)
+    pub hls_dir: str            // non-empty for instant-start HLS Event (.m3u8 + .ts/.m4s segments)
+    pub hls_fmp4: bool          // true for 10-bit HEVC fMP4 HLS, false for MPEG-TS HLS
+    pub transcode_h264: bool    // true when HEVC/other codec fell back to hardware H.264 transcode
+    pub hls_base_secs: f64      // movie timestamp corresponding to stream.m3u8 t=0.0
+    pub hls_end_secs: f64       // latest buffered movie timestamp (instant-seekable upper bound)
+    pub hls_live_seekable_end: f64 // latest Chromecast liveSeekableRange.end (relative to hls_base_secs)
+    pub last_persist_time: f64  // last timestamp persisted to cast-session.json
+    pub ffmpeg_pid: i32         // background HLS ffmpeg process group leader PID (>0 while active)
+    pub hls_cleanup_dir: str    // temporary HLS segment directory removed on seek-rebase / stop / switch / shutdown
+    pub subs_cleanup_dir: str   // temporary extracted WebVTT directory kept across seek-rebase, removed on stop / switch / shutdown
+    pub input_target: str       // local file path or local HTTP torrent stream URL (for fast seek-rebase + thumbnails)
+    pub is_finished_src: bool   // true for complete file on disk, false for live downloading torrent
+    pub torrent_ih_hex: str     // info_hash hex when casting a torrent (for live StreamUrgent & have_pieces checks)
+    pub torrent_file_idx: u64   // file index when casting a torrent
+    pub torrent_file_path: str  // on-disk sparse file path when casting a torrent
+    pub torrent_file_size: u64  // total byte size of the torrent file
+    pub proxy_path: str         // fallback proxy path if ffmpeg unavailable
+    pub cast_port: u16
+    pub http_hits: u64          // count of authenticated HTTP requests from TV for current token
+    pub pending_subs: Option<PendingSubExtract>
+    pub last_error: Option<str>
+}
+
+pub fn CastSession.empty(cast_port: u16) -> CastSession {
+    CastSession {
+        active: false,
+        device_name: "",
+        device_ip: "",
+        device_port: 8009u16,
+        title: "",
+        source_kind: "",
+        source_key: "",
+        state: "IDLE",
+        current_time: 0.0,
+        duration: 0.0,
+        volume: 1.0,
+        muted: false,
+        remuxing: false,
+        video_codec: "",
+        audio_codec: "",
+        audio_channels: 0u32,
+        audio_tracks: [],
+        active_audio: 0u32,
+        audio_passthrough: false,
+        chapters: [],
+        subtitles: [],
+        active_subtitle: .None,
+        sub_offset_secs: 0.0,
+        sub_scale: 1.15,
+        sub_rev: 0u64,
+        airplay_mode: false,
+        airplay_media_url: "",
+        next_episode_title: "",
+        next_episode_path: "",
+        next_episode_file_idx: .None,
+        next_prefetched: false,
+        token: "",
+        media_file_path: "",
+        media_content_type: "video/mp4",
+        hls_dir: "",
+        hls_fmp4: false,
+        transcode_h264: false,
+        hls_base_secs: 0.0,
+        hls_end_secs: 0.0,
+        hls_live_seekable_end: 0.0,
+        last_persist_time: 0.0,
+        ffmpeg_pid: 0i32,
+        hls_cleanup_dir: "",
+        subs_cleanup_dir: "",
+        input_target: "",
+        is_finished_src: true,
+        torrent_ih_hex: "",
+        torrent_file_idx: 0u64,
+        torrent_file_path: "",
+        torrent_file_size: 0u64,
+        proxy_path: "",
+        cast_port,
+        http_hits: 0u64,
+        pending_subs: .None,
+        last_error: .None,
+    }
+}
+
+/// Kill any background HLS `ffmpeg` process group and remove its ephemeral HLS + subtitle directories.
+pub fn cleanup_session_media(sess: CastSession) needs { std.sys.Fs, torr.sys.OsExt } {
+    if sess.ffmpeg_pid > 1i32 {
+        torr.sys.OsExt.cast_kill_pgroup(sess.ffmpeg_pid)
+    }
+    if !sess.hls_cleanup_dir.is_empty() {
+        let _ = try { std.sys.Fs.remove_tree(sess.hls_cleanup_dir)?; true } catch { _ => false }
+    }
+    if !sess.subs_cleanup_dir.is_empty() {
+        let _ = try { std.sys.Fs.remove_tree(sess.subs_cleanup_dir)?; true } catch { _ => false }
+    }
+}
+
+/// Kill only the HLS segment `ffmpeg` and remove its segment dir, preserving extracted subtitles across a seek-rebase.
+pub fn cleanup_hls_only(ffmpeg_pid: i32, hls_cleanup_dir: str) needs { std.sys.Fs, torr.sys.OsExt } {
+    if ffmpeg_pid > 1i32 {
+        torr.sys.OsExt.cast_kill_pgroup(ffmpeg_pid)
+    }
+    if !hls_cleanup_dir.is_empty() {
+        let _ = try { std.sys.Fs.remove_tree(hls_cleanup_dir)?; true } catch { _ => false }
+    }
+}
+
+/// Remove any leftover HLS directories under `<download_dir>/.torr-state/cast-hls`.
+pub fn cleanup_stale_hls_dirs(download_dir: str, keep_dir: str) needs { std.sys.Fs } {
+    let base = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), "cast-hls")
+    let items = try { std.sys.Fs.list(base)? } catch { _ => return }
+    for i in 0u64..items.len() {
+        let full = std.path.join(base, items[i].name)
+        if full != keep_dir {
+            let _ = try { std.sys.Fs.remove_tree(full)?; true } catch { _ => false }
+        }
+    }
+}
+
+/// Remove leftover extracted subtitle directories under `<download_dir>/.torr-state/cast-subs`.
+pub fn cleanup_stale_sub_dirs(download_dir: str, keep_dir: str) needs { std.sys.Fs } {
+    let base = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), "cast-subs")
+    let items = try { std.sys.Fs.list(base)? } catch { _ => return }
+    for i in 0u64..items.len() {
+        let full = std.path.join(base, items[i].name)
+        if full != keep_dir {
+            let _ = try { std.sys.Fs.remove_tree(full)?; true } catch { _ => false }
+        }
+    }
+}
+
+pub fn CastSession.to_json(s: CastSession) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"active\":")
+    out.push_str(if s.active { "true" } else { "false" })
+    if s.active {
+        out.push_str(",\"device\":")
+        torr.sys.push_json_str(mut out, s.device_name)
+        out.push_str(",\"device_ip\":")
+        torr.sys.push_json_str(mut out, s.device_ip)
+        out.push_str(",\"title\":")
+        torr.sys.push_json_str(mut out, s.title)
+        out.push_str(",\"source_kind\":")
+        torr.sys.push_json_str(mut out, s.source_kind)
+        out.push_str(",\"state\":")
+        torr.sys.push_json_str(mut out, s.state)
+        out.push_str(",\"current_time\":")
+        out.push_str(torr.sys.format_f64_2(s.current_time))
+        out.push_str(",\"duration\":")
+        out.push_str(torr.sys.format_f64_2(s.duration))
+        out.push_str(",\"hls_base\":")
+        out.push_str(torr.sys.format_f64_2(s.hls_base_secs))
+        out.push_str(",\"hls_end\":")
+        out.push_str(torr.sys.format_f64_2(s.hls_end_secs))
+        out.push_str(",\"streaming\":")
+        out.push_str(if !s.is_finished_src { "true" } else { "false" })
+        out.push_str(",\"volume\":")
+        out.push_str(torr.sys.format_f64_2(s.volume))
+        out.push_str(",\"muted\":")
+        out.push_str(if s.muted { "true" } else { "false" })
+        out.push_str(",\"remuxing\":")
+        out.push_str(if s.remuxing { "true" } else { "false" })
+        out.push_str(",\"video_codec\":")
+        torr.sys.push_json_str(mut out, s.video_codec)
+        out.push_str(",\"subtitles\":[")
+        for i in 0u64..s.subtitles.len() {
+            if i > 0u64 { out.push_byte(',') }
+            out.push_str("{\"id\":")
+            out.push_u64(s.subtitles[i].id.to_u64())
+            out.push_str(",\"name\":")
+            torr.sys.push_json_str(mut out, s.subtitles[i].name)
+            out.push_str(",\"language\":")
+            torr.sys.push_json_str(mut out, s.subtitles[i].language)
+            out.push_byte('}')
+        }
+        out.push_str("],\"active_subtitle\":")
+        match s.active_subtitle {
+            .Some(sid) => out.push_u64(sid.to_u64()),
+            .None => out.push_str("null"),
+        }
+        out.push_str(",\"sub_offset\":")
+        out.push_str(torr.sys.format_f64_2(s.sub_offset_secs))
+        out.push_str(",\"sub_scale\":")
+        out.push_str(torr.sys.format_f64_2(s.sub_scale))
+        out.push_str(",\"audio_tracks\":[")
+        for i in 0u64..s.audio_tracks.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let at = s.audio_tracks[i]
+            out.push_str("{\"ord\":")
+            out.push_u64(at.ord.to_u64())
+            out.push_str(",\"codec\":")
+            torr.sys.push_json_str(mut out, at.codec)
+            out.push_str(",\"channels\":")
+            out.push_u64(at.channels.to_u64())
+            out.push_str(",\"language\":")
+            torr.sys.push_json_str(mut out, at.language)
+            out.push_str(",\"title\":")
+            torr.sys.push_json_str(mut out, at.title)
+            out.push_byte('}')
+        }
+        out.push_str("],\"active_audio\":")
+        out.push_u64(s.active_audio.to_u64())
+        out.push_str(",\"audio_passthrough\":")
+        out.push_str(if s.audio_passthrough { "true" } else { "false" })
+        out.push_str(",\"chapters\":[")
+        for i in 0u64..s.chapters.len() {
+            if i > 0u64 { out.push_byte(',') }
+            let ch = s.chapters[i]
+            out.push_str("{\"start\":")
+            out.push_str(torr.sys.format_f64_2(ch.start_secs))
+            out.push_str(",\"end\":")
+            out.push_str(torr.sys.format_f64_2(ch.end_secs))
+            out.push_str(",\"title\":")
+            torr.sys.push_json_str(mut out, ch.title)
+            out.push_byte('}')
+        }
+        out.push_str("],\"airplay\":")
+        out.push_str(if s.airplay_mode { "true" } else { "false" })
+        if !s.airplay_media_url.is_empty() {
+            out.push_str(",\"media_url\":")
+            torr.sys.push_json_str(mut out, s.airplay_media_url)
+        }
+        if !s.next_episode_title.is_empty() {
+            out.push_str(",\"next_episode\":{\"title\":")
+            torr.sys.push_json_str(mut out, s.next_episode_title)
+            out.push_str(",\"file_path\":")
+            torr.sys.push_json_str(mut out, s.next_episode_path)
+            if !s.torrent_ih_hex.is_empty() {
+                out.push_str(",\"torrent_id\":")
+                torr.sys.push_json_str(mut out, s.torrent_ih_hex)
+            }
+            if s.next_episode_file_idx is .Some(nfi) {
+                out.push_str(",\"file_index\":")
+                out.push_u64(nfi)
+            }
+            out.push_byte('}')
+        } else {
+            out.push_str(",\"next_episode\":null")
+        }
+    }
+    if s.last_error is .Some(err) {
+        out.push_str(",\"error\":")
+        torr.sys.push_json_str(mut out, err)
+    }
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// ============================================================================
+// 1. Pure-Blood CastV2 Protobuf Wire Codec
+// ============================================================================
+
+priv fn push_varint(mut out: std.bytes.Bytes, v: u64) {
+    let x = v
+    loop {
+        let b = (x & 0x7Fu64).to_u8()
+        x = x >> 7u64
+        if x != 0u64 {
+            out.push_byte(b | 0x80u8)
+        } else {
+            out.push_byte(b)
+            break
+        }
+    }
+}
+
+priv fn push_pb_str(mut out: std.bytes.Bytes, field_num: u8, s: str) {
+    let raw: [u8] = s
+    out.push_byte((field_num << 3u8) | 2u8)
+    push_varint(mut out, raw.len())
+    out.push_bytes(raw)
+}
+
+/// Encode a CastV2 `CastMessage` prefixed with its 4-byte big-endian frame length.
+pub fn encode_cast_message(src: str, dst: str, ns: str, payload_json: str) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.with_capacity(64u64 + payload_json.len())
+    // field 1: protocol_version = 0 (CASTV2_1_0)
+    body.push_byte(0x08u8)
+    body.push_byte(0x00u8)
+    // field 2: source_id
+    push_pb_str(mut body, 2u8, src)
+    // field 3: destination_id
+    push_pb_str(mut body, 3u8, dst)
+    // field 4: namespace
+    push_pb_str(mut body, 4u8, ns)
+    // field 5: payload_type = 0 (STRING)
+    body.push_byte(0x28u8)
+    body.push_byte(0x00u8)
+    // field 6: payload_utf8
+    push_pb_str(mut body, 6u8, payload_json)
+
+    let frame = std.bytes.Bytes.with_capacity(4u64 + body.len())
+    frame.push_u32_be(body.len().to_u32())
+    frame.push_bytes(body)
+    frame
+}
+
+priv fn read_varint(data: [u8], mut pos: u64) -> Option<u64> {
+    let acc: u64 = 0u64
+    let shift: u64 = 0u64
+    while pos < data.len() && shift < 64u64 {
+        let b = data[pos]
+        pos += 1u64
+        acc = acc | ((b & 0x7Fu8).to_u64() << shift)
+        if (b & 0x80u8) == 0u8 {
+            return .Some(acc)
+        }
+        shift += 7u64
+    }
+    .None
+}
+
+/// Decode a CastV2 Protobuf `CastMessage` body (without the 4-byte length prefix).
+pub fn decode_cast_message(data: [u8]) -> Option<CastMessage> {
+    let pos: u64 = 0u64
+    let src = ""
+    let dst = ""
+    let ns = ""
+    let payload = ""
+    while pos < data.len() {
+        let .Some(tag) = read_varint(data, mut pos) else { return .None }
+        let field = tag >> 3u64
+        let wire = tag & 7u64
+        if wire == 0u64 {
+            let .Some(_) = read_varint(data, mut pos) else { return .None }
+        } else if wire == 1u64 {
+            if pos + 8u64 > data.len() { return .None }
+            pos += 8u64
+        } else if wire == 2u64 {
+            let .Some(slen) = read_varint(data, mut pos) else { return .None }
+            if pos + slen > data.len() { return .None }
+            let slice = data[pos..(pos + slen)]
+            pos += slen
+            if field == 2u64 { src = std.text.from_utf8_lossy(slice) }
+            else if field == 3u64 { dst = std.text.from_utf8_lossy(slice) }
+            else if field == 4u64 { ns = std.text.from_utf8_lossy(slice) }
+            else if field == 6u64 { payload = std.text.from_utf8_lossy(slice) }
+        } else if wire == 5u64 {
+            if pos + 4u64 > data.len() { return .None }
+            pos += 4u64
+        } else {
+            return .None
+        }
+    }
+    .Some(CastMessage { source_id: move src, destination_id: move dst, ns: move ns, payload: move payload })
+}
+
+// ============================================================================
+// 2. Native CastV2 TLS Session & Control Operations
+// ============================================================================
+
+pub fn cast_send(handle: i32, dst: str, ns: str, json_payload: str) -> bool needs { torr.sys.OsExt } {
+    let frame = encode_cast_message(SENDER_ID, dst, ns, json_payload)
+    torr.sys.OsExt.cast_tls_send(handle, frame, 5000i32) == 0i32
+}
+
+/// Read the next non-heartbeat `CastMessage` over TLS (transparently replying PONG to PING).
+pub fn cast_recv(handle: i32, timeout_ms: i32) -> Option<CastMessage> needs { torr.sys.OsExt } {
+    if timeout_ms <= 0i32 { return .None }
+    let deadline = std.perf.now_ns() + timeout_ms.to_u64() * 1_000_000u64
+    let hdr = std.bytes.Bytes.zeroed(4u64)
+    loop {
+        let now = std.perf.now_ns()
+        if now >= deadline { return .None }
+        let rem_ms = ((deadline - now) / 1_000_000u64).to_i32()
+        if rem_ms <= 0i32 { return .None }
+        let r1 = torr.sys.OsExt.cast_tls_recv_exact(handle, mut hdr.slice_mut(0u64, 4u64), rem_ms)
+        if r1 != 4i32 { return .None }
+        let mlen = torr.sys.read_u32_be(hdr, 0u64).to_u64()
+        if mlen == 0u64 || mlen > 4u64 * 1024u64 * 1024u64 { return .None }
+        let body = std.bytes.Bytes.zeroed(mlen)
+        let r2 = torr.sys.OsExt.cast_tls_recv_exact(handle, mut body.slice_mut(0u64, mlen), rem_ms)
+        if r2 != mlen.to_i32() { return .None }
+        let .Some(msg) = decode_cast_message(body) else { continue }
+        if msg.ns == NS_HB && msg.payload.contains("PING") {
+            let _ = cast_send(handle, "receiver-0", NS_HB, "{\"type\":\"PONG\"}")
+            continue
+        }
+        return .Some(move msg)
+    }
+}
+
+/// Extract a JSON string value for key `k` from a JSON object cursor (helper).
+priv fn json_field_str(raw: [u8], k: str) -> Option<str> {
+    let cur = std.json.Cursor.new(raw)
+    let f = try { cur.field(k)? } catch { _ => return .None }
+    try { Option<str>.Some(f.as_str()?) } catch { _ => Option<str>.None }
+}
+
+priv fn json_field_f64(raw: [u8], k: str) -> Option<f64> {
+    let cur = std.json.Cursor.new(raw)
+    let f = try { cur.field(k)? } catch { _ => return .None }
+    try { Option<f64>.Some(f.as_f64()?) } catch { _ => Option<f64>.None }
+}
+
+priv fn json_field_i64(raw: [u8], k: str) -> Option<i64> {
+    let cur = std.json.Cursor.new(raw)
+    let f = try { cur.field(k)? } catch { _ => return .None }
+    try { Option<i64>.Some(f.as_i64()?) } catch { _ => Option<i64>.None }
+}
+
+priv struct ReceiverInfo {
+    pub app_id: str
+    pub session_id: str
+    pub transport_id: str
+    pub volume: f64
+    pub muted: bool
+}
+
+priv fn parse_receiver_status(payload: str) -> Option<ReceiverInfo> {
+    let raw: [u8] = payload
+    let mtype = json_field_str(raw, "type") ?? ""
+    if mtype != "RECEIVER_STATUS" { return .None }
+    let cur = std.json.Cursor.new(raw)
+    let st = try { cur.field("status")? } catch { _ => return .None }
+    let vol: f64 = 1.0
+    let muted = false
+    if try { let v = st.field("volume")?; Option<std.json.Cursor>.Some(v) } catch { _ => Option<std.json.Cursor>.None } is .Some(vc) {
+        vol = try { vc.field("level")?.as_f64()? } catch { _ => 1.0 }
+        muted = try { vc.field("muted")?.as_bool()? } catch { _ => false }
+    }
+    let app_id = ""
+    let session_id = ""
+    let transport_id = ""
+    if try { let apps = st.field("applications")?; Option<std.json.Cursor>.Some(apps) } catch { _ => Option<std.json.Cursor>.None } is .Some(ac) {
+        if try { let a0 = ac.index(0u64)?; Option<std.json.Cursor>.Some(a0) } catch { _ => Option<std.json.Cursor>.None } is .Some(a0) {
+            app_id = try { a0.field("appId")?.as_str()? } catch { _ => "" }
+            session_id = try { a0.field("sessionId")?.as_str()? } catch { _ => "" }
+            transport_id = try { a0.field("transportId")?.as_str()? } catch { _ => "" }
+        }
+    }
+    .Some(ReceiverInfo { app_id, session_id, transport_id, volume: vol, muted })
+}
+
+pub struct MediaStatusInfo {
+    pub media_session_id: i64
+    pub player_state: str
+    pub idle_reason: str
+    pub current_time: f64
+    pub duration: f64
+    pub has_live_range: bool
+    pub live_seekable_start: f64
+    pub live_seekable_end: f64
+    pub seek_rejected: bool
+    pub active_subtitle: Option<u32>
+}
+
+priv fn parse_media_status(payload: str) -> Option<MediaStatusInfo> {
+    let raw: [u8] = payload
+    let mtype = json_field_str(raw, "type") ?? ""
+    if mtype != "MEDIA_STATUS" { return .None }
+    let cur = std.json.Cursor.new(raw)
+    let arr = try { cur.field("status")? } catch { _ => return .None }
+    let s0 = try { arr.index(0u64)? } catch { _ => return .None }
+    let msid = try { s0.field("mediaSessionId")?.as_i64()? } catch { _ => 0i64 }
+    let pstate = try { s0.field("playerState")?.as_str()? } catch { _ => "IDLE" }
+    let ireason = try { s0.field("idleReason")?.as_str()? } catch { _ => "" }
+    let ctime = try { s0.field("currentTime")?.as_f64()? } catch { _ => 0.0 }
+    let dur: f64 = try { s0.field("media")?.field("duration")?.as_f64()? } catch { _ => 0.0 }
+    let has_live_range = false
+    let live_start: f64 = 0.0
+    let live_end: f64 = 0.0
+    if try { Option<std.json.Cursor>.Some(s0.field("liveSeekableRange")?) } catch { _ => Option<std.json.Cursor>.None } is .Some(lsr) {
+        let ls_opt: Option<f64> = try { Option<f64>.Some(lsr.field("start")?.as_f64()?) } catch { _ => Option<f64>.None }
+        let le_opt: Option<f64> = try { Option<f64>.Some(lsr.field("end")?.as_f64()?) } catch { _ => Option<f64>.None }
+        if le_opt is .Some(le) {
+            has_live_range = true
+            live_start = ls_opt ?? 0.0
+            live_end = le
+        }
+    }
+    let active_sub: Option<u32> = try {
+        let tid = s0.field("activeTrackIds")?.index(0u64)?.as_u64()?
+        Option<u32>.Some(tid.to_u32())
+    } catch {
+        _ => Option<u32>.None,
+    }
+    .Some(MediaStatusInfo {
+        media_session_id: msid,
+        player_state: move pstate,
+        idle_reason: move ireason,
+        current_time: ctime,
+        duration: dur,
+        has_live_range,
+        live_seekable_start: live_start,
+        live_seekable_end: live_end,
+        seek_rejected: false,
+        active_subtitle: active_sub,
+    })
+}
+
+/// Lightweight read-only CastV2 probe returning the currently active `appId` (empty if idle/Backdrop),
+/// or `.None` if the device cannot be reached. Used on daemon startup to avoid hijacking other TV apps.
+pub fn cast_probe_receiver_app(ip: str, port: u16) -> Option<str> needs { torr.sys.OsExt } {
+    if ip.is_empty() { return .None }
+    let h = torr.sys.cast_tls_open(ip, port, 2500i32)
+    if h <= 0i32 { return .None }
+    defer torr.sys.OsExt.cast_tls_close(h)
+    if !cast_send(h, "receiver-0", NS_CONN, "{\"type\":\"CONNECT\"}") { return .None }
+    if !cast_send(h, "receiver-0", NS_RECV, "{\"type\":\"GET_STATUS\",\"requestId\":1}") { return .None }
+    for _ in 0u64..6u64 {
+        let .Some(msg) = cast_recv(h, 2000i32) else { break }
+        if parse_receiver_status(msg.payload) is .Some(ri) {
+            return .Some(ri.app_id)
+        }
+    }
+    .None
+}
+
+priv fn cast_error_detail(code: i64) -> str {
+    if code == 100i64 { "100: media aborted" }
+    else if code == 101i64 { "101: decode error" }
+    else if code == 102i64 { "102: network fetch error" }
+    else if code == 104i64 { "104: media format not supported" }
+    else if code == 110i64 { "110: HLS manifest load failed" }
+    else if code == 301i64 { "301: HLS segment download failed" }
+    else if code == 302i64 { "302: HLS segment parse error" }
+    else if code == 900i64 { "900: load failed" }
+    else { "$code" }
+}
+
+/// True when a Chromecast load failure on HEVC copy should retry with hardware H.264 MPEG-TS transcode.
+pub fn is_codec_fallback_error(err: str) -> bool {
+    let low = torr.sys.ascii_lower(err)
+    if low.contains("local network") || low.contains("could not connect") || low.contains("interrupted") {
+        return false
+    }
+    low.contains("101:") || low.contains("104:") || low.contains("302:")
+        || low.contains("load_failed") || low.contains("load failed")
+        || low.contains("stayed idle") || low.contains("playback error")
+        || low.contains("not supported") || low.contains("timed out")
+}
+
+priv fn cast_stop_session_quiet(h: i32, session_id: str) needs { torr.sys.OsExt } {
+    if session_id.is_empty() { return }
+    let sp = std.bytes.Bytes.with_capacity(96u64)
+    sp.push_str("{\"type\":\"STOP\",\"requestId\":98,\"sessionId\":")
+    torr.sys.push_json_str(mut sp, session_id)
+    sp.push_byte('}')
+    let _ = cast_send(h, "receiver-0", NS_RECV, std.bytes.Bytes.into_str_lossy(move sp))
+}
+
+pub fn cast_sub_style_json(scale: f64) -> str {
+    let s = if scale < 0.6 { 0.6 } else if scale > 2.0 { 2.0 } else { scale }
+    "{\"backgroundColor\":\"#00000000\",\"foregroundColor\":\"#FFFFFFFF\",\"edgeType\":\"DROP_SHADOW\",\"edgeColor\":\"#000000EE\",\"fontGenericFamily\":\"SANS_SERIF\",\"fontScale\":${torr.sys.format_f64_2(s)},\"windowType\":\"NONE\"}"
+}
+
+/// Launch Default Media Receiver (`CC1AD845`) and load media (HLS or direct MP4) + WebVTT subtitles over native TLS.
+pub fn cast_load_media(
+    ip: str,
+    port: u16,
+    media_url: str,
+    content_type: str,
+    hls_format: str,
+    title: str,
+    start_secs: f64,
+    sub_base_url: str,
+    subs: [SubTrack],
+    active_sub: Option<u32>,
+    sub_scale: f64,
+) -> Result<(ReceiverInfo, MediaStatusInfo), str> needs { torr.sys.OsExt } {
+    let h = torr.sys.cast_tls_open(ip, port, 5000i32)
+    if h == -2i32 {
+        return .Err("Local Network blocked by macOS. Allow Opul in System Settings > Privacy & Security > Local Network.")
+    }
+    if h <= 0i32 { return .Err("could not connect to Chromecast at $ip:$port") }
+    defer torr.sys.OsExt.cast_tls_close(h)
+
+    if !cast_send(h, "receiver-0", NS_CONN, "{\"type\":\"CONNECT\"}") {
+        return .Err("Cast TLS handshake send failed")
+    }
+    if !cast_send(h, "receiver-0", NS_RECV, "{\"type\":\"GET_STATUS\",\"requestId\":1}") {
+        return .Err("Cast receiver status request failed")
+    }
+
+    let recv_info_opt: Option<ReceiverInfo> = .None
+    for _ in 0u64..8u64 {
+        let .Some(msg) = cast_recv(h, 4000i32) else { break }
+        if parse_receiver_status(msg.payload) is .Some(ri) {
+            recv_info_opt = .Some(move ri)
+            break
+        }
+    }
+    let need_launch = match recv_info_opt {
+        .Some(ri) => ri.app_id != DEFAULT_APP_ID || ri.transport_id.is_empty(),
+        .None => true,
+    }
+    // If a different app (e.g. Spotify / YouTube) is currently active, cleanly STOP it before launching CC1AD845.
+    if need_launch {
+        if recv_info_opt is .Some(prev_ri) {
+            if !prev_ri.session_id.is_empty() && prev_ri.app_id != DEFAULT_APP_ID {
+                let sp = std.bytes.Bytes.with_capacity(96u64)
+                sp.push_str("{\"type\":\"STOP\",\"requestId\":99,\"sessionId\":")
+                torr.sys.push_json_str(mut sp, prev_ri.session_id)
+                sp.push_byte('}')
+                let _ = cast_send(h, "receiver-0", NS_RECV, std.bytes.Bytes.into_str_lossy(move sp))
+                let _ = cast_recv(h, 1500i32)
+            }
+        }
+        if !cast_send(h, "receiver-0", NS_RECV, "{\"type\":\"LAUNCH\",\"appId\":\"CC1AD845\",\"requestId\":2}") {
+            return .Err("could not launch Default Media Receiver")
+        }
+        let deadline = std.perf.now_ns() + 14_000_000_000u64
+        while std.perf.now_ns() < deadline {
+            let now = std.perf.now_ns()
+            if now >= deadline { break }
+            let rem_ms = ((deadline - now) / 1_000_000u64).to_i32()
+            if rem_ms <= 0i32 { break }
+            let .Some(msg) = cast_recv(h, rem_ms) else { break }
+            let raw_m: [u8] = msg.payload
+            let mt = json_field_str(raw_m, "type") ?? ""
+            if mt == "LAUNCH_ERROR" {
+                let reason = json_field_str(raw_m, "reason") ?? "LAUNCH_ERROR"
+                return .Err("TV rejected Default Media Receiver ($reason)")
+            }
+            if parse_receiver_status(msg.payload) is .Some(ri) {
+                if ri.app_id == DEFAULT_APP_ID && !ri.transport_id.is_empty() {
+                    recv_info_opt = .Some(move ri)
+                    break
+                }
+            }
+        }
+    }
+    let .Some(ri) = recv_info_opt else { return .Err("Chromecast did not return receiver status") }
+    if ri.app_id != DEFAULT_APP_ID || ri.transport_id.is_empty() {
+        return .Err("Chromecast receiver failed to start Default Media Receiver")
+    }
+
+    if !cast_send(h, ri.transport_id, NS_CONN, "{\"type\":\"CONNECT\"}") {
+        return .Err("could not connect to Cast media transport")
+    }
+
+    // Build LOAD JSON payload with metadata, HLS hints, crisp WebVTT styling, and resume currentTime.
+    let load = std.bytes.Bytes.with_capacity(1536u64)
+    load.push_str("{\"type\":\"LOAD\",\"requestId\":3,\"autoplay\":true,\"currentTime\":")
+    load.push_str(torr.sys.format_f64_2(if start_secs > 0.0 { start_secs } else { 0.0 }))
+    if active_sub is .Some(sid) {
+        load.push_str(",\"activeTrackIds\":[")
+        load.push_u64(sid.to_u64())
+        load.push_byte(']')
+    }
+    load.push_str(",\"media\":{\"contentId\":")
+    torr.sys.push_json_str(mut load, media_url)
+    load.push_str(",\"contentType\":")
+    torr.sys.push_json_str(mut load, content_type)
+    load.push_str(",\"streamType\":\"BUFFERED\"")
+    if hls_format == "TS" {
+        load.push_str(",\"hlsSegmentFormat\":\"TS\",\"hlsVideoSegmentFormat\":\"MPEG2_TS\"")
+    } else if hls_format == "FMP4" {
+        load.push_str(",\"hlsSegmentFormat\":\"FMP4\",\"hlsVideoSegmentFormat\":\"FMP4\"")
+    }
+    load.push_str(",\"metadata\":{\"metadataType\":0,\"title\":")
+    torr.sys.push_json_str(mut load, title)
+    load.push_byte('}')
+    if subs.len() > 0u64 {
+        load.push_str(",\"textTrackStyle\":")
+        load.push_str(cast_sub_style_json(sub_scale))
+        load.push_str(",\"tracks\":[")
+        for i in 0u64..subs.len() {
+            if i > 0u64 { load.push_byte(',') }
+            let st = subs[i]
+            load.push_str("{\"trackId\":")
+            load.push_u64(st.id.to_u64())
+            load.push_str(",\"type\":\"TEXT\",\"trackContentId\":")
+            torr.sys.push_json_str(mut load, "$sub_base_url/sub-${st.id}.vtt")
+            load.push_str(",\"trackContentType\":\"text/vtt\",\"name\":")
+            torr.sys.push_json_str(mut load, st.name)
+            load.push_str(",\"subtype\":\"SUBTITLES\",\"language\":")
+            torr.sys.push_json_str(mut load, st.language)
+            load.push_byte('}')
+        }
+        load.push_byte(']')
+    }
+    load.push_str("}}")
+
+    if !cast_send(h, ri.transport_id, NS_MEDIA, std.bytes.Bytes.into_str_lossy(move load)) {
+        return .Err("could not send LOAD command to Chromecast")
+    }
+
+    let deadline = std.perf.now_ns() + 18_000_000_000u64
+    let mstat_opt: Option<MediaStatusInfo> = .None
+    while std.perf.now_ns() < deadline {
+        let now = std.perf.now_ns()
+        if now >= deadline { break }
+        let rem_ms = ((deadline - now) / 1_000_000u64).to_i32()
+        if rem_ms <= 0i32 { break }
+        let .Some(msg) = cast_recv(h, rem_ms) else { break }
+        let raw_p: [u8] = msg.payload
+        let mtype = json_field_str(raw_p, "type") ?? ""
+        if mtype == "LOAD_FAILED" {
+            cast_stop_session_quiet(h, ri.session_id)
+            let code_s = match json_field_i64(raw_p, "detailedErrorCode") {
+                .Some(c) => cast_error_detail(c),
+                .None => json_field_str(raw_p, "detailedErrorCode") ?? "",
+            }
+            let rsn = json_field_str(raw_p, "reason") ?? ""
+            let detail = if !code_s.is_empty() && !rsn.is_empty() {
+                "$rsn, $code_s"
+            } else if !code_s.is_empty() {
+                code_s
+            } else {
+                rsn
+            }
+            return .Err(if detail.is_empty() { "Chromecast could not load stream (LOAD_FAILED)" } else { "Chromecast load failed ($detail)" })
+        }
+        if mtype == "INVALID_REQUEST" {
+            cast_stop_session_quiet(h, ri.session_id)
+            let rsn = json_field_str(raw_p, "reason") ?? ""
+            return .Err(if rsn.is_empty() { "Chromecast rejected media request" } else { "Chromecast rejected media request ($rsn)" })
+        }
+        if parse_media_status(msg.payload) is .Some(ms) {
+            if ms.player_state == "IDLE" {
+                if ms.idle_reason == "ERROR" {
+                    cast_stop_session_quiet(h, ri.session_id)
+                    return .Err("Chromecast playback error (check codec or LAN reachability)")
+                }
+                if ms.idle_reason == "CANCELLED" || ms.idle_reason == "INTERRUPTED" {
+                    return .Err("Chromecast playback was interrupted")
+                }
+                // Transient IDLE while loading: keep waiting for BUFFERING or PLAYING
+                mstat_opt = .Some(move ms)
+                continue
+            }
+            return .Ok((move ri, move ms))
+        }
+    }
+    // Poll once more for current media status before deciding
+    let _ = cast_send(h, ri.transport_id, NS_MEDIA, "{\"type\":\"GET_STATUS\",\"requestId\":4}")
+    if cast_recv(h, 2500i32) is .Some(msg) {
+        if parse_media_status(msg.payload) is .Some(ms) {
+            if ms.player_state == "PLAYING" || ms.player_state == "BUFFERING" || ms.player_state == "PAUSED" {
+                return .Ok((move ri, move ms))
+            }
+            if ms.idle_reason == "ERROR" {
+                cast_stop_session_quiet(h, ri.session_id)
+                return .Err("Chromecast playback error")
+            }
+        }
+    }
+    match move mstat_opt {
+        .Some(ms) => {
+            if ms.player_state == "IDLE" {
+                cast_stop_session_quiet(h, ri.session_id)
+                .Err("Chromecast stayed idle and could not fetch the stream")
+            } else {
+                .Ok((move ri, move ms))
+            }
+        },
+        .None => {
+            cast_stop_session_quiet(h, ri.session_id)
+            .Err("timed out waiting for Chromecast playback to start")
+        },
+    }
+}
+
+/// Send a live remote control command (`pause`, `resume`, `seek`, `volume`, `mute`, `subtitle`, `sub_scale`, `sub_reload`, `stop`, `status`).
+pub fn cast_remote_control(
+    ip: str,
+    port: u16,
+    action: str,
+    val_f64: Option<f64>,
+    val_u32: Option<u32>,
+) -> Option<(ReceiverInfo, Option<MediaStatusInfo>)> needs { torr.sys.OsExt } {
+    let h = torr.sys.cast_tls_open(ip, port, 4000i32)
+    if h <= 0i32 { return .None }
+    defer torr.sys.OsExt.cast_tls_close(h)
+
+    if !cast_send(h, "receiver-0", NS_CONN, "{\"type\":\"CONNECT\"}") { return .None }
+    if !cast_send(h, "receiver-0", NS_RECV, "{\"type\":\"GET_STATUS\",\"requestId\":10}") { return .None }
+
+    let ri_opt: Option<ReceiverInfo> = .None
+    for _ in 0u64..8u64 {
+        let .Some(msg) = cast_recv(h, 3000i32) else { break }
+        if parse_receiver_status(msg.payload) is .Some(ri) {
+            ri_opt = .Some(move ri)
+            break
+        }
+    }
+    let .Some(ri) = ri_opt else { return .None }
+
+    if action == "stop" {
+        if !ri.session_id.is_empty() {
+            let p = std.bytes.Bytes.with_capacity(96u64)
+            p.push_str("{\"type\":\"STOP\",\"requestId\":11,\"sessionId\":")
+            torr.sys.push_json_str(mut p, ri.session_id)
+            p.push_byte('}')
+            let _ = cast_send(h, "receiver-0", NS_RECV, std.bytes.Bytes.into_str_lossy(move p))
+            let _ = cast_recv(h, 1500i32)
+        }
+        return .Some((move ri, .None))
+    }
+
+    if action == "volume" {
+        let lvl = val_f64 ?? 0.5
+        let clamped = if lvl < 0.0 { 0.0 } else if lvl > 1.0 { 1.0 } else { lvl }
+        let p = "{\"type\":\"SET_VOLUME\",\"requestId\":12,\"volume\":{\"level\":${torr.sys.format_f64_2(clamped)}}}"
+        let _ = cast_send(h, "receiver-0", NS_RECV, p)
+        if cast_recv(h, 1500i32) is .Some(msg) {
+            if parse_receiver_status(msg.payload) is .Some(ri2) {
+                ri = move ri2
+            }
+        }
+        return .Some((move ri, .None))
+    }
+
+    if action == "mute" {
+        let m = (val_f64 ?? 1.0) > 0.5
+        let p = if m {
+            "{\"type\":\"SET_VOLUME\",\"requestId\":12,\"volume\":{\"muted\":true}}"
+        } else {
+            "{\"type\":\"SET_VOLUME\",\"requestId\":12,\"volume\":{\"muted\":false}}"
+        }
+        let _ = cast_send(h, "receiver-0", NS_RECV, p)
+        if cast_recv(h, 1500i32) is .Some(msg) {
+            if parse_receiver_status(msg.payload) is .Some(ri2) {
+                ri = move ri2
+            }
+        }
+        return .Some((move ri, .None))
+    }
+
+    if ri.transport_id.is_empty() {
+        return .Some((move ri, .None))
+    }
+    if !cast_send(h, ri.transport_id, NS_CONN, "{\"type\":\"CONNECT\"}") {
+        return .Some((move ri, .None))
+    }
+    if !cast_send(h, ri.transport_id, NS_MEDIA, "{\"type\":\"GET_STATUS\",\"requestId\":13}") {
+        return .Some((move ri, .None))
+    }
+    let ms_opt: Option<MediaStatusInfo> = .None
+    for _ in 0u64..8u64 {
+        let .Some(msg) = cast_recv(h, 2500i32) else { break }
+        if parse_media_status(msg.payload) is .Some(ms) {
+            ms_opt = .Some(move ms)
+            break
+        }
+    }
+    if action == "status" {
+        return .Some((move ri, move ms_opt))
+    }
+    let msid = match ms_opt {
+        .Some(ms) => {
+            if action == "seek" {
+                let raw_pos = val_f64 ?? 0.0
+                let pos = if raw_pos > 0.0 { raw_pos } else { 0.0 }
+                // On growing HLS EVENT streams (`duration <= 0`), CAF rejects or clamps SEEK outside `liveSeekableRange`.
+                if ms.duration <= 0.0 && ms.has_live_range && (pos < ms.live_seekable_start || pos > ms.live_seekable_end - 2.0) {
+                    let rej = ms.clone()
+                    rej.seek_rejected = true
+                    return .Some((move ri, .Some(move rej)))
+                }
+            }
+            ms.media_session_id
+        },
+        .None => return .Some((move ri, .None)),
+    }
+
+    let style_json = cast_sub_style_json(val_f64 ?? 1.15)
+    if action == "sub_reload" {
+        if val_u32 is .Some(tid) {
+            if tid > 0u32 {
+                let _ = cast_send(h, ri.transport_id, NS_MEDIA, "{\"type\":\"EDIT_TRACKS_INFO\",\"requestId\":13,\"mediaSessionId\":$msid,\"activeTrackIds\":[]}")
+                let _ = cast_recv(h, 400i32)
+            }
+        }
+    }
+    let cmd_json = if action == "pause" {
+        "{\"type\":\"PAUSE\",\"requestId\":14,\"mediaSessionId\":$msid}"
+    } else if action == "resume" || action == "play" {
+        "{\"type\":\"PLAY\",\"requestId\":14,\"mediaSessionId\":$msid}"
+    } else if action == "seek" {
+        let pos = val_f64 ?? 0.0
+        "{\"type\":\"SEEK\",\"requestId\":14,\"mediaSessionId\":$msid,\"currentTime\":${torr.sys.format_f64_2(if pos > 0.0 { pos } else { 0.0 })}}"
+    } else if action == "subtitle" || action == "sub_scale" || action == "sub_reload" {
+        match val_u32 {
+            .Some(tid) => if tid > 0u32 {
+                "{\"type\":\"EDIT_TRACKS_INFO\",\"requestId\":14,\"mediaSessionId\":$msid,\"activeTrackIds\":[$tid],\"textTrackStyle\":$style_json}"
+            } else {
+                "{\"type\":\"EDIT_TRACKS_INFO\",\"requestId\":14,\"mediaSessionId\":$msid,\"activeTrackIds\":[],\"textTrackStyle\":$style_json}"
+            },
+            .None => "{\"type\":\"EDIT_TRACKS_INFO\",\"requestId\":14,\"mediaSessionId\":$msid,\"activeTrackIds\":[],\"textTrackStyle\":$style_json}",
+        }
+    } else {
+        return .Some((move ri, move ms_opt))
+    }
+    if !cast_send(h, ri.transport_id, NS_MEDIA, cmd_json) {
+        return .Some((move ri, move ms_opt))
+    }
+    let latest_ms = ms_opt
+    for _ in 0u64..6u64 {
+        let .Some(msg) = cast_recv(h, 2000i32) else { break }
+        let raw_p: [u8] = msg.payload
+        let mtype = json_field_str(raw_p, "type") ?? ""
+        if action == "seek" && (mtype == "INVALID_REQUEST" || mtype == "ERROR" || mtype == "LOAD_FAILED") {
+            if latest_ms is .Some(prev_ms) {
+                let rej = prev_ms.clone()
+                rej.seek_rejected = true
+                return .Some((move ri, .Some(move rej)))
+            }
+            return .Some((move ri, .None))
+        }
+        if parse_media_status(msg.payload) is .Some(ms2) {
+            let rid = json_field_i64(raw_p, "requestId") ?? 0i64
+            let state_matches = if action == "pause" {
+                ms2.player_state == "PAUSED"
+            } else if action == "resume" || action == "play" {
+                ms2.player_state == "PLAYING" || ms2.player_state == "BUFFERING"
+            } else {
+                rid == 14i64
+            }
+            latest_ms = .Some(ms2.clone())
+            if rid == 14i64 || state_matches {
+                return .Some((move ri, .Some(move ms2)))
+            }
+        }
+    }
+    .Some((move ri, move latest_ms))
+}
+
+// ============================================================================
+// 3. Passive Device Parsing & Lookup
+// ============================================================================
+
+pub fn discover_devices(timeout_ms: i32) -> Vec<CastDevice> needs { torr.sys.OsExt } {
+    let raw_json = torr.sys.discover_cast_devices_json(timeout_ms)
+    let raw: [u8] = raw_json
+    let out: Vec<CastDevice> = []
+    let cur = std.json.Cursor.new(raw)
+    let arr = try { cur.field("devices")? } catch { _ => return out }
+    let i: u64 = 0u64
+    loop {
+        let elem = try { arr.index(i)? } catch { _ => break }
+        i += 1u64
+        let id = try { elem.field("id")?.as_str()? } catch { _ => "" }
+        let name = try { elem.field("name")?.as_str()? } catch { _ => "" }
+        let model = try { elem.field("model")?.as_str()? } catch { _ => "" }
+        let ip = try { elem.field("ip")?.as_str()? } catch { _ => "" }
+        let port = (try { elem.field("port")?.as_u64()? } catch { _ => 8009u64 }).to_u16()
+        let protocol = try { elem.field("protocol")?.as_str()? } catch { _ => "chromecast" }
+        let status = try { elem.field("status")?.as_str()? } catch { _ => "" }
+        let busy = try { elem.field("busy")?.as_bool()? } catch { _ => false }
+        if !ip.is_empty() {
+            out.push(CastDevice { id, name, model, ip, port, protocol, status, busy })
+        }
+    }
+    out
+}
+
+pub fn find_device(query: Option<str>, timeout_ms: i32) -> Option<CastDevice> needs { torr.sys.OsExt } {
+    let devs = discover_devices(timeout_ms)
+    if devs.is_empty() { return .None }
+    match query {
+        .Some(q) => {
+            let ql = torr.sys.ascii_lower(q.trim())
+            if ql.is_empty() { return .Some(devs[0].clone()) }
+            for i in 0u64..devs.len() {
+                if torr.sys.ascii_lower(devs[i].name) == ql || devs[i].ip == ql || devs[i].id == ql {
+                    return .Some(devs[i].clone())
+                }
+            }
+            for i in 0u64..devs.len() {
+                if torr.sys.ascii_lower(devs[i].name).contains(ql) {
+                    return .Some(devs[i].clone())
+                }
+            }
+            .None
+        },
+        .None => .Some(devs[0].clone()),
+    }
+}
+
+// ============================================================================
+// 4. Media Probing, Lossless HEVC/AAC Remux, WebVTT Subtitles & Resume Store
+// ============================================================================
+
+priv fn exit_is_zero(st: std.sys.Exit) -> bool {
+    match st {
+        .Code(c) => c == 0u8,
+        _ => false,
+    }
+}
+
+pub fn probe_media_file(ffprobe_path: str, path: str) -> MediaProbe needs { std.sys.Process } {
+    let empty = MediaProbe {
+        duration_secs: 0.0,
+        video_codec: "",
+        audio_codec: "",
+        audio_channels: 0u32,
+        audio_tracks: [],
+        chapters: [],
+        sub_indices: [],
+        sub_names: [],
+        sub_langs: [],
+    }
+    let cmd = std.sys.Command {
+        program: ffprobe_path.clone(),
+        args: [
+            "-v", "error", "-of", "json",
+            "-show_chapters",
+            "-show_entries", "format=duration:stream=index,codec_type,codec_name,channels:stream_tags=language,title:chapter=start_time,end_time:chapter_tags=title",
+            "-i", path.clone(),
+        ],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 10_000_000_000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return empty }
+    if !exit_is_zero(out.status) || out.stdout.is_empty() {
+        return empty
+    }
+    let raw: [u8] = out.stdout
+    let cur = std.json.Cursor.new(raw)
+    let dur_str = try { cur.field("format")?.field("duration")?.as_str()? } catch { _ => "" }
+    let dur = try { std.num.parse_f64(dur_str)? } catch { _ => 0.0 }
+    let vcodec = ""
+    let acodec = ""
+    let ach: u32 = 0u32
+    let atracks: Vec<AudioTrack> = []
+    let chaps: Vec<Chapter> = []
+    let s_idx: Vec<u32> = []
+    let s_names: Vec<str> = []
+    let s_langs: Vec<str> = []
+
+    if try { let arr = cur.field("streams")?; Option<std.json.Cursor>.Some(arr) } catch { _ => Option<std.json.Cursor>.None } is .Some(arr) {
+        let i: u64 = 0u64
+        let aud_ord: u32 = 0u32
+        let sub_ord: u32 = 0u32
+        loop {
+            let s = try { arr.index(i)? } catch { _ => break }
+            i += 1u64
+            let ctype = try { s.field("codec_type")?.as_str()? } catch { _ => "" }
+            let cname = try { s.field("codec_name")?.as_str()? } catch { _ => "" }
+            if ctype == "video" && vcodec.is_empty() {
+                // Skip embedded album art streams (mjpeg/png/bmp) inside audio files (FLAC/MP3/M4A)!
+                if cname != "mjpeg" && cname != "png" && cname != "bmp" && cname != "gif" {
+                    vcodec = move cname
+                }
+            } else if ctype == "audio" {
+                let ch = (try { s.field("channels")?.as_u64()? } catch { _ => 2u64 }).to_u32()
+                let lang = try { s.field("tags")?.field("language")?.as_str()? } catch { _ => "und" }
+                let title = try { s.field("tags")?.field("title")?.as_str()? } catch { _ => "" }
+                if acodec.is_empty() {
+                    acodec = cname.clone()
+                    ach = ch
+                }
+                if atracks.len() < 16u64 {
+                    let lbl = if !title.is_empty() {
+                        title
+                    } else if lang != "und" {
+                        lang.clone()
+                    } else {
+                        "Audio ${aud_ord + 1u32}"
+                    }
+                    atracks.push(AudioTrack { ord: aud_ord, codec: move cname, channels: ch, language: move lang, title: move lbl })
+                }
+                aud_ord += 1u32
+            } else if ctype == "subtitle" {
+                let is_text = cname == "subrip" || cname == "ass" || cname == "ssa" || cname == "webvtt" || cname == "mov_text" || cname == "srt"
+                if is_text && s_idx.len() < 48u64 {
+                    let lang = try { s.field("tags")?.field("language")?.as_str()? } catch { _ => "und" }
+                    let title = try { s.field("tags")?.field("title")?.as_str()? } catch { _ => "" }
+                    let label = if !title.is_empty() { title } else if lang != "und" { lang.clone() } else { "Subtitle ${sub_ord + 1u32}" }
+                    s_idx.push(sub_ord)
+                    s_names.push(move label)
+                    s_langs.push(move lang)
+                }
+                sub_ord += 1u32
+            }
+        }
+    }
+    if try { let carr = cur.field("chapters")?; Option<std.json.Cursor>.Some(carr) } catch { _ => Option<std.json.Cursor>.None } is .Some(carr) {
+        let ci: u64 = 0u64
+        loop {
+            if chaps.len() >= 64u64 { break }
+            let c = try { carr.index(ci)? } catch { _ => break }
+            ci += 1u64
+            let st_s = try { c.field("start_time")?.as_str()? } catch { _ => "" }
+            let en_s = try { c.field("end_time")?.as_str()? } catch { _ => "" }
+            let st_v = try { std.num.parse_f64(st_s)? } catch { _ => -1.0 }
+            let en_v = try { std.num.parse_f64(en_s)? } catch { _ => st_v }
+            let ctitle = try { c.field("tags")?.field("title")?.as_str()? } catch { _ => "Chapter $ci" }
+            if st_v >= 0.0 {
+                chaps.push(Chapter { start_secs: st_v, end_secs: en_v, title: move ctitle })
+            }
+        }
+    }
+    MediaProbe {
+        duration_secs: dur,
+        video_codec: move vcodec,
+        audio_codec: move acodec,
+        audio_channels: ach,
+        audio_tracks: move atracks,
+        chapters: move chaps,
+        sub_indices: move s_idx,
+        sub_names: move s_names,
+        sub_langs: move s_langs,
+    }
+}
+
+pub struct PreparedCastMedia {
+    pub media_file_path: str
+    pub media_content_type: str
+    pub hls_dir: str
+    pub hls_fmp4: bool
+    pub hls_base_secs: f64
+    pub hls_end_secs: f64
+    pub hls_cleanup_dir: str
+    pub subs_cleanup_dir: str
+    pub ffmpeg_pid: i32
+    pub remuxed: bool
+    pub video_codec: str
+    pub audio_codec: str
+    pub audio_channels: u32
+    pub audio_tracks: Vec<AudioTrack>
+    pub chapters: Vec<Chapter>
+    pub duration_secs: f64
+    pub subtitles: Vec<SubTrack>
+    pub pending_subs: Option<PendingSubExtract>
+}
+
+priv struct FfmpegCaps {
+    pub has_aac_at: bool
+    pub has_h264_vt: bool
+}
+
+priv fn probe_ffmpeg_caps(ffmpeg_path: str) -> FfmpegCaps needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: ffmpeg_path.clone(),
+        args: ["-hide_banner", "-encoders"],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 4_000_000_000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        _ => return FfmpegCaps { has_aac_at: false, has_h264_vt: false },
+    }
+    FfmpegCaps {
+        has_aac_at: out.stdout.contains("aac_at"),
+        has_h264_vt: out.stdout.contains("h264_videotoolbox"),
+    }
+}
+
+priv fn is_english_lang(lang: str, name: str) -> bool {
+    let ll = torr.sys.ascii_lower(lang)
+    let nl = torr.sys.ascii_lower(name)
+    ll == "eng" || ll == "en" || ll.starts_with("en-") || ll.starts_with("en_") || nl.contains("english")
+}
+
+/// Count `#EXTINF:` segments, sum buffered duration, and detect `#EXT-X-ENDLIST` in an HLS playlist.
+pub fn inspect_m3u8(path: str) -> (u64, f64, bool) needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return (0u64, 0.0, false) }
+    let lines = text.lines()
+    let count: u64 = 0u64
+    let secs: f64 = 0.0
+    let ended = false
+    for i in 0u64..lines.len() {
+        let ln = lines[i].trim()
+        if ln == "#EXT-X-ENDLIST" {
+            ended = true
+        } else if ln.starts_with("#EXTINF:") {
+            count += 1u64
+            let rest = ln[8..ln.len()].clone()
+            let comma = try { rest.find(",")? } catch { _ => rest.len() }
+            let d = try { std.num.parse_f64(rest[0..comma].trim())? } catch { _ => 4.0 }
+            secs += d
+        }
+    }
+    (count, secs, ended)
+}
+
+/// Find the exact on-disk `.ts` HLS segment path covering `rel_secs` inside `hls_dir`.
+pub fn find_hls_segment_for(hls_dir: str, rel_secs: f64) -> Option<str> needs { std.sys.Fs } {
+    if hls_dir.is_empty() || rel_secs < 0.0 { return .None }
+    let mpath = std.path.join(hls_dir, "stream.m3u8")
+    let text = try { std.sys.Fs.read_text(mpath)? } catch { _ => return .None }
+    let lines = text.lines()
+    let acc: f64 = 0.0
+    let pending_dur: f64 = -1.0
+    for i in 0u64..lines.len() {
+        let ln = lines[i].trim()
+        if ln.starts_with("#EXTINF:") {
+            let rest = ln[8..ln.len()].clone()
+            let comma = try { rest.find(",")? } catch { _ => rest.len() }
+            pending_dur = try { std.num.parse_f64(rest[0..comma].trim())? } catch { _ => 4.0 }
+        } else if pending_dur >= 0.0 && !ln.is_empty() && !ln.starts_with("#") {
+            let seg_end = acc + pending_dur
+            if rel_secs <= seg_end && ln.ends_with(".ts") {
+                let full = std.path.join(hls_dir, ln)
+                let ok = try { std.sys.Fs.stat(full)?.len > 4096u64 } catch { _ => false }
+                if ok { return .Some(move full) }
+            }
+            acc = seg_end
+            pending_dur = -1.0
+        }
+    }
+    .None
+}
+
+pub const THUMB_W: u64 = 240u64
+pub const THUMB_H: u64 = 135u64
+pub const THUMB_RGBA_LEN: u64 = 240u64 * 135u64 * 4u64
+
+/// Extract one ultra-fast 240x135 raw RGBA8 preview frame (~60ms on Apple Silicon).
+/// Prefers already-written HLS `.ts` segments on disk (works even for live streaming torrents with zero torrent I/O),
+/// otherwise seeks directly on `file_path` using `-noaccurate_seek -ss <t>` before `-i`.
+pub fn extract_cast_thumb_rgba(
+    ffmpeg_path: str,
+    hls_dir: str,
+    hls_fmp4: bool,
+    hls_base_secs: f64,
+    file_path: str,
+    allow_file_seek: bool,
+    target_secs: f64,
+) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Process } {
+    let t = if target_secs > 0.0 { target_secs } else { 0.0 }
+    let args: Vec<str> = ["-v", "error", "-nostdin", "-threads", "2", "-probesize", "131072", "-analyzeduration", "100000"]
+
+    let seg_opt = if !hls_dir.is_empty() && !hls_fmp4 && t >= hls_base_secs {
+        find_hls_segment_for(hls_dir, t - hls_base_secs)
+    } else {
+        Option<str>.None
+    }
+
+    if seg_opt is .Some(seg_path) {
+        args.push("-i")
+        args.push(move seg_path)
+    } else if allow_file_seek && !file_path.is_empty() {
+        args.push("-noaccurate_seek")
+        args.push("-ss")
+        args.push(torr.sys.format_f64_2(t))
+        args.push("-i")
+        args.push(file_path.clone())
+    } else {
+        return .None
+    }
+
+    args.push("-an")
+    args.push("-sn")
+    args.push("-dn")
+    args.push("-frames:v")
+    args.push("1")
+    args.push("-vf")
+    args.push("scale=240:135:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=240:135:(ow-iw)/2:(oh-ih)/2:black")
+    args.push("-f")
+    args.push("rawvideo")
+    args.push("-pix_fmt")
+    args.push("rgba")
+    args.push("pipe:1")
+
+    let cmd = std.sys.Command {
+        program: ffmpeg_path.clone(),
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 2_500_000_000u64,
+    }
+    let out = try { std.sys.run_bytes(cmd, 262144u64)? } catch { _ => return .None }
+    if !exit_is_zero(out.status) || out.stdout.len() != THUMB_RGBA_LEN {
+        return .None
+    }
+    .Some(move out.stdout)
+}
+
+/// Probe the exact video keyframe PTS (`av_seek_frame` backward snap) that `ffmpeg -noaccurate_seek -ss <seek_secs>`
+/// lands on (~25ms on local MKV/MP4). Ensures WebVTT subtitle shifting and movie clock match frame 0 to the millisecond.
+priv fn probe_seek_keyframe_pts(ffprobe_path: str, input_target: str, seek_secs: f64) -> Option<f64> needs { std.sys.Process } {
+    if ffprobe_path.is_empty() || input_target.is_empty() || seek_secs < 1.0 {
+        return .None
+    }
+    let iv = "${torr.sys.format_f64_2(seek_secs)}%+#1"
+    let cmd = std.sys.Command {
+        program: ffprobe_path.clone(),
+        args: [
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-read_intervals", move iv,
+            "-show_entries", "packet=pts_time",
+            "-of", "csv=p=0",
+            input_target.clone(),
+        ],
+        cwd: "",
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 3_000_000_000u64,
+    }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return .None }
+    if !exit_is_zero(out.status) || out.stdout.is_empty() {
+        return .None
+    }
+    let lines = out.stdout.lines()
+    for i in 0u64..lines.len() {
+        let ln = lines[i].trim()
+        if ln.is_empty() { continue }
+        let comma = try { ln.find(",")? } catch { _ => ln.len() }
+        let tok = ln[0..comma].trim()
+        let parsed: Option<f64> = try { Option<f64>.Some(std.num.parse_f64(tok)?) } catch { _ => Option<f64>.None }
+        if parsed is .Some(v) {
+            if v >= 0.0 && v <= seek_secs + 1.0 && (seek_secs - v) <= 30.0 {
+                return .Some(v)
+            }
+        }
+    }
+    .None
+}
+
+/// Spawn fast-start background HLS `ffmpeg` from `seek_secs` (using input `-noaccurate_seek -ss` when `>= 4s`)
+/// and wait until the first 2 segments are ready (~95ms on local MKV, ~1-2s on live streaming torrent).
+pub fn spawn_hls_stream(
+    ffmpeg_path: str,
+    ffprobe_opt: Option<str>,
+    input_target: str,
+    hls_dir: str,
+    video_codec: str,
+    audio_codec: str,
+    audio_channels: u32,
+    audio_ord: u32,
+    audio_passthrough: bool,
+    use_fmp4: bool,
+    force_h264: bool,
+    seek_secs: f64,
+    is_finished: bool,
+) -> Result<(i32, f64, f64), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, torr.sys.OsExt } {
+    let caps = probe_ffmpeg_caps(ffmpeg_path)
+    let m3u8_path = std.path.join(hls_dir, "stream.m3u8")
+    let use_seek = seek_secs >= 4.0
+    let actual_base = if use_seek {
+        // Probe exact keyframe PTS only on local finished files (~25ms); skip the extra HTTP roundtrip on live torrent streams.
+        if is_finished && !input_target.starts_with("http://") {
+            match ffprobe_opt {
+                .Some(fp) => probe_seek_keyframe_pts(fp, input_target, seek_secs) ?? seek_secs,
+                .None => seek_secs,
+            }
+        } else {
+            seek_secs
+        }
+    } else {
+        0.0
+    }
+
+    let args: Vec<str> = ["-y", "-v", "error", "-nostdin"]
+    if input_target.starts_with("http://") {
+        args.push("-reconnect"); args.push("1")
+        args.push("-reconnect_streamed"); args.push("1")
+        args.push("-reconnect_delay_max"); args.push("2")
+    }
+    if use_seek {
+        args.push("-noaccurate_seek")
+        args.push("-ss")
+        args.push(torr.sys.format_f64_2(seek_secs))
+    }
+    args.push("-i"); args.push(input_target.clone())
+    args.push("-map"); args.push("0:v:0")
+    args.push("-map"); args.push("0:a:$audio_ord?")
+    args.push("-sn"); args.push("-dn")
+    args.push("-avoid_negative_ts"); args.push("make_zero")
+    args.push("-muxdelay"); args.push("0")
+    args.push("-muxpreload"); args.push("0")
+    args.push("-max_muxing_queue_size"); args.push("1024")
+
+    if !force_h264 && video_codec == "hevc" {
+        args.push("-c:v"); args.push("copy")
+        args.push("-tag:v"); args.push("hvc1")
+    } else if !force_h264 && (video_codec == "h264" || video_codec.is_empty()) {
+        args.push("-c:v"); args.push("copy")
+    } else if caps.has_h264_vt {
+        args.push("-c:v"); args.push("h264_videotoolbox")
+        args.push("-b:v"); args.push("8000k")
+        args.push("-pix_fmt"); args.push("yuv420p")
+    } else {
+        args.push("-c:v"); args.push("libx264")
+        args.push("-preset"); args.push("veryfast")
+        args.push("-crf"); args.push("21")
+        args.push("-pix_fmt"); args.push("yuv420p")
+    }
+
+    let can_passthrough = audio_passthrough && (audio_codec == "ac3" || audio_codec == "eac3")
+    if can_passthrough || (audio_codec == "aac" && audio_channels > 0u32 && audio_channels <= 2u32) {
+        args.push("-c:a"); args.push("copy")
+    } else if caps.has_aac_at {
+        args.push("-c:a"); args.push("aac_at")
+        args.push("-ac"); args.push("2")
+        args.push("-b:a"); args.push("256k")
+    } else {
+        args.push("-c:a"); args.push("aac")
+        args.push("-ac"); args.push("2")
+        args.push("-b:a"); args.push("256k")
+    }
+
+    args.push("-f"); args.push("hls")
+    args.push("-hls_time"); args.push("4")
+    args.push("-hls_list_size"); args.push("0")
+    args.push("-hls_playlist_type"); args.push("event")
+    args.push("-hls_flags"); args.push("independent_segments+temp_file")
+    if use_fmp4 {
+        args.push("-hls_segment_type"); args.push("fmp4")
+        args.push("-hls_fmp4_init_filename"); args.push("init.mp4")
+        args.push("-hls_segment_filename"); args.push(std.path.join(hls_dir, "seg_%05d.m4s"))
+    } else {
+        args.push("-hls_segment_type"); args.push("mpegts")
+        args.push("-hls_segment_filename"); args.push(std.path.join(hls_dir, "seg_%05d.ts"))
+    }
+    args.push(m3u8_path.clone())
+
+    let cmd = std.sys.Command {
+        program: ffmpeg_path.clone(),
+        args: move args,
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 0u64,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+        _ => return .Err("failed to launch ffmpeg HLS streamer"),
+    }
+    let ff_pid: i32 = match std.sys.IoChild.detach(move child) {
+        .Ok(p) => p.to_i32(),
+        .Err(err) => {
+            let std.sys.IoDetachError { child: ch, error: _ } = move err
+            std.sys.IoChild.abort(move ch)
+            return .Err("failed to detach ffmpeg HLS streamer")
+        },
+    }
+
+    let start_ns = std.perf.now_ns()
+    let wait_limit_ns: u64 = if is_finished { 15_000_000_000u64 } else { 30_000_000_000u64 }
+    let ready = false
+    let buf_secs: f64 = 0.0
+    loop {
+        let now_ns = std.perf.now_ns()
+        let elapsed_ns = if now_ns > start_ns { now_ns - start_ns } else { 0u64 }
+        if elapsed_ns >= wait_limit_ns { break }
+        let (seg_cnt, bs, ended) = inspect_m3u8(m3u8_path)
+        buf_secs = bs
+        let elapsed_ms = elapsed_ns / 1_000_000u64
+        if seg_cnt >= 2u64 || (seg_cnt >= 1u64 && (ended || elapsed_ms >= 2000u64)) {
+            ready = true
+            break
+        }
+        if torr.sys.OsExt.cast_pid_alive(ff_pid) == 0i32 {
+            let (s2, bs2, _) = inspect_m3u8(m3u8_path)
+            buf_secs = bs2
+            ready = s2 >= 1u64
+            break
+        }
+        std.time.sleep(std.time.millis(50i64))
+    }
+
+    if !ready {
+        torr.sys.OsExt.cast_kill_pgroup(ff_pid)
+        return .Err("video stream did not buffer in time (waiting for torrent pieces or codec error)")
+    }
+    .Ok((ff_pid, actual_base, actual_base + buf_secs))
+}
+
+/// Extract embedded text subtitles in a single `ffmpeg` pass off the video-startup critical path.
+/// Returns the subset of tracks whose `.vtt` file was successfully produced on disk.
+pub fn extract_pending_subtitles(ffmpeg_path: str, req: PendingSubExtract) -> Vec<SubTrack> needs { std.sys.Fs, std.sys.Process } {
+    let out_tracks: Vec<SubTrack> = []
+    if ffmpeg_path.is_empty() || req.ords.is_empty() { return out_tracks }
+    let _ = try { std.sys.Fs.make_dir_all(req.subs_dir)?; true } catch { _ => false }
+    let sargs: Vec<str> = ["-y", "-v", "error", "-nostdin", "-i", req.input_target.clone(), "-vn", "-an"]
+    let out_paths: Vec<str> = []
+    for j in 0u64..req.ords.len() {
+        let s_ord = req.ords[j]
+        let sid = req.start_id + j.to_u32()
+        let vtt_out = std.path.join(req.subs_dir, "sub-$sid.vtt")
+        sargs.push("-map")
+        sargs.push("0:s:$s_ord")
+        sargs.push("-c:s")
+        sargs.push("webvtt")
+        sargs.push(vtt_out.clone())
+        out_paths.push(move vtt_out)
+    }
+    let scmd = std.sys.Command {
+        program: ffmpeg_path.clone(),
+        args: move sargs,
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 60_000_000_000u64,
+    }
+    let _ = try { std.sys.Process.run_status(scmd)?; true } catch { _ => false }
+    for j in 0u64..req.ords.len() {
+        let vp = out_paths[j].clone()
+        let ok_vtt = try { std.sys.Fs.stat(vp)?.len > 10u64 } catch { _ => false }
+        if ok_vtt {
+            out_tracks.push(SubTrack {
+                id: req.start_id + j.to_u32(),
+                name: req.names[j].clone(),
+                language: req.langs[j].clone(),
+                vtt_path: move vp,
+            })
+        }
+    }
+    out_tracks
+}
+
+/// Unified instant-start Cast media preparation for BOTH finished files and live downloading torrents:
+/// - Compatible finished MP4 (H.264/HEVC + stereo AAC/MP3, default audio track) -> direct zero-copy `sendfile` MP4 (<1s)
+/// - Everything else (finished MKV/HEVC/5.1 OR live downloading torrent) -> instant-start background HLS Event
+///   (`stream.m3u8` + 4s `.ts` for H.264 or `.m4s` + `init.mp4` `-tag:v hvc1` for 10-bit HEVC) using Apple hardware `aac_at`!
+/// - Registers embedded text subtitles immediately and schedules single-pass extraction asynchronously so video starts immediately.
+pub fn prepare_cast_media(
+    input_target: str,
+    probe_target: str,
+    sidecar_dir: str,
+    is_finished: bool,
+    start_secs: f64,
+    audio_ord: u32,
+    audio_passthrough: bool,
+    token: str,
+    download_dir: str,
+    ffmpeg_opt: Option<str>,
+    ffprobe_opt: Option<str>,
+) -> Result<PreparedCastMedia, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, torr.sys.OsExt } {
+    let hls_root = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), "cast-hls")
+    let hls_dir = std.path.join(hls_root, token)
+    let subs_root = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), "cast-subs")
+    let subs_dir = std.path.join(subs_root, token)
+    let _ = try { std.sys.Fs.make_dir_all(hls_dir)?; true } catch { _ => false }
+    cleanup_stale_hls_dirs(download_dir, hls_dir)
+    cleanup_stale_sub_dirs(download_dir, subs_dir)
+
+    let probe = match ffprobe_opt {
+        .Some(fp) => {
+            let p1 = if !probe_target.is_empty() { probe_media_file(fp.clone(), probe_target) } else {
+                MediaProbe { duration_secs: 0.0, video_codec: "", audio_codec: "", audio_channels: 0u32, audio_tracks: [], chapters: [], sub_indices: [], sub_names: [], sub_langs: [] }
+            }
+            if p1.video_codec.is_empty() && probe_target != input_target {
+                probe_media_file(fp, input_target)
+            } else {
+                p1
+            }
+        },
+        .None => MediaProbe { duration_secs: 0.0, video_codec: "", audio_codec: "", audio_channels: 2u32, audio_tracks: [], chapters: [], sub_indices: [], sub_names: [], sub_langs: [] },
+    }
+
+    let sel_audio_ord: u32 = if !probe.audio_tracks.is_empty() && audio_ord.to_u64() < probe.audio_tracks.len() {
+        audio_ord
+    } else {
+        0u32
+    }
+    let sel_audio_codec = if !probe.audio_tracks.is_empty() {
+        probe.audio_tracks[sel_audio_ord.to_u64()].codec.clone()
+    } else {
+        probe.audio_codec.clone()
+    }
+    let sel_audio_channels = if !probe.audio_tracks.is_empty() {
+        probe.audio_tracks[sel_audio_ord.to_u64()].channels
+    } else {
+        probe.audio_channels
+    }
+
+    let low = torr.sys.ascii_lower(if !probe_target.is_empty() { probe_target } else { input_target })
+    let is_mp4 = low.ends_with(".mp4") || low.ends_with(".m4v")
+    let v_ok = probe.video_codec.is_empty() || probe.video_codec == "h264" || probe.video_codec == "hevc"
+    let a_ok = sel_audio_ord == 0u32 && !audio_passthrough && (sel_audio_codec.is_empty() || sel_audio_codec == "aac" || sel_audio_codec == "mp3") && sel_audio_channels <= 2u32
+
+    // 1. Subtitles: plan embedded extraction (clean English first, then SDH, then major languages up to 10)
+    //    into cast-subs/<token> asynchronously so video playback never blocks on subtitle demux, plus fast sidecar .vtt/.srt scan.
+    let subs: Vec<SubTrack> = []
+    let next_sub_id: u32 = 1u32
+    let used_subs_dir = false
+    let pending_subs: Option<PendingSubExtract> = .None
+    if is_finished && ffmpeg_opt is .Some(_) && !probe.sub_indices.is_empty() {
+        let chosen: Vec<u64> = []
+        // Pass 1: clean non-SDH English
+        for i in 0u64..probe.sub_indices.len() {
+            if chosen.len() >= 10u64 { break }
+            let nl = torr.sys.ascii_lower(probe.sub_names[i])
+            if is_english_lang(probe.sub_langs[i], probe.sub_names[i]) && !nl.contains("sdh") && !nl.contains("hi") && !nl.contains("cc") {
+                chosen.push(i)
+            }
+        }
+        // Pass 2: remaining English (SDH / forced)
+        for i in 0u64..probe.sub_indices.len() {
+            if chosen.len() >= 10u64 { break }
+            if !chosen.contains(i) && is_english_lang(probe.sub_langs[i], probe.sub_names[i]) {
+                chosen.push(i)
+            }
+        }
+        // Pass 3: common languages (Dutch, Spanish, French, German, Portuguese, Italian)
+        for i in 0u64..probe.sub_indices.len() {
+            if chosen.len() >= 10u64 { break }
+            if !chosen.contains(i) {
+                let ll = torr.sys.ascii_lower(probe.sub_langs[i])
+                let major = ll == "nld" || ll == "dut" || ll == "nl"
+                    || ll == "spa" || ll == "es"
+                    || ll == "fra" || ll == "fre" || ll == "fr"
+                    || ll == "deu" || ll == "ger" || ll == "de"
+                    || ll == "por" || ll == "pt"
+                    || ll == "ita" || ll == "it"
+                if major { chosen.push(i) }
+            }
+        }
+        // Pass 4: fill up to 10 tracks
+        for i in 0u64..probe.sub_indices.len() {
+            if chosen.len() >= 10u64 { break }
+            if !chosen.contains(i) {
+                chosen.push(i)
+            }
+        }
+        if !chosen.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(subs_dir)?; true } catch { _ => false }
+            used_subs_dir = true
+            let p_ords: Vec<u32> = []
+            let p_names: Vec<str> = []
+            let p_langs: Vec<str> = []
+            for j in 0u64..chosen.len() {
+                let ci = chosen[j]
+                let sid = next_sub_id + j.to_u32()
+                let vtt_out = std.path.join(subs_dir, "sub-$sid.vtt")
+                p_ords.push(probe.sub_indices[ci])
+                p_names.push(probe.sub_names[ci].clone())
+                p_langs.push(probe.sub_langs[ci].clone())
+                subs.push(SubTrack {
+                    id: sid,
+                    name: probe.sub_names[ci].clone(),
+                    language: probe.sub_langs[ci].clone(),
+                    vtt_path: move vtt_out,
+                })
+            }
+            pending_subs = .Some(PendingSubExtract {
+                subs_dir: subs_dir.clone(),
+                input_target: input_target.clone(),
+                start_id: next_sub_id,
+                ords: move p_ords,
+                names: move p_names,
+                langs: move p_langs,
+            })
+            next_sub_id += chosen.len().to_u32()
+        }
+    }
+
+    if !sidecar_dir.is_empty() {
+        let scan_dirs: Vec<str> = [
+            sidecar_dir.clone(),
+            std.path.join(sidecar_dir, "Subs"),
+            std.path.join(sidecar_dir, "subs"),
+            std.path.join(sidecar_dir, "Subtitles"),
+            std.path.join(sidecar_dir, "subtitles"),
+        ]
+        for di in 0u64..scan_dirs.len() {
+            if subs.len() >= 12u64 { break }
+            let sdir = scan_dirs[di]
+            let items = try { std.sys.Fs.list(sdir)? } catch { _ => continue }
+            for i in 0u64..items.len() {
+                if subs.len() >= 12u64 { break }
+                let n = items[i].name
+                let nl = torr.sys.ascii_lower(n)
+                if nl.ends_with(".vtt") {
+                    subs.push(SubTrack {
+                        id: next_sub_id,
+                        name: n[0..(n.len() - 4u64)].clone(),
+                        language: "en-US",
+                        vtt_path: std.path.join(sdir, n),
+                    })
+                    next_sub_id += 1u32
+                } else if nl.ends_with(".srt") && ffmpeg_opt is .Some(ff) {
+                    if !used_subs_dir {
+                        let _ = try { std.sys.Fs.make_dir_all(subs_dir)?; true } catch { _ => false }
+                        used_subs_dir = true
+                    }
+                    let vtt_out = std.path.join(subs_dir, "sub-$next_sub_id.vtt")
+                    let scmd = std.sys.Command {
+                        program: ff.clone(),
+                        args: ["-y", "-v", "error", "-nostdin", "-i", std.path.join(sdir, n), "-c:s", "webvtt", vtt_out.clone()],
+                        cwd: "",
+                        stdout: std.sys.Stream.Null,
+                        stderr: std.sys.Stream.Null,
+                        timeout_ns: 20_000_000_000u64,
+                    }
+                    let ok = try { exit_is_zero(std.sys.Process.run_status(scmd)?.status) } catch { _ => false }
+                    if ok {
+                        subs.push(SubTrack {
+                            id: next_sub_id,
+                            name: n[0..(n.len() - 4u64)].clone(),
+                            language: "en-US",
+                            vtt_path: move vtt_out,
+                        })
+                        next_sub_id += 1u32
+                    }
+                }
+            }
+        }
+    }
+    let subs_clean = if used_subs_dir { subs_dir.clone() } else { "" }
+
+    // 2. Direct zero-copy fast path for finished audio files (FLAC, MP3, M4A, WAV, OGG) and compatible MP4!
+    let is_audio_only = torr.metainfo.is_audio_ext(low) || (probe.video_codec.is_empty() && !sel_audio_codec.is_empty())
+    if is_audio_only {
+        if is_finished {
+            let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+            return .Ok(PreparedCastMedia {
+                media_file_path: input_target.clone(),
+                media_content_type: torr.metainfo.mime_of(low),
+                hls_dir: "",
+                hls_fmp4: false,
+                hls_base_secs: 0.0,
+                hls_end_secs: probe.duration_secs,
+                hls_cleanup_dir: "",
+                subs_cleanup_dir: move subs_clean,
+                ffmpeg_pid: 0i32,
+                remuxed: false,
+                video_codec: if sel_audio_codec.is_empty() { "audio" } else { sel_audio_codec.clone() },
+                audio_codec: sel_audio_codec,
+                audio_channels: sel_audio_channels,
+                audio_tracks: probe.audio_tracks,
+                chapters: probe.chapters,
+                duration_secs: probe.duration_secs,
+                subtitles: [],
+                pending_subs: .None,
+            })
+        }
+        // Live downloading audio: stream as audio-only stereo AAC HLS Event
+        let .Some(ff) = ffmpeg_opt else {
+            let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+            return .Err("ffmpeg is required to cast a downloading audio stream")
+        }
+        let caps = probe_ffmpeg_caps(ff)
+        let m3u8_path = std.path.join(hls_dir, "stream.m3u8")
+        let args: Vec<str> = ["-y", "-v", "error", "-nostdin"]
+        if input_target.starts_with("http://") {
+            args.push("-reconnect"); args.push("1")
+            args.push("-reconnect_streamed"); args.push("1")
+            args.push("-reconnect_delay_max"); args.push("2")
+        }
+        args.push("-i"); args.push(input_target.clone())
+        args.push("-vn"); args.push("-sn"); args.push("-dn")
+        args.push("-map"); args.push("0:a:0")
+        if caps.has_aac_at {
+            args.push("-c:a"); args.push("aac_at")
+        } else {
+            args.push("-c:a"); args.push("aac")
+        }
+        args.push("-ac"); args.push("2")
+        args.push("-b:a"); args.push("256k")
+        args.push("-f"); args.push("hls")
+        args.push("-hls_time"); args.push("4")
+        args.push("-hls_list_size"); args.push("0")
+        args.push("-hls_playlist_type"); args.push("event")
+        args.push("-hls_flags"); args.push("independent_segments+temp_file")
+        args.push("-hls_segment_type"); args.push("mpegts")
+        args.push("-hls_segment_filename"); args.push(std.path.join(hls_dir, "seg_%05d.ts"))
+        args.push(m3u8_path.clone())
+
+        let cmd = std.sys.Command {
+            program: ff.clone(),
+            args: move args,
+            cwd: "",
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            timeout_ns: 0u64,
+        }
+        let opts = std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Null,
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            own_group: true,
+            reset_sigpipe: true,
+            detached: true,
+        }
+        let child = try { std.sys.spawn_io(cmd, opts)? } catch {
+            _ => {
+                let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+                return .Err("failed to launch ffmpeg audio HLS streamer")
+            },
+        }
+        let ff_pid: i32 = match std.sys.IoChild.detach(move child) {
+            .Ok(p) => p.to_i32(),
+            .Err(err) => {
+                let std.sys.IoDetachError { child: ch, error: _ } = move err
+                std.sys.IoChild.abort(move ch)
+                let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+                return .Err("failed to detach ffmpeg audio HLS streamer")
+            },
+        }
+        let start_ns = std.perf.now_ns()
+        let ready = false
+        loop {
+            let now_ns = std.perf.now_ns()
+            let elapsed_ns = if now_ns > start_ns { now_ns - start_ns } else { 0u64 }
+            if elapsed_ns >= 15_000_000_000u64 { break }
+            let (seg_cnt, _, ended) = inspect_m3u8(m3u8_path)
+            if seg_cnt >= 2u64 || (seg_cnt >= 1u64 && ended) { ready = true; break }
+            if torr.sys.OsExt.cast_pid_alive(ff_pid) == 0i32 {
+                let (s2, _, _) = inspect_m3u8(m3u8_path)
+                ready = s2 >= 1u64
+                break
+            }
+            std.time.sleep(std.time.millis(80i64))
+        }
+        if !ready {
+            torr.sys.OsExt.cast_kill_pgroup(ff_pid)
+            let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+            return .Err("audio stream did not buffer in time")
+        }
+        return .Ok(PreparedCastMedia {
+            media_file_path: "",
+            media_content_type: "application/x-mpegurl",
+            hls_dir: hls_dir.clone(),
+            hls_fmp4: false,
+            hls_base_secs: 0.0,
+            hls_end_secs: 8.0,
+            hls_cleanup_dir: move hls_dir,
+            subs_cleanup_dir: move subs_clean,
+            ffmpeg_pid: ff_pid,
+            remuxed: true,
+            video_codec: if sel_audio_codec.is_empty() { "audio" } else { sel_audio_codec.clone() },
+            audio_codec: sel_audio_codec,
+            audio_channels: sel_audio_channels,
+            audio_tracks: probe.audio_tracks,
+            chapters: probe.chapters,
+            duration_secs: probe.duration_secs,
+            subtitles: [],
+            pending_subs: .None,
+        })
+    }
+
+    if is_finished && is_mp4 && v_ok && a_ok {
+        let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+        return .Ok(PreparedCastMedia {
+            media_file_path: input_target.clone(),
+            media_content_type: "video/mp4",
+            hls_dir: "",
+            hls_fmp4: false,
+            hls_base_secs: 0.0,
+            hls_end_secs: probe.duration_secs,
+            hls_cleanup_dir: "",
+            subs_cleanup_dir: move subs_clean,
+            ffmpeg_pid: 0i32,
+            remuxed: false,
+            video_codec: if probe.video_codec.is_empty() { "h264" } else { probe.video_codec },
+            audio_codec: sel_audio_codec,
+            audio_channels: sel_audio_channels,
+            audio_tracks: probe.audio_tracks,
+            chapters: probe.chapters,
+            duration_secs: probe.duration_secs,
+            subtitles: move subs,
+            pending_subs: move pending_subs,
+        })
+    }
+
+    // 3. Instant-start background HLS Event (`stream.m3u8`) with fast input `-ss` resume for MKV, HEVC, 5.1, and live torrents!
+    let .Some(ff) = ffmpeg_opt else {
+        if is_finished && is_mp4 {
+            let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+            return .Ok(PreparedCastMedia {
+                media_file_path: input_target.clone(),
+                media_content_type: "video/mp4",
+                hls_dir: "",
+                hls_fmp4: false,
+                hls_base_secs: 0.0,
+                hls_end_secs: probe.duration_secs,
+                hls_cleanup_dir: "",
+                subs_cleanup_dir: move subs_clean,
+                ffmpeg_pid: 0i32,
+                remuxed: false,
+                video_codec: probe.video_codec,
+                audio_codec: sel_audio_codec,
+                audio_channels: sel_audio_channels,
+                audio_tracks: probe.audio_tracks,
+                chapters: probe.chapters,
+                duration_secs: probe.duration_secs,
+                subtitles: move subs,
+                pending_subs: move pending_subs,
+            })
+        }
+        let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+        if !subs_clean.is_empty() {
+            let _ = try { std.sys.Fs.remove_tree(subs_clean)?; true } catch { _ => false }
+        }
+        return .Err("ffmpeg is required to cast MKV, 5.1 audio, or live torrents")
+    }
+
+    let use_fmp4 = probe.video_codec == "hevc"
+    let (ff_pid, eff_base, eff_end) = match spawn_hls_stream(
+        ff,
+        ffprobe_opt,
+        input_target,
+        hls_dir.clone(),
+        probe.video_codec.clone(),
+        sel_audio_codec.clone(),
+        sel_audio_channels,
+        sel_audio_ord,
+        audio_passthrough,
+        use_fmp4,
+        false,
+        start_secs,
+        is_finished,
+    ) {
+        .Ok(r) => r,
+        .Err(e) => {
+            let _ = try { std.sys.Fs.remove_tree(hls_dir)?; true } catch { _ => false }
+            if !subs_clean.is_empty() {
+                let _ = try { std.sys.Fs.remove_tree(subs_clean)?; true } catch { _ => false }
+            }
+            return .Err(e)
+        },
+    }
+
+    .Ok(PreparedCastMedia {
+        media_file_path: "",
+        media_content_type: "application/x-mpegurl",
+        hls_dir: hls_dir.clone(),
+        hls_fmp4: use_fmp4,
+        hls_base_secs: eff_base,
+        hls_end_secs: eff_end,
+        hls_cleanup_dir: move hls_dir,
+        subs_cleanup_dir: move subs_clean,
+        ffmpeg_pid: ff_pid,
+        remuxed: true,
+        video_codec: if probe.video_codec.is_empty() { "h264" } else { probe.video_codec },
+        audio_codec: sel_audio_codec,
+        audio_channels: sel_audio_channels,
+        audio_tracks: probe.audio_tracks,
+        chapters: probe.chapters,
+        duration_secs: probe.duration_secs,
+        subtitles: move subs,
+        pending_subs: move pending_subs,
+    })
+}
+
+/// Save a resume position (seconds) for `source_key` in `<download_dir>/.torr-state/resume.txt`.
+pub fn save_resume_pos(download_dir: str, source_key: str, pos_secs: f64) needs { std.sys.Fs } {
+    if source_key.is_empty() || pos_secs < 5.0 { return }
+    let sdir = std.path.join(download_dir, torr.catalog.STATE_DIR)
+    let _ = try { std.sys.Fs.make_dir_all(sdir)?; true } catch { _ => false }
+    let rpath = std.path.join(sdir, "resume.tsv")
+    let existing = try { std.sys.Fs.read_text(rpath)? } catch { _ => "" }
+    let out = std.bytes.Bytes.with_capacity(existing.len() + 128u64)
+    let lines = existing.lines()
+    for i in 0u64..lines.len() {
+        let ln = lines[i].trim()
+        if ln.is_empty() { continue }
+        let tab = try { ln.find("\t")? } catch { _ => ln.len() }
+        if ln[0..tab] != source_key {
+            out.push_str(ln)
+            out.push_byte('\n')
+        }
+    }
+    out.push_str(source_key)
+    out.push_byte('\t')
+    out.push_str(torr.sys.format_f64_2(pos_secs))
+    out.push_byte('\n')
+    let _ = try { std.sys.Fs.write_atomic(rpath, out)?; true } catch { _ => false }
+}
+
+pub fn load_resume_pos(download_dir: str, source_key: str) -> f64 needs { std.sys.Fs } {
+    if source_key.is_empty() { return 0.0 }
+    let rpath = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), "resume.tsv")
+    let text = try { std.sys.Fs.read_text(rpath)? } catch { _ => return 0.0 }
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let ln = lines[i].trim()
+        let tab = try { ln.find("\t")? } catch { _ => continue }
+        if ln[0..tab] == source_key {
+            return try { std.num.parse_f64(ln[(tab + 1u64)..ln.len()])? } catch { _ => 0.0 }
+        }
+    }
+    0.0
+}
+
+/// Load the furthest saved resume timestamp across two equivalent keys (e.g. `<ih>:<fi>` and `<file_path>`).
+pub fn load_resume_pos_any(download_dir: str, key1: str, key2: str) -> f64 needs { std.sys.Fs } {
+    let p1 = load_resume_pos(download_dir, key1)
+    let p2 = if !key2.is_empty() && key2 != key1 { load_resume_pos(download_dir, key2) } else { 0.0 }
+    if p2 > p1 { p2 } else { p1 }
+}
+
+/// Keep both `<ih>:<fi>` and `<file_path>` synchronized in `resume.tsv` so switching between
+/// live torrent cast and library file cast always resumes cleanly from the exact same spot.
+pub fn save_resume_pos_pair(download_dir: str, key1: str, key2: str, pos_secs: f64) needs { std.sys.Fs } {
+    if pos_secs < 5.0 { return }
+    if !key1.is_empty() {
+        save_resume_pos(download_dir, key1, pos_secs)
+    }
+    if !key2.is_empty() && key2 != key1 {
+        save_resume_pos(download_dir, key2, pos_secs)
+    }
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_alnum_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// Extract `(season, episode)` from common release naming (`S01E02`, `s1e2`, `1x02`), ignoring resolutions like `1920x1080`.
+pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
+    let low = torr.sys.ascii_lower(name)
+    let n = low.len()
+    let i: u64 = 0u64
+    while i + 3u64 < n {
+        let c = low.byte(i)
+        if c == 's' && (i == 0u64 || !is_alnum_byte(low.byte(i - 1u64))) {
+            let j = i + 1u64
+            let s_val: u32 = 0u32
+            let s_digs: u64 = 0u64
+            while j < n && is_ascii_digit(low.byte(j)) && s_digs < 2u64 {
+                s_val = s_val * 10u32 + (low.byte(j) - '0').to_u32()
+                j += 1u64
+                s_digs += 1u64
+            }
+            if s_digs > 0u64 && j < n && low.byte(j) == 'e' {
+                let k = j + 1u64
+                let e_val: u32 = 0u32
+                let e_digs: u64 = 0u64
+                while k < n && is_ascii_digit(low.byte(k)) && e_digs < 3u64 {
+                    e_val = e_val * 10u32 + (low.byte(k) - '0').to_u32()
+                    k += 1u64
+                    e_digs += 1u64
+                }
+                if e_digs > 0u64 && (k == n || !is_ascii_digit(low.byte(k))) {
+                    return .Some((s_val, e_val))
+                }
+            }
+        }
+        i += 1u64
+    }
+    // Fallback `NxNN` (e.g. `1x02`), strictly 1-2 season digits and 2-3 episode digits on non-alnum boundaries.
+    let k: u64 = 0u64
+    while k + 3u64 < n {
+        if is_ascii_digit(low.byte(k)) && (k == 0u64 || !is_alnum_byte(low.byte(k - 1u64))) {
+            let j = k
+            let s_val: u32 = 0u32
+            let s_digs: u64 = 0u64
+            while j < n && is_ascii_digit(low.byte(j)) && s_digs < 3u64 {
+                s_val = s_val * 10u32 + (low.byte(j) - '0').to_u32()
+                j += 1u64
+                s_digs += 1u64
+            }
+            if s_digs >= 1u64 && s_digs <= 2u64 && j < n && low.byte(j) == 'x' {
+                let m = j + 1u64
+                let e_val: u32 = 0u32
+                let e_digs: u64 = 0u64
+                while m < n && is_ascii_digit(low.byte(m)) && e_digs < 4u64 {
+                    e_val = e_val * 10u32 + (low.byte(m) - '0').to_u32()
+                    m += 1u64
+                    e_digs += 1u64
+                }
+                if e_digs >= 2u64 && e_digs <= 3u64 && s_val < 50u32 && e_val < 200u32 && (m == n || !is_alnum_byte(low.byte(m))) {
+                    return .Some((s_val, e_val))
+                }
+            }
+        }
+        k += 1u64
+    }
+    .None
+}
+
+/// Find the next episode `(display_name, file_index)` inside a multi-file torrent list.
+pub fn find_next_episode_from_list(names: [str], cur_idx: u64) -> Option<(str, u64)> {
+    if cur_idx >= names.len() { return .None }
+    let .Some((season, ep)) = parse_episode_code(names[cur_idx]) else { return .None }
+    let target_ep = ep + 1u32
+    for i in 0u64..names.len() {
+        if i == cur_idx { continue }
+        if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(names[i])) { continue }
+        if parse_episode_code(names[i]) is .Some((s2, e2)) {
+            if s2 == season && e2 == target_ep {
+                return .Some((names[i].clone(), i))
+            }
+        }
+    }
+    .None
+}
+
+/// Find the next episode `(display_name, full_path)` in the same folder (or sibling library folders) as `current_path`.
+pub fn find_next_episode_in_dir(current_path: str, download_dir: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    if current_path.is_empty() { return .None }
+    let cur_base = try { std.path.file_name(current_path)? } catch { _ => current_path }
+    let .Some((season, ep)) = parse_episode_code(cur_base) else { return .None }
+    let target_ep = ep + 1u32
+    let pdir = try { std.path.parent(current_path)? } catch { _ => "" }
+    if !pdir.is_empty() {
+        let items = try { std.sys.Fs.list(pdir)? } catch { _ => [] }
+        for i in 0u64..items.len() {
+            let n = items[i].name
+            if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(n)) { continue }
+            if parse_episode_code(n) is .Some((s2, e2)) {
+                if s2 == season && e2 == target_ep {
+                    let full = std.path.join(pdir, n)
+                    if full != current_path {
+                        return .Some((n.clone(), move full))
+                    }
+                }
+            }
+        }
+    }
+    // Also check top-level sibling download folders in `download_dir` (e.g., separate single-episode torrents)
+    if !download_dir.is_empty() {
+        let dirs = try { std.sys.Fs.list(download_dir)? } catch { _ => [] }
+        for i in 0u64..dirs.len() {
+            let dn = dirs[i].name
+            if dn.starts_with(".") { continue }
+            let dpath = std.path.join(download_dir, dn)
+            if dpath == pdir { continue }
+            let sub = try { std.sys.Fs.list(dpath)? } catch { _ => continue }
+            for j in 0u64..sub.len() {
+                let fn_name = sub[j].name
+                if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(fn_name)) { continue }
+                if parse_episode_code(fn_name) is .Some((s2, e2)) {
+                    if s2 == season && e2 == target_ep {
+                        return .Some((fn_name.clone(), std.path.join(dpath, fn_name)))
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub const CAST_SESSION_FILE: str = "cast-session.json"
+
+/// Persisted snapshot of the active Cast session (`<download_dir>/.torr-state/cast-session.json`)
+/// so daemon restarts, upgrades, or crashes pick up right where playback left off.
+pub struct SavedCastSession {
+    pub device_name: str
+    pub device_ip: str
+    pub device_port: u16
+    pub source_kind: str
+    pub source_key: str
+    pub torrent_ih_hex: str
+    pub torrent_file_idx: u64
+    pub file_path: str
+    pub title: str
+    pub current_time: f64
+    pub duration: f64
+    pub active_subtitle: Option<u32>
+    pub active_audio: u32
+    pub audio_passthrough: bool
+    pub sub_offset_secs: f64
+    pub sub_scale: f64
+    pub paused: bool
+    pub auto_resume: bool
+    pub saved_at_unix: u64
+}
+
+pub fn SavedCastSession.to_json(s: SavedCastSession) -> str {
+    let out = std.bytes.Bytes.with_capacity(512u64)
+    out.push_str("{\"device_name\":")
+    torr.sys.push_json_str(mut out, s.device_name)
+    out.push_str(",\"device_ip\":")
+    torr.sys.push_json_str(mut out, s.device_ip)
+    out.push_str(",\"device_port\":")
+    out.push_u64(s.device_port.to_u64())
+    out.push_str(",\"source_kind\":")
+    torr.sys.push_json_str(mut out, s.source_kind)
+    out.push_str(",\"source_key\":")
+    torr.sys.push_json_str(mut out, s.source_key)
+    out.push_str(",\"torrent_id\":")
+    torr.sys.push_json_str(mut out, s.torrent_ih_hex)
+    out.push_str(",\"file_index\":")
+    out.push_u64(s.torrent_file_idx)
+    out.push_str(",\"file_path\":")
+    torr.sys.push_json_str(mut out, s.file_path)
+    out.push_str(",\"title\":")
+    torr.sys.push_json_str(mut out, s.title)
+    out.push_str(",\"current_time\":")
+    out.push_str(torr.sys.format_f64_2(s.current_time))
+    out.push_str(",\"duration\":")
+    out.push_str(torr.sys.format_f64_2(s.duration))
+    out.push_str(",\"active_subtitle\":")
+    match s.active_subtitle {
+        .Some(sid) => out.push_u64(sid.to_u64()),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"active_audio\":")
+    out.push_u64(s.active_audio.to_u64())
+    out.push_str(",\"audio_passthrough\":")
+    out.push_str(if s.audio_passthrough { "true" } else { "false" })
+    out.push_str(",\"sub_offset\":")
+    out.push_str(torr.sys.format_f64_2(s.sub_offset_secs))
+    out.push_str(",\"sub_scale\":")
+    out.push_str(torr.sys.format_f64_2(s.sub_scale))
+    out.push_str(",\"paused\":")
+    out.push_str(if s.paused { "true" } else { "false" })
+    out.push_str(",\"auto_resume\":")
+    out.push_str(if s.auto_resume { "true" } else { "false" })
+    out.push_str(",\"saved_at_unix\":")
+    out.push_u64(s.saved_at_unix)
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Atomically persist the active Cast session for seamless resume across daemon restarts.
+pub fn save_cast_session(download_dir: str, sess: CastSession, auto_resume: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if download_dir.is_empty() || !sess.active || (sess.device_ip.is_empty() && !sess.airplay_mode) { return }
+    if sess.source_kind.is_empty() { return }
+    let fp = if !sess.torrent_file_path.is_empty() {
+        sess.torrent_file_path.clone()
+    } else if !sess.media_file_path.is_empty() {
+        sess.media_file_path.clone()
+    } else if !sess.input_target.starts_with("http://") {
+        sess.input_target.clone()
+    } else {
+        ""
+    }
+    let saved = SavedCastSession {
+        device_name: sess.device_name.clone(),
+        device_ip: sess.device_ip.clone(),
+        device_port: sess.device_port,
+        source_kind: sess.source_kind.clone(),
+        source_key: sess.source_key.clone(),
+        torrent_ih_hex: sess.torrent_ih_hex.clone(),
+        torrent_file_idx: sess.torrent_file_idx,
+        file_path: move fp,
+        title: sess.title.clone(),
+        current_time: sess.current_time,
+        duration: sess.duration,
+        active_subtitle: sess.active_subtitle,
+        active_audio: sess.active_audio,
+        audio_passthrough: sess.audio_passthrough,
+        sub_offset_secs: sess.sub_offset_secs,
+        sub_scale: sess.sub_scale,
+        paused: sess.state == "PAUSED",
+        auto_resume: auto_resume && !sess.airplay_mode,
+        saved_at_unix: torr.sys.now_unix_secs(),
+    }
+    let sdir = std.path.join(download_dir, torr.catalog.STATE_DIR)
+    let _ = try { std.sys.Fs.make_dir_all(sdir)?; true } catch { _ => false }
+    let p = std.path.join(sdir, CAST_SESSION_FILE)
+    let _ = try { std.sys.Fs.write_atomic(p, saved.to_json())?; true } catch { _ => false }
+}
+
+/// Load a persisted Cast session from `<download_dir>/.torr-state/cast-session.json`.
+pub fn load_cast_session(download_dir: str) -> Option<SavedCastSession> needs { std.sys.Fs } {
+    if download_dir.is_empty() { return .None }
+    let p = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), CAST_SESSION_FILE)
+    let raw = try { std.sys.Fs.read(p)? } catch { _ => return .None }
+    if raw.is_empty() { return .None }
+    let cur = std.json.Cursor.new(raw)
+    let device_ip = try { cur.field("device_ip")?.as_str()? } catch { _ => "" }
+    let source_kind = try { cur.field("source_kind")?.as_str()? } catch { _ => "" }
+    if source_kind.is_empty() { return .None }
+    let device_name = try { cur.field("device_name")?.as_str()? } catch { _ => device_ip.clone() }
+    let device_port = (try { cur.field("device_port")?.as_u64()? } catch { _ => 8009u64 }).to_u16()
+    let source_key = try { cur.field("source_key")?.as_str()? } catch { _ => "" }
+    let torrent_ih_hex = try { cur.field("torrent_id")?.as_str()? } catch { _ => "" }
+    let torrent_file_idx = try { cur.field("file_index")?.as_u64()? } catch { _ => 0u64 }
+    let file_path = try { cur.field("file_path")?.as_str()? } catch { _ => "" }
+    let title = try { cur.field("title")?.as_str()? } catch { _ => "" }
+    let current_time = try { cur.field("current_time")?.as_f64()? } catch { _ => 0.0 }
+    let duration = try { cur.field("duration")?.as_f64()? } catch { _ => 0.0 }
+    let active_subtitle: Option<u32> = try {
+        let tid = cur.field("active_subtitle")?.as_u64()?
+        if tid > 0u64 { Option<u32>.Some(tid.to_u32()) } else { Option<u32>.None }
+    } catch {
+        _ => Option<u32>.None,
+    }
+    let active_audio = (try { cur.field("active_audio")?.as_u64()? } catch { _ => 0u64 }).to_u32()
+    let audio_passthrough = try { cur.field("audio_passthrough")?.as_bool()? } catch { _ => false }
+    let sub_offset_secs = try { cur.field("sub_offset")?.as_f64()? } catch { _ => 0.0 }
+    let raw_scale = try { cur.field("sub_scale")?.as_f64()? } catch { _ => 1.15 }
+    let sub_scale = if raw_scale >= 0.6 && raw_scale <= 2.0 { raw_scale } else { 1.15 }
+    let paused = try { cur.field("paused")?.as_bool()? } catch { _ => false }
+    let auto_resume = try { cur.field("auto_resume")?.as_bool()? } catch { _ => false }
+    let saved_at_unix = try { cur.field("saved_at_unix")?.as_u64()? } catch { _ => 0u64 }
+    .Some(SavedCastSession {
+        device_name: move device_name,
+        device_ip: move device_ip,
+        device_port,
+        source_kind: move source_kind,
+        source_key: move source_key,
+        torrent_ih_hex: move torrent_ih_hex,
+        torrent_file_idx,
+        file_path: move file_path,
+        title: move title,
+        current_time,
+        duration,
+        active_subtitle,
+        active_audio,
+        audio_passthrough,
+        sub_offset_secs,
+        sub_scale,
+        paused,
+        auto_resume,
+        saved_at_unix,
+    })
+}
+
+/// Remove the persisted active Cast session (called only on explicit Stop or external TV takeover).
+pub fn clear_cast_session(download_dir: str) needs { std.sys.Fs } {
+    if download_dir.is_empty() { return }
+    let p = std.path.join(std.path.join(download_dir, torr.catalog.STATE_DIR), CAST_SESSION_FILE)
+    let _ = try { std.sys.Fs.remove(p)?; true } catch { _ => false }
+}
+
+pub fn make_session_token() -> str needs { std.sys.Random } {
+    let raw = try { std.sys.Random.bytes(16u64)? } catch {
+        _ => {
+            let n = std.perf.now_ns()
+            return std.enc.hex_str(std.crypto.sha1("$n"))[0..32].clone()
+        },
+    }
+    std.enc.hex_str(raw)
+}
+
+// ============================================================================
+// 5. Dedicated Capability-Tokenized LAN CORS Cast Media Server (0.0.0.0:0)
+// ============================================================================
+
+const CORS_HEADERS: str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type, Origin, Accept\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n"
+
+/// Open the LAN-reachable Cast HTTP media listener on `0.0.0.0:0` (ephemeral port).
+pub fn open_cast_listener() -> (i32, u16) needs { std.sys.Net } {
+    let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0u32), 0u16)
+    let lfd = try { std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 32i32 })? } catch {
+        _ => return (-1i32, 0u16),
+    }
+    let port = try { std.sys.Net.local_port(lfd)? } catch { _ => 0u16 }
+    let _ = try { std.sys.Net.set_nonblocking(lfd, true)?; true } catch { _ => false }
+    (std.os.into_raw(move lfd), port)
+}
+
+priv fn is_safe_asset_name(asset: str) -> bool {
+    if asset.is_empty() || asset.len() > 96u64 || asset.starts_with(".") {
+        return false
+    }
+    if asset.contains("/") || asset.contains("\\") || asset.contains("..") {
+        return false
+    }
+    true
+}
+
+/// Serve a local media/HLS segment file with zero-copy `sendfile`, HTTP Range, and full CORS headers.
+/// Returns `true` to keep connection alive, `false` to close.
+priv fn serve_cast_file(
+    cfd: std.os.Fd,
+    file_path: str,
+    content_type: str,
+    cache_ctrl: str,
+    method: str,
+    range_hdr: Option<str>,
+    want_close: bool,
+) -> bool needs { std.sys.Fs, std.sys.Net, std.os.Libc } {
+    let st = try { std.sys.Fs.stat(file_path)? } catch {
+        _ => {
+            let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"file missing")
+            return false
+        },
+    }
+    let fsize = st.len
+    let sel = match range_hdr {
+        .Some(rh) => torr.http.parse_range_header(rh, fsize),
+        .None => torr.http.RangeSel.Full,
+    }
+    let (status, first, last) = match sel {
+        .Full => (200u16, 0u64, if fsize > 0u64 { fsize - 1u64 } else { 0u64 }),
+        .Part { first, last } => (206u16, first, last),
+        .Unsatisfiable => {
+            let extra = "${CORS_HEADERS}Content-Range: bytes */$fsize\r\nAccept-Ranges: bytes\r\n"
+            let _ = torr.http.send_response(cfd, 416u16, "Range Not Satisfiable", "text/plain", extra, b"")
+            return false
+        },
+    }
+    let clen = if fsize == 0u64 { 0u64 } else { last - first + 1u64 }
+    let hdr = std.bytes.Bytes.with_capacity(512u64)
+    hdr.push_str("HTTP/1.1 ")
+    hdr.push_u64(status.to_u64())
+    hdr.push_str(if status == 206u16 { " Partial Content" } else { " OK" })
+    hdr.push_str("\r\nContent-Type: ")
+    hdr.push_str(content_type)
+    hdr.push_str("\r\nAccept-Ranges: bytes\r\nCache-Control: ")
+    hdr.push_str(cache_ctrl)
+    hdr.push_str("\r\n")
+    hdr.push_str(CORS_HEADERS)
+    hdr.push_str("Content-Length: ")
+    hdr.push_u64(clen)
+    if status == 206u16 {
+        hdr.push_str("\r\nContent-Range: bytes ")
+        hdr.push_u64(first)
+        hdr.push_byte('-')
+        hdr.push_u64(last)
+        hdr.push_byte('/')
+        hdr.push_u64(fsize)
+    }
+    hdr.push_str("\r\nConnection: keep-alive\r\n\r\n")
+    if method == "HEAD" || clen == 0u64 {
+        return torr.http.write_all_sock(cfd, hdr) && !want_close
+    }
+    let ffd = try { std.sys.Fs.open(file_path, .Read)? } catch {
+        _ => {
+            let _ = torr.http.send_response(cfd, 500u16, "Internal Server Error", "text/plain", CORS_HEADERS, b"open failed")
+            return false
+        },
+    }
+    defer std.sys.Fs.close_quiet(move ffd)
+    torr.sys.enable_rdahead(ffd.borrow().raw_fd())
+    if !torr.http.write_all_sock(cfd, hdr) { return false }
+    let off = first
+    let rem = clen
+    while rem > 0u64 {
+        let sent = try { std.os.sendfile(cfd.borrow(), ffd.borrow(), off, rem)? } catch {
+            err => {
+                if err.code == std.os.EINTR || err.code == std.os.EAGAIN { continue }
+                return false
+            },
+        }
+        if sent == 0u64 { return false }
+        off += sent
+        rem -= sent
+    }
+    !want_close
+}
+
+priv fn parse_vtt_ts(tok: str) -> Option<f64> {
+    let t = tok.trim()
+    let parts = t.split(":")
+    if parts.len() == 3u64 {
+        let h = try { std.num.parse_u64(parts[0])? } catch { _ => return .None }
+        let m = try { std.num.parse_u64(parts[1])? } catch { _ => return .None }
+        let s = try { std.num.parse_f64(parts[2])? } catch { _ => return .None }
+        return .Some(h.to_f64() * 3600.0 + m.to_f64() * 60.0 + s)
+    }
+    if parts.len() == 2u64 {
+        let m = try { std.num.parse_u64(parts[0])? } catch { _ => return .None }
+        let s = try { std.num.parse_f64(parts[1])? } catch { _ => return .None }
+        return .Some(m.to_f64() * 60.0 + s)
+    }
+    .None
+}
+
+priv fn push_vtt_ts(mut out: std.bytes.Bytes, secs: f64) {
+    let clamped = if secs > 0.0 { secs } else { 0.0 }
+    let ms_total = (clamped * 1000.0 + 0.5).to_u64()
+    let ms = ms_total % 1000u64
+    let s_total = ms_total / 1000u64
+    let s = s_total % 60u64
+    let m_total = s_total / 60u64
+    let m = m_total % 60u64
+    let h = m_total / 60u64
+    if h < 10u64 { out.push_byte('0') }
+    out.push_u64(h)
+    out.push_byte(':')
+    if m < 10u64 { out.push_byte('0') }
+    out.push_u64(m)
+    out.push_byte(':')
+    if s < 10u64 { out.push_byte('0') }
+    out.push_u64(s)
+    out.push_byte('.')
+    if ms < 100u64 { out.push_byte('0') }
+    if ms < 10u64 { out.push_byte('0') }
+    out.push_u64(ms)
+}
+
+/// Shift WebVTT cue timestamps by `-offset_secs` so subtitles stay synced after an `-ss` HLS seek-rebase.
+priv fn shift_vtt_bytes(raw: [u8], offset_secs: f64) -> Vec<u8> {
+    let text = std.text.from_utf8_lossy(raw)
+    let lines = text.lines()
+    let out = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
+    let skipping_cue = false
+    for i in 0u64..lines.len() {
+        let ln = lines[i]
+        let trimmed = ln.trim()
+        let arrow = try { ln.find("-->")? } catch { _ => ln.len() }
+        if arrow < ln.len() {
+            let left = ln[0..arrow].trim()
+            let right_full = ln[(arrow + 3u64)..ln.len()].trim()
+            let sp = try { right_full.find(" ")? } catch { _ => right_full.len() }
+            let right_ts = right_full[0..sp].trim()
+            let right_rest = if sp < right_full.len() { right_full[sp..right_full.len()].clone() } else { "" }
+            if parse_vtt_ts(left) is .Some(t0) && parse_vtt_ts(right_ts) is .Some(t1) {
+                let nt1 = t1 - offset_secs
+                if nt1 <= 0.05 {
+                    skipping_cue = true
+                } else {
+                    skipping_cue = false
+                    let nt0 = if t0 > offset_secs { t0 - offset_secs } else { 0.0 }
+                    push_vtt_ts(mut out, nt0)
+                    out.push_str(" --> ")
+                    push_vtt_ts(mut out, nt1)
+                    if !right_rest.is_empty() {
+                        out.push_str(right_rest)
+                    }
+                    out.push_byte('\n')
+                }
+            } else {
+                skipping_cue = false
+                out.push_str(ln)
+                out.push_byte('\n')
+            }
+        } else if skipping_cue {
+            if trimmed.is_empty() {
+                skipping_cue = false
+            }
+        } else {
+            out.push_str(ln)
+            out.push_byte('\n')
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Serve one Chromecast / AirPlay media, HLS, or subtitle request (ONLY allows exact active `<token>`!).
+priv fn serve_cast_conn(
+    move cfd: std.os.Fd,
+    cast_state: std.sync.Shared<std.sync.Mutex<CastSession>>,
+    local_api_bind: str,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    defer std.sys.Net.close_quiet(move cfd)
+
+    torr.sys.tune_tcp_socket(cfd.borrow().raw_fd(), 262144i32, 4194304i32)
+    let rx = std.bytes.Bytes.with_capacity(8192u64)
+    loop {
+        let stopping = stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }
+        if stopping { break }
+        let .Some(req) = torr.http.read_http_request(cfd, mut rx, stop_flag) else { break }
+        let want_close = torr.sys.ascii_lower(req.headers.get_view("connection") ?? "").contains("close")
+
+        if req.method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\n${CORS_HEADERS}Content-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+            if !torr.http.write_all_sock(cfd, resp) || want_close { break }
+            continue
+        }
+        if req.method != "GET" && req.method != "HEAD" {
+            let _ = torr.http.send_response(cfd, 405u16, "Method Not Allowed", "text/plain", CORS_HEADERS, b"method not allowed")
+            break
+        }
+        // Path must be `/cast/<token>/<asset>`
+        if !req.path.starts_with("/cast/") {
+            let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"not found")
+            break
+        }
+        let rest = req.path[6..req.path.len()].clone()
+        let slash = try { rest.find("/")? } catch { _ => rest.len() }
+        if slash == rest.len() {
+            let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"not found")
+            break
+        }
+        let req_tok = rest[0..slash].clone()
+        let asset = rest[(slash + 1u64)..rest.len()].clone()
+        if !is_safe_asset_name(asset) {
+            let _ = torr.http.send_response(cfd, 400u16, "Bad Request", "text/plain", CORS_HEADERS, b"invalid asset")
+            break
+        }
+
+        let sess = std.sync.Shared.with_mutex(cast_state, { mut s =>
+            if s.active && !s.token.is_empty() && req_tok == s.token {
+                s.http_hits += 1u64
+            }
+            s.clone()
+        })
+        if !sess.active || sess.token.is_empty() || req_tok != sess.token {
+            let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"session not active")
+            break
+        }
+
+        // Subtitle track `/cast/<token>/sub-<id>.vtt` (or `sub-<id>-<rev>.vtt`)
+        if asset.starts_with("sub-") && asset.ends_with(".vtt") {
+            let id_body = asset[4..(asset.len() - 4u64)].clone()
+            let dash = try { id_body.find("-")? } catch { _ => id_body.len() }
+            let id_s = id_body[0..dash].clone()
+            let sid = (try { std.num.parse_u64(id_s)? } catch { _ => 0u64 }).to_u32()
+            let vtt_path_opt: Option<str> = .None
+            for i in 0u64..sess.subtitles.len() {
+                if sess.subtitles[i].id == sid {
+                    vtt_path_opt = .Some(sess.subtitles[i].vtt_path.clone())
+                    break
+                }
+            }
+            let .Some(vp) = vtt_path_opt else {
+                let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"subtitle not found")
+                break
+            }
+            // If async embedded subtitle extraction is still running, wait briefly (up to 4s) for the file to appear.
+            let raw_vtt: Vec<u8> = []
+            for _ in 0u64..40u64 {
+                let got = try { std.sys.Fs.read(vp)? } catch { _ => [] }
+                if got.len() > 10u64 {
+                    raw_vtt = move got
+                    break
+                }
+                if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
+                std.time.sleep(std.time.millis(100i64))
+            }
+            if raw_vtt.is_empty() {
+                let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"subtitle still extracting")
+                break
+            }
+            let eff_shift = sess.hls_base_secs - sess.sub_offset_secs
+            let served_vtt = if eff_shift > 0.05 || eff_shift < -0.05 {
+                shift_vtt_bytes(raw_vtt, eff_shift)
+            } else {
+                move raw_vtt
+            }
+            let extra = "${CORS_HEADERS}Accept-Ranges: bytes\r\nCache-Control: no-cache, no-store\r\n"
+            if req.method == "HEAD" {
+                let h = "HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\nContent-Length: ${served_vtt.len()}\r\n${extra}Connection: keep-alive\r\n\r\n"
+                if !torr.http.write_all_sock(cfd, h) || want_close { break }
+            } else {
+                if !torr.http.send_response(cfd, 200u16, "OK", "text/vtt; charset=utf-8", extra, served_vtt) || want_close { break }
+            }
+            continue
+        }
+
+        // HLS assets (`/cast/<token>/stream.m3u8`, `init.mp4`, `seg_XXXXX.ts`, `seg_XXXXX.m4s`)
+        if !sess.hls_dir.is_empty() {
+            if asset == "stream.m3u8" {
+                let mpath = std.path.join(sess.hls_dir, "stream.m3u8")
+                let raw_m = try { std.sys.Fs.read(mpath)? } catch {
+                    _ => {
+                        let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"playlist not ready")
+                        break
+                    },
+                }
+                let extra = "${CORS_HEADERS}Cache-Control: no-cache, no-store\r\n"
+                if req.method == "HEAD" {
+                    let h = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: ${raw_m.len()}\r\n${extra}Connection: keep-alive\r\n\r\n"
+                    if !torr.http.write_all_sock(cfd, h) || want_close { break }
+                } else {
+                    if !torr.http.send_response(cfd, 200u16, "OK", "application/vnd.apple.mpegurl", extra, raw_m) || want_close { break }
+                }
+                continue
+            }
+            if asset.ends_with(".ts") {
+                let seg_path = std.path.join(sess.hls_dir, asset)
+                if !serve_cast_file(cfd, seg_path, "video/mp2t", "public, max-age=3600", req.method, req.headers.lookup("range"), want_close) { break }
+                continue
+            }
+            if asset.ends_with(".m4s") {
+                let seg_path = std.path.join(sess.hls_dir, asset)
+                if !serve_cast_file(cfd, seg_path, "video/iso.segment", "public, max-age=3600", req.method, req.headers.lookup("range"), want_close) { break }
+                continue
+            }
+            if asset == "init.mp4" {
+                let init_path = std.path.join(sess.hls_dir, "init.mp4")
+                if !serve_cast_file(cfd, init_path, "video/mp4", "public, max-age=3600", req.method, req.headers.lookup("range"), want_close) { break }
+                continue
+            }
+        }
+
+        // Direct compatible MP4 or direct audio (`/cast/<token>/media.mp4` or `/cast/<token>/media`)
+        if asset == "media.mp4" || asset == "media" {
+            if !sess.media_file_path.is_empty() {
+                let ctype = if sess.media_content_type.is_empty() { "video/mp4" } else { sess.media_content_type }
+                if !serve_cast_file(cfd, sess.media_file_path, ctype, "no-cache", req.method, req.headers.lookup("range"), want_close) { break }
+                continue
+            } else if !sess.proxy_path.is_empty() {
+                let hp = torr.sys.parse_host_port(local_api_bind, 7878u16) ?? torr.sys.HostPort { host: "127.0.0.1", port: 7878u16 }
+                let ip = torr.sys.parse_ipv4(hp.host) ?? 2130706433u32
+                let uaddr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), hp.port)
+                let ufd = try { std.sys.Net.connect(uaddr, .Some(std.os.Timespec { sec: 5i64, nsec: 0i64 }))? } catch {
+                    _ => {
+                        let _ = torr.http.send_response(cfd, 502u16, "Bad Gateway", "text/plain", CORS_HEADERS, b"upstream unavailable")
+                        break
+                    },
+                }
+                defer std.sys.Net.close_quiet(move ufd)
+                let ureq = std.bytes.Bytes.with_capacity(256u64)
+                ureq.push_str("${req.method} ${sess.proxy_path} HTTP/1.1\r\nHost: ${hp.host}:${hp.port}\r\n")
+                if req.headers.lookup("range") is .Some(rh) {
+                    ureq.push_str("Range: $rh\r\n")
+                }
+                ureq.push_str("Connection: close\r\n\r\n")
+                let sent_u = try { std.sys.Net.send(ufd, ureq)?; true } catch { _ => false }
+                if !sent_u { break }
+                let ubuf = std.bytes.Bytes.with_capacity(65536u64)
+                let hend = loop {
+                    let i = std.bytes.find(ubuf, 0u64, ubuf.len(), b"\r\n\r\n")
+                    if i < ubuf.len() { break i }
+                    if ubuf.len() >= 16384u64 { break ubuf.len() }
+                    let n = try { std.sys.Net.recv_upto(ufd, mut ubuf, 8192u64)? } catch { _ => 0u64 }
+                    if n == 0u64 { break ubuf.len() }
+                }
+                if hend >= ubuf.len() { break }
+                let out_hdr = std.bytes.Bytes.with_capacity(hend + 256u64)
+                out_hdr.push_bytes(ubuf.view_range(0u64, hend))
+                out_hdr.push_str("\r\n")
+                out_hdr.push_str(CORS_HEADERS)
+                out_hdr.push_str("\r\n")
+                if !torr.http.write_all_sock(cfd, out_hdr) { break }
+                let body_start = hend + 4u64
+                if body_start < ubuf.len() {
+                    if !torr.http.write_all_sock(cfd, ubuf.view_range(body_start, ubuf.len())) { break }
+                }
+                loop {
+                    ubuf.clear()
+                    let n = try { std.sys.Net.recv_upto(ufd, mut ubuf, 65536u64)? } catch { _ => 0u64 }
+                    if n == 0u64 { break }
+                    if !torr.http.write_all_sock(cfd, ubuf) { break }
+                }
+                break
+            }
+        }
+
+        let _ = torr.http.send_response(cfd, 404u16, "Not Found", "text/plain", CORS_HEADERS, b"not found")
+        break
+    }
+}
+
+/// On-demand LAN Cast media server: binds `0.0.0.0:0` ONLY while `want_cast_srv` is true,
+/// closing the listener immediately when casting stops (0 open LAN ports at idle!) and holding
+/// a macOS prevent-idle-sleep assertion while serving a TV.
+pub fn run_cast_http_server(
+    cast_state: std.sync.Shared<std.sync.Mutex<CastSession>>,
+    local_http_port: std.sync.Shared<std.sync.Atomic<u64>>,
+    want_cast_srv: std.sync.Shared<std.sync.Atomic<bool>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.sys.Clock, std.tasks.Tasks, std.os.Libc, torr.sys.OsExt } {
+    let apoll = try { std.sys.Poll.open()? } catch { _ => return }
+    defer { std.sys.Poll.close(mut apoll) ?? () }
+
+    let cch = std.sync.Channel.new<i32>(32u64)
+    defer std.sync.Channel.release(move cch)
+    let ctx_tx = cch.sink()
+    defer std.sync.Sink.release(move ctx_tx)
+
+    cch.with_receiver { crx =>
+        scope {
+            let w1 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w2 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w3 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w4 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w5 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w6 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w7 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+            let w8 = fork {
+                let rx = crx.share()
+                let cs = cast_state.share()
+                let hp = local_http_port.share()
+                let sf = stop_flag.share()
+                defer std.sync.Receiver.release(move rx)
+                defer std.sync.Shared.release_mutex(move cs)
+                defer std.sync.Shared.release_atomic(move hp)
+                defer std.sync.Shared.release_atomic(move sf)
+                cast_worker_loop(rx, cs, hp, sf)
+            }
+
+            let cast_raw: i32 = -1i32
+            let evs: Vec<std.sys.PollEvent> = Vec.with_capacity(8u64)
+            loop {
+                let stopping = stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }
+                if stopping { break }
+                let want = want_cast_srv.with { a => a.load(std.sync.Ordering.Acquire) }
+                if want && cast_raw < 0i32 {
+                    let (cfd_raw, cport) = open_cast_listener()
+                    if cfd_raw >= 0i32 {
+                        let ok = try {
+                            std.sys.Poll.register(mut apoll, cfd_raw, std.sys.Token { raw: 20u64 }, std.sys.Interest.of(.Readable))?
+                            true
+                        } catch { _ => false }
+                        if ok {
+                            let still_wanted = std.sync.Shared.with_mutex(cast_state, { mut s =>
+                                if (want_cast_srv.with { a => a.load(std.sync.Ordering.Acquire) }) {
+                                    s.cast_port = cport
+                                    true
+                                } else {
+                                    s.cast_port = 0u16
+                                    false
+                                }
+                            })
+                            if still_wanted {
+                                cast_raw = cfd_raw
+                                torr.sys.set_stay_awake(true)
+                            } else {
+                                std.sys.Poll.deregister(mut apoll, cfd_raw) ?? ()
+                                let f = std.os.from_raw(cfd_raw)
+                                std.sys.Net.close_quiet(move f)
+                            }
+                        } else {
+                            let f = std.os.from_raw(cfd_raw)
+                            std.sys.Net.close_quiet(move f)
+                        }
+                    }
+                } else if !want && cast_raw >= 0i32 {
+                    // Atomically verify want_cast_srv is still false and zero cast_port under the mutex
+                    // BEFORE closing the listener so a concurrent exec_cast_play can never observe a closing port.
+                    let should_close = std.sync.Shared.with_mutex(cast_state, { mut s =>
+                        if !(want_cast_srv.with { a => a.load(std.sync.Ordering.Acquire) }) {
+                            s.cast_port = 0u16
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    if should_close {
+                        std.sys.Poll.deregister(mut apoll, cast_raw) ?? ()
+                        let f = std.os.from_raw(cast_raw)
+                        std.sys.Net.close_quiet(move f)
+                        cast_raw = -1i32
+                        torr.sys.set_stay_awake(false)
+                    }
+                }
+
+                if cast_raw < 0i32 {
+                    std.time.sleep(std.time.millis(25i64))
+                    continue
+                }
+
+                let nev = try { std.sys.Poll.wait(mut apoll, mut evs, .Some(50_000_000u64))? } catch { _ => 0u64 }
+                if nev == 0u64 { continue }
+                loop {
+                    let lfd = std.os.from_raw(cast_raw)
+                    let copt: Option<std.os.Fd> = try {
+                        Option<std.os.Fd>.Some(std.sys.Net.accept_nonblocking(lfd)?)
+                    } catch {
+                        _ => Option<std.os.Fd>.None,
+                    }
+                    let _ = std.os.into_raw(move lfd)
+                    let .Some(cfd) = copt else { break }
+                    let _ = try { std.sys.Net.set_nonblocking(cfd, false)?; true } catch { _ => false }
+                    let raw_c = std.os.into_raw(move cfd)
+                    match ctx_tx.try_send(raw_c) {
+                        .Ok(_) => (),
+                        .Err(_) => {
+                            let f = std.os.from_raw(raw_c)
+                            std.sys.Net.close_quiet(move f)
+                        },
+                    }
+                }
+            }
+
+            if cast_raw >= 0i32 {
+                std.sys.Poll.deregister(mut apoll, cast_raw) ?? ()
+                let f = std.os.from_raw(cast_raw)
+                std.sys.Net.close_quiet(move f)
+                torr.sys.set_stay_awake(false)
+            }
+            ctx_tx.close()
+            std.tasks.Task.join_ok(move w1)
+            std.tasks.Task.join_ok(move w2)
+            std.tasks.Task.join_ok(move w3)
+            std.tasks.Task.join_ok(move w4)
+            std.tasks.Task.join_ok(move w5)
+            std.tasks.Task.join_ok(move w6)
+            std.tasks.Task.join_ok(move w7)
+            std.tasks.Task.join_ok(move w8)
+        }
+    }
+}
+
+priv fn cast_worker_loop(
+    rx: std.sync.Receiver<i32>,
+    cast_state: std.sync.Shared<std.sync.Mutex<CastSession>>,
+    local_http_port: std.sync.Shared<std.sync.Atomic<u64>>,
+    stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } {
+    loop {
+        let raw_c = try { rx.recv()? } catch { _ => break }
+        let cfd = std.os.from_raw(raw_c)
+        let lp = local_http_port.with { a => a.load(std.sync.Ordering.Acquire) }
+        let bind = if lp > 0u64 { "127.0.0.1:$lp" } else { "127.0.0.1:7878" }
+        serve_cast_conn(move cfd, cast_state, bind, stop_flag)
+    }
+}

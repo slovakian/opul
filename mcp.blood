@@ -1,0 +1,332 @@
+/// Model Context Protocol (MCP) JSON-RPC 2.0 server for `opul mcp` (stdio) and `POST /mcp` (HTTP).
+/// Exposes one unified `opul` tool with an `action` dispatcher.
+namespace torr.mcp
+
+pub fn tools_list_json() -> str {
+    let out = std.bytes.Bytes.with_capacity(2048u64)
+    out.push_str("{\"tools\":[{\"name\":\"opul\",\"description\":\"Control Opul transfers (movies, music, books, comics, files), library, and native Chromecast / TV casting via one action parameter.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    out.push_str("\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"stream\",\"list\",\"status\",\"open\",\"pause\",\"resume\",\"recheck\",\"remove\",\"library\",\"devices\",\"cast\",\"cast_status\",\"cast_control\",\"diagnose\",\"config\"],\"description\":\"Operation to run.\"},")
+    out.push_str("\"source\":{\"type\":\"string\",\"description\":\"Magnet URI, info hash, or .torrent path (for add/stream).\"},")
+    out.push_str("\"id\":{\"type\":\"string\",\"description\":\"Torrent info hash prefix or numeric ID (for status/open/pause/resume/recheck/remove).\"},")
+    out.push_str("\"torrent_id\":{\"type\":\"string\",\"description\":\"Torrent ID to cast (for cast).\"},")
+    out.push_str("\"file_path\":{\"type\":\"string\",\"description\":\"Local video or audio file path to cast (for cast).\"},")
+    out.push_str("\"file_index\":{\"type\":\"integer\",\"description\":\"Optional file index within a multi-file torrent (for open/cast).\"},")
+    out.push_str("\"device\":{\"type\":\"string\",\"description\":\"Target Cast TV name or IP (for cast).\"},")
+    out.push_str("\"command\":{\"type\":\"string\",\"enum\":[\"pause\",\"resume\",\"seek\",\"volume\",\"mute\",\"subtitle\",\"status\",\"stop\"],\"description\":\"Playback command (for cast_control).\"},")
+    out.push_str("\"value\":{\"type\":\"number\",\"description\":\"Numeric parameter for seek seconds, volume 0..1, mute 0/1, or subtitle track ID (for cast_control).\"},")
+    out.push_str("\"start_secs\":{\"type\":\"number\",\"description\":\"Optional start timestamp in seconds (for cast).\"},")
+    out.push_str("\"subtitle_track\":{\"type\":\"integer\",\"description\":\"Optional subtitle track ID (for cast).\"},")
+    out.push_str("\"stream_mode\":{\"type\":\"boolean\",\"description\":\"Prioritize sequential streaming pieces (for add).\"},")
+    out.push_str("\"paused\":{\"type\":\"boolean\",\"description\":\"Add torrent paused (for add).\"},")
+    out.push_str("\"private\":{\"type\":\"boolean\",\"description\":\"Disable DHT/PEX for this torrent (for add).\"},")
+    out.push_str("\"delete_files\":{\"type\":\"boolean\",\"description\":\"Also delete downloaded files on disk (for remove).\"},")
+    out.push_str("\"launch\":{\"type\":\"boolean\",\"description\":\"Launch default player/app/Finder (for open, default true).\"},")
+    out.push_str("\"player\":{\"type\":\"string\",\"description\":\"Preferred player for media open: auto, iina, vlc, mpv, browser (for open).\"},")
+    out.push_str("\"key\":{\"type\":\"string\",\"description\":\"Config key to update (for config).\"},")
+    out.push_str("\"val\":{\"type\":\"string\",\"description\":\"Config value to set alongside key (for config).\"}")
+    out.push_str("},\"required\":[\"action\"]}}]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn push_rpc_ok(id_raw: str, result_json: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(result_json.len() + 64u64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(id_raw)
+    out.push_str(",\"result\":")
+    out.push_str(result_json)
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn push_rpc_err(id_raw: str, code: i64, message: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(id_raw)
+    out.push_str(",\"error\":{\"code\":")
+    out.push_i64(code)
+    out.push_str(",\"message\":")
+    torr.sys.push_json_str(mut out, message)
+    out.push_str("}}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn wrap_tool_text(text: str, is_error: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 96u64)
+    out.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    torr.sys.push_json_str(mut out, text)
+    out.push_str("}],\"isError\":")
+    out.push_str(if is_error { "true" } else { "false" })
+    out.push_byte('}')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn extract_id_raw(body: [u8]) -> Option<str> {
+    let cur = std.json.Cursor.new(body)
+    let id_c = try { cur.field("id")? } catch { _ => return .None }
+    let as_s: Option<str> = try { Option<str>.Some(id_c.as_str()?) } catch { _ => Option<str>.None }
+    if as_s is .Some(s) {
+        let out = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+        torr.sys.push_json_str(mut out, s)
+        return .Some(std.bytes.Bytes.into_str_lossy(move out))
+    }
+    let as_i: Option<i64> = try { Option<i64>.Some(id_c.as_i64()?) } catch { _ => Option<i64>.None }
+    if as_i is .Some(n) {
+        return .Some("$n")
+    }
+    .None
+}
+
+priv fn mcp_arg_str(params_c: std.json.Cursor, k: str) -> str {
+    try { params_c.field("arguments")?.field(k)?.as_str()? } catch { _ => "" }
+}
+
+priv fn mcp_arg_bool(params_c: std.json.Cursor, k: str) -> bool {
+    try { params_c.field("arguments")?.field(k)?.as_bool()? } catch { _ => false }
+}
+
+/// Handle one JSON-RPC 2.0 MCP message directly against the in-process `EngineHandle` (used by `POST /mcp`).
+pub fn handle_mcp_inproc(
+    body: [u8],
+    ctx: torr.http.ServerContext,
+    handle: torr.engine.EngineHandle,
+    cast_state: std.sync.Shared<std.sync.Mutex<torr.cast.CastSession>>,
+    want_local_http: std.sync.Shared<std.sync.Atomic<bool>>,
+    local_http_port: std.sync.Shared<std.sync.Atomic<u64>>,
+    want_cast_srv: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process, torr.sys.OsExt } {
+    let .Some(id_raw) = extract_id_raw(body) else {
+        // Notification (no id) -> no JSON-RPC reply
+        return .None
+    }
+    let method = torr.http.json_str_field(body, "method") ?? ""
+    if method == "initialize" {
+        let res = "{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"opul\",\"version\":\"0.2.0\"},\"instructions\":\"Use the single opul tool with action (add, stream, list, status, open, pause, resume, recheck, remove, library, devices, cast, cast_status, cast_control, diagnose, config). Supports video, audio, books, comics, archives, and native CastV2 TV playback.\"}"
+        return .Some(push_rpc_ok(id_raw, res))
+    }
+    if method == "ping" {
+        return .Some(push_rpc_ok(id_raw, "{}"))
+    }
+    if method == "tools/list" {
+        return .Some(push_rpc_ok(id_raw, tools_list_json()))
+    }
+    if method != "tools/call" {
+        return .Some(push_rpc_err(id_raw, -32601i64, "method not found: $method"))
+    }
+
+    let cur = std.json.Cursor.new(body)
+    let params_c = try { cur.field("params")? } catch {
+        _ => return .Some(push_rpc_err(id_raw, -32602i64, "missing params"))
+    }
+    let tool_name = try { params_c.field("name")?.as_str()? } catch {
+        _ => return .Some(push_rpc_err(id_raw, -32602i64, "missing tool name"))
+    }
+
+    if tool_name != "opul" {
+        return .Some(push_rpc_err(id_raw, -32602i64, "unknown tool: $tool_name"))
+    }
+    let act = torr.sys.ascii_lower(mcp_arg_str(params_c, "action").trim())
+    if act.is_empty() {
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text("missing required argument: action", true)))
+    }
+
+    if act == "list" {
+        let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
+        let out = std.bytes.Bytes.with_capacity(1024u64)
+        out.push_str("{\"torrents\":[")
+        for i in 0u64..snap.torrents.len() {
+            if i > 0u64 { out.push_byte(',') }
+            torr.http.push_torrent_json(mut out, snap.torrents[i], ctx.base_url, false)
+        }
+        out.push_str("]}")
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(std.bytes.Bytes.into_str_lossy(move out), false)))
+    }
+    if act == "status" {
+        let id = mcp_arg_str(params_c, "id")
+        let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
+        if torr.http.lookup_torrent(snap, id) is .Some(idx) {
+            let out = std.bytes.Bytes.with_capacity(1024u64)
+            torr.http.push_torrent_json(mut out, snap.torrents[idx], ctx.base_url, true)
+            return .Some(push_rpc_ok(id_raw, wrap_tool_text(std.bytes.Bytes.into_str_lossy(move out), false)))
+        }
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text("torrent not found: $id", true)))
+    }
+    if act == "open" {
+        let id = mcp_arg_str(params_c, "id")
+        let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
+        let .Some(idx) = torr.http.lookup_torrent(snap, id) else {
+            return .Some(push_rpc_ok(id_raw, wrap_tool_text("torrent not found: $id", true)))
+        }
+        let t = snap.torrents[idx]
+        let out = std.bytes.Bytes.with_capacity(512u64)
+        out.push_str("{\"info_hash\":")
+        torr.sys.push_json_str(mut out, t.info_hash_hex)
+        out.push_str(",\"name\":")
+        torr.sys.push_json_str(mut out, t.name)
+        out.push_str(",\"content_kind\":")
+        torr.sys.push_json_str(mut out, t.content_kind)
+        out.push_str(",\"output_folder\":")
+        torr.sys.push_json_str(mut out, t.output_folder)
+        let do_launch = try { params_c.field("arguments")?.field("launch")?.as_bool()? } catch { _ => true }
+        let launched = if do_launch && !t.output_folder.is_empty() {
+            let target = match t.main_file {
+                .Some(mf) => if mf < t.files.len() && t.finished && (t.content_kind == "video" || t.content_kind == "audio" || t.content_kind == "book") {
+                    t.files[mf].full_path.clone()
+                } else {
+                    t.output_folder.clone()
+                },
+                .None => t.output_folder.clone(),
+            }
+            let cmd = std.sys.Command {
+                program: "/usr/bin/open",
+                args: [move target],
+                cwd: "",
+                stdout: std.sys.Stream.Null,
+                stderr: std.sys.Stream.Null,
+                timeout_ns: 4_000_000_000u64,
+            }
+            let _ = try { std.sys.Process.run_status(cmd)?; true } catch { _ => false }
+            true
+        } else {
+            false
+        }
+        out.push_str(",\"opened\":")
+        out.push_str(if launched { "true" } else { "false" })
+        out.push_byte('}')
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(std.bytes.Bytes.into_str_lossy(move out), false)))
+    }
+    if act == "stream" || act == "add" {
+        let src = mcp_arg_str(params_c, "source")
+        let stream_mode = act == "stream" || mcp_arg_bool(params_c, "stream_mode")
+        let paused = mcp_arg_bool(params_c, "paused")
+        let priv_f = mcp_arg_bool(params_c, "private")
+        let is_file = std.sys.Fs.exists(src) ?? false
+        if is_file {
+            let raw = try { std.sys.Fs.read(src)? } catch {
+                _ => return .Some(push_rpc_ok(id_raw, wrap_tool_text("cannot read file: $src", true)))
+            }
+            let meta = try { torr.metainfo.parse_torrent(raw)? } catch {
+                err => return .Some(push_rpc_ok(id_raw, wrap_tool_text(err.message, true)))
+            }
+            let hex = meta.info_hash.to_hex()
+            let kind = meta.content_kind()
+            handle.send_cmd(torr.engine.EngineCmd.AddTorrentBytes { data: move raw, stream_mode, paused, private_flag: priv_f })
+            let txt = "{\"info_hash\":\"$hex\",\"content_kind\":\"$kind\",\"stream_url\":\"${ctx.base_url}/api/v1/torrents/$hex/stream\"}"
+            return .Some(push_rpc_ok(id_raw, wrap_tool_text(txt, false)))
+        }
+        let mag = try { torr.metainfo.parse_magnet(src)? } catch {
+            err => return .Some(push_rpc_ok(id_raw, wrap_tool_text(err.message, true)))
+        }
+        let hex = mag.info_hash.to_hex()
+        handle.send_cmd(torr.engine.EngineCmd.AddMagnet { magnet: move mag, stream_mode, paused, private_flag: priv_f })
+        let txt = "{\"info_hash\":\"$hex\",\"stream_url\":\"${ctx.base_url}/api/v1/torrents/$hex/stream\"}"
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(txt, false)))
+    }
+    if act == "pause" || act == "resume" || act == "recheck" || act == "remove" {
+        let id = mcp_arg_str(params_c, "id")
+        let ih_opt = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+            match torr.http.lookup_torrent(st.snapshot, id) {
+                .Some(idx) => Option<torr.sys.InfoHash>.Some(st.snapshot.torrents[idx].info_hash),
+                .None => Option<torr.sys.InfoHash>.None,
+            }
+        })
+        let .Some(ih) = ih_opt else {
+            return .Some(push_rpc_ok(id_raw, wrap_tool_text("torrent not found: $id", true)))
+        }
+        if act == "pause" { handle.send_cmd(torr.engine.EngineCmd.Pause { info_hash: ih }) }
+        else if act == "resume" { handle.send_cmd(torr.engine.EngineCmd.Resume { info_hash: ih }) }
+        else if act == "recheck" { handle.send_cmd(torr.engine.EngineCmd.Recheck { info_hash: ih }) }
+        else { handle.send_cmd(torr.engine.EngineCmd.Remove { info_hash: ih, delete_files: mcp_arg_bool(params_c, "delete_files") }) }
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text("{\"ok\":true,\"info_hash\":\"${ih.to_hex()}\"}", false)))
+    }
+    if act == "library" {
+        let (ddir, snap) = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+            (st.config.download_dir.clone(), st.snapshot.clone())
+        })
+        let entries = torr.http.scan_catalog_merged(ddir, snap)
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(torr.catalog.render_catalog_json(ddir, entries), false)))
+    }
+    if act == "config" {
+        let k = mcp_arg_str(params_c, "key")
+        let cfg = std.sync.Shared.with_mutex(handle.shared, { mut st => st.config.clone() })
+        if k.is_empty() {
+            return .Some(push_rpc_ok(id_raw, wrap_tool_text(cfg.to_json(), false)))
+        }
+        let v = mcp_arg_str(params_c, "val")
+        torr.config.apply_kv_with_home(mut cfg, k, v, ctx.home_dir)
+        handle.send_cmd(torr.engine.EngineCmd.UpdateConfig { config: cfg.clone() })
+        let _ = try { std.sys.Fs.write_atomic(ctx.config_path, cfg.to_toml())?; true } catch { _ => false }
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(cfg.to_json(), false)))
+    }
+    if act == "diagnose" {
+        let (snap, cfg) = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+            (st.snapshot.clone(), st.config.clone())
+        })
+        let txt = torr.http.render_stats_json(snap, ctx, cfg)
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(txt, false)))
+    }
+    if act == "devices" {
+        let txt = torr.sys.discover_cast_devices_json(700i32)
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(txt, false)))
+    }
+    if act == "cast_status" {
+        let sess = std.sync.Shared.with_mutex(cast_state, { mut s => s.clone() })
+        return .Some(push_rpc_ok(id_raw, wrap_tool_text(sess.to_json(), false)))
+    }
+    if act == "cast" {
+        let out = std.bytes.Bytes.with_capacity(256u64)
+        out.push_byte('{')
+        let first = true
+        let tid = mcp_arg_str(params_c, "torrent_id")
+        let tid_eff = if !tid.is_empty() { tid } else { mcp_arg_str(params_c, "id") }
+        if !tid_eff.is_empty() {
+            out.push_str("\"torrent_id\":"); torr.sys.push_json_str(mut out, tid_eff); first = false
+        }
+        let fp = mcp_arg_str(params_c, "file_path")
+        if !fp.is_empty() {
+            if !first { out.push_byte(',') }
+            out.push_str("\"file_path\":"); torr.sys.push_json_str(mut out, fp); first = false
+        }
+        let dev = mcp_arg_str(params_c, "device")
+        if !dev.is_empty() {
+            if !first { out.push_byte(',') }
+            out.push_str("\"device\":"); torr.sys.push_json_str(mut out, dev); first = false
+        }
+        let fi_opt: Option<u64> = try { Option<u64>.Some(params_c.field("arguments")?.field("file_index")?.as_u64()?) } catch { _ => Option<u64>.None }
+        if fi_opt is .Some(fi) {
+            if !first { out.push_byte(',') }
+            out.push_str("\"file_index\":"); out.push_u64(fi); first = false
+        }
+        let st_opt: Option<f64> = try { Option<f64>.Some(params_c.field("arguments")?.field("start_secs")?.as_f64()?) } catch { _ => Option<f64>.None }
+        if st_opt is .Some(st) {
+            if !first { out.push_byte(',') }
+            out.push_str("\"start_secs\":"); out.push_str(torr.sys.format_f64_2(st)); first = false
+        }
+        let sub_opt: Option<u64> = try { Option<u64>.Some(params_c.field("arguments")?.field("subtitle_track")?.as_u64()?) } catch { _ => Option<u64>.None }
+        if sub_opt is .Some(sb) {
+            if !first { out.push_byte(',') }
+            out.push_str("\"subtitle_track\":"); out.push_u64(sb)
+        }
+        out.push_byte('}')
+        match torr.http.exec_cast_play(out, ctx, handle, cast_state, want_local_http, local_http_port, want_cast_srv) {
+            .Ok(j) => return .Some(push_rpc_ok(id_raw, wrap_tool_text(j, false))),
+            .Err(e) => return .Some(push_rpc_ok(id_raw, wrap_tool_text(e, true))),
+        }
+    }
+    if act == "cast_control" {
+        let cmd_str = mcp_arg_str(params_c, "command")
+        let out = std.bytes.Bytes.with_capacity(128u64)
+        out.push_str("{\"action\":")
+        torr.sys.push_json_str(mut out, cmd_str)
+        let val_opt: Option<f64> = try { Option<f64>.Some(params_c.field("arguments")?.field("value")?.as_f64()?) } catch { _ => Option<f64>.None }
+        if val_opt is .Some(v) {
+            out.push_str(",\"value\":")
+            out.push_str(torr.sys.format_f64_2(v))
+        }
+        out.push_byte('}')
+        match torr.http.exec_cast_control(out, ctx, handle, cast_state, want_cast_srv) {
+            .Ok(j) => return .Some(push_rpc_ok(id_raw, wrap_tool_text(j, false))),
+            .Err(e) => return .Some(push_rpc_ok(id_raw, wrap_tool_text(e, true))),
+        }
+    }
+    .Some(push_rpc_ok(id_raw, wrap_tool_text("unknown action: $act", true)))
+}
