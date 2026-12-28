@@ -1,0 +1,423 @@
+/// Agent-first `opul look` CLI subcommands (`core/look_cli.blood`).
+/// Lets humans and AI coding agents discover, scaffold, check, test, build, install,
+/// live-switch, reload, inspect logs, and recover Looks cleanly from the command line.
+namespace torr.look_cli
+
+priv fn write_out(s: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(s)?; true } catch { _ => false }
+}
+
+priv fn has_flag(args: [str], start: u64, flag: str) -> bool {
+    for i in start..args.len() {
+        if args[i] == flag { return true }
+    }
+    false
+}
+
+priv fn flag_val(args: [str], start: u64, flag: str) -> Option<str> {
+    for i in start..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() {
+            return .Some(args[i + 1u64].clone())
+        }
+    }
+    .None
+}
+
+priv fn find_blood_bin(home: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let env_bin = std.sys.Env.var("BLOOD_BIN") ?? ""
+    if !env_bin.is_empty() && (std.sys.Fs.exists(env_bin) ?? false) { return env_bin }
+    if !home.is_empty() {
+        let b1 = "$home/.blood/bin/blood"
+        if std.sys.Fs.exists(b1) ?? false { return b1 }
+        let b2 = "$home/.local/bin/blood"
+        if std.sys.Fs.exists(b2) ?? false { return b2 }
+    }
+    if std.sys.Fs.exists("/opt/homebrew/bin/blood") ?? false { return "/opt/homebrew/bin/blood" }
+    if std.sys.Fs.exists("/usr/local/bin/blood") ?? false { return "/usr/local/bin/blood" }
+    "blood"
+}
+
+priv fn run_blood_in(look_dir: str, home: str, sub_args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let blood = find_blood_bin(home)
+    let cmd = std.sys.Command {
+        program: move blood,
+        args: sub_args.clone(),
+        cwd: look_dir.clone(),
+        stdout: std.sys.Stream.Inherit,
+        stderr: std.sys.Stream.Inherit,
+        timeout_ns: 0u64,
+    }
+    match try { Option<std.sys.Exit>.Some(std.sys.Process.run_status(cmd)?.status) } catch { _ => Option<std.sys.Exit>.None } {
+        .Some(std.sys.Exit.Code(code)) => code,
+        _ => {
+            std.sys.Stdio.eprintln("Failed to run blood compiler in $look_dir")
+            1u8
+        },
+    }
+}
+
+priv fn remove_dir_recursive(path: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return true }
+    let st = try { std.sys.Fs.stat(path)? } catch { _ => return false }
+    if st.kind is std.sys.FileKind.Dir {
+        let entries = try { std.sys.Fs.list(path)? } catch { _ => return false }
+        for i in 0u64..entries.len() {
+            let child = std.path.join(path, entries[i].name)
+            if !remove_dir_recursive(child) { return false }
+        }
+    }
+    try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+}
+
+priv fn print_look_help() needs { std.sys.Stdio } {
+    let h = "Opul Looks — swappable, self-contained Blood experiences\n\nUsage: opul look <command> [args]\n\nCommands:\n  list [--json]                   List installed built-in and custom Looks\n  current [--json]                Show the active Look\n  status [--json]                 Show Shell & Look supervisor status (including any crash notice)\n  path [id]                       Print the Looks folder or a specific Look's directory\n  new <id> [--name NAME] [--template starter|orbit]\n                                  Scaffold a new self-contained Blood Look\n  install <dir>                   Install a Look folder (e.g. looks/examples/orbit) into user Looks\n  check <id>                      Run `blood check` in a Look's package\n  test <id>                       Run `blood test` in a Look's package\n  build <id> [--dev|--release]    Build a Look's executable\n  use <id>                        Switch to a Look live (or set active if Shell is closed)\n  reload                          Rebuild and live-reload the active Look\n  reset                           Recover immediately back to the built-in Default Look\n  logs [id]                       Show the runtime/build log and any crash report for a Look\n  sync-sdk <id>                   Refresh vendored opul_sdk and opul_desktop inside a custom Look\n  remove <id>                     Remove a custom Look (cannot remove 'default')\n"
+    write_out(h)
+}
+
+priv fn render_looks_json(looks: [opul_sdk.looks.LookManifest], active_id: str) -> str needs { std.sys.Fs } {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("{\"active\":")
+    opul_sdk.ipc.push_json_str(mut out, active_id)
+    out.push_str(",\"looks\":[")
+    for i in 0u64..looks.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let m = looks[i]
+        out.push_str("{\"id\":")
+        opul_sdk.ipc.push_json_str(mut out, m.id)
+        out.push_str(",\"name\":")
+        opul_sdk.ipc.push_json_str(mut out, m.name)
+        out.push_str(",\"version\":")
+        opul_sdk.ipc.push_json_str(mut out, m.version)
+        out.push_str(",\"author\":")
+        opul_sdk.ipc.push_json_str(mut out, m.author)
+        out.push_str(",\"description\":")
+        opul_sdk.ipc.push_json_str(mut out, m.description)
+        out.push_str(",\"builtin\":")
+        out.push_str(if m.builtin { "true" } else { "false" })
+        out.push_str(",\"built\":")
+        out.push_str(if opul_sdk.looks.is_binary_built(m) { "true" } else { "false" })
+        out.push_str(",\"active\":")
+        out.push_str(if m.id == active_id { "true" } else { "false" })
+        out.push_str(",\"dir\":")
+        opul_sdk.ipc.push_json_str(mut out, m.dir)
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+pub fn run_look_cmd(args: [str], start: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, opul_sdk.ipc.IpcBridge } {
+    let home = opul_sdk.ipc.home_dir()
+    let state_dir = opul_sdk.ipc.opul_state_dir()
+    let builtin_dir = opul_sdk.looks.resolve_builtin_looks_dir()
+    let user_dir = opul_sdk.looks.resolve_user_looks_dir()
+    let template_dir = opul_sdk.looks.resolve_template_dir()
+    let shell = opul_sdk.shell.ShellClient.default()
+
+    let cmd = if start < args.len() { args[start].clone() } else { "list" }
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        print_look_help()
+        return 0u8
+    }
+
+    let as_json = has_flag(args, start + 1u64, "--json")
+    let looks = opul_sdk.looks.discover_looks(builtin_dir, user_dir)
+    let active_id = match shell.status() {
+        .Some((sh_st, _)) => sh_st.active_look_id,
+        .None => opul_sdk.looks.load_active_look_id(state_dir),
+    }
+
+    if cmd == "list" || cmd == "ls" {
+        if as_json {
+            write_out("${render_looks_json(looks, active_id)}\n")
+            return 0u8
+        }
+        if looks.is_empty() {
+            write_out("No Looks found. Run `opul look new <id>` or `./macos/build-app.sh`.\n")
+            return 0u8
+        }
+        write_out("\x1b[1m  ID               NAME               ORIGIN     STATUS        DESCRIPTION\x1b[0m\n")
+        for i in 0u64..looks.len() {
+            let m = looks[i]
+            let mark = if m.id == active_id { "*" } else { " " }
+            let origin = if m.builtin { "built-in" } else { "custom  " }
+            let st_s = if !opul_sdk.looks.is_binary_built(m) {
+                "unbuilt     "
+            } else if opul_sdk.looks.is_look_stale(m) {
+                "needs build "
+            } else {
+                "ready       "
+            }
+            write_out("$mark ${m.id}  (${m.name})  [$origin]  $st_s  ${m.description}\n")
+        }
+        return 0u8
+    }
+
+    if cmd == "current" {
+        if as_json {
+            let dir_s = match opul_sdk.looks.find_look(looks, active_id) {
+                .Some(m) => m.dir,
+                .None => "",
+            }
+            let out = std.bytes.Bytes.with_capacity(128u64)
+            out.push_str("{\"id\":")
+            opul_sdk.ipc.push_json_str(mut out, active_id)
+            out.push_str(",\"dir\":")
+            opul_sdk.ipc.push_json_str(mut out, dir_s)
+            out.push_byte('}')
+            write_out("${std.bytes.Bytes.into_str_lossy(move out)}\n")
+        } else {
+            write_out("$active_id\n")
+        }
+        return 0u8
+    }
+
+    if cmd == "status" {
+        if shell.status() is .Some((_, raw_json)) {
+            write_out("$raw_json\n")
+            return 0u8
+        }
+        let crash_opt = opul_sdk.looks.load_crash_report(state_dir)
+        if as_json {
+            let out = std.bytes.Bytes.with_capacity(512u64)
+            out.push_str("{\"online\":false,\"active_look_id\":")
+            opul_sdk.ipc.push_json_str(mut out, active_id)
+            out.push_str(",\"last_crash\":")
+            match crash_opt {
+                .Some(cr) => out.push_str(opul_sdk.looks.render_crash_json(cr)),
+                .None => out.push_str("null"),
+            }
+            out.push_byte('}')
+            write_out("${std.bytes.Bytes.into_str_lossy(move out)}\n")
+        } else {
+            write_out("Shell: not running\nActive Look: $active_id\nLooks dir: $user_dir\n")
+            if crash_opt is .Some(cr) {
+                write_out("Last crash: ${cr.look_id} (${cr.reason}) — log: ${cr.log_path}\n")
+            }
+        }
+        return 0u8
+    }
+
+    if cmd == "path" {
+        if start + 1u64 < args.len() && !args[start + 1u64].starts_with("-") {
+            let target_id = args[start + 1u64]
+            if opul_sdk.looks.find_look(looks, target_id) is .Some(m) {
+                write_out("${m.dir}\n")
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("Look not found: $target_id")
+            return 1u8
+        }
+        let _ = try { std.sys.Fs.make_dir_all(user_dir)?; true } catch { _ => false }
+        write_out("$user_dir\n")
+        return 0u8
+    }
+
+    if cmd == "new" {
+        if start + 1u64 >= args.len() {
+            std.sys.Stdio.eprintln("usage: opul look new <id> [--name \"Display Name\"] [--template starter|orbit]")
+            return 1u8
+        }
+        let new_id = args[start + 1u64]
+        let name = flag_val(args, start + 2u64, "--name") ?? ""
+        let tpl = flag_val(args, start + 2u64, "--template") ?? "starter"
+        let res = opul_sdk.looks.scaffold_look(template_dir, user_dir, new_id, name, tpl)
+        if !res.ok {
+            std.sys.Stdio.eprintln("error: ${res.error}")
+            return 1u8
+        }
+        write_out("Created Look '$new_id' at:\n  ${res.dir}\n\nNext steps:\n  opul look check $new_id\n  opul look build $new_id\n  opul look use $new_id\n")
+        return 0u8
+    }
+
+    if cmd == "install" {
+        if start + 1u64 >= args.len() {
+            std.sys.Stdio.eprintln("usage: opul look install <dir>")
+            return 1u8
+        }
+        let src_dir = try { std.sys.Fs.resolve(args[start + 1u64])? } catch { _ => args[start + 1u64].clone() }
+        let res = opul_sdk.looks.install_look_from_dir(template_dir, user_dir, src_dir)
+        if !res.ok {
+            std.sys.Stdio.eprintln("error: ${res.error}")
+            return 1u8
+        }
+        write_out("Installed Look into:\n  ${res.dir}\nRun `opul look build <id>` and `opul look use <id>` to activate.\n")
+        return 0u8
+    }
+
+    if cmd == "check" || cmd == "test" {
+        let target_id = if start + 1u64 < args.len() && !args[start + 1u64].starts_with("-") { args[start + 1u64].clone() } else { active_id.clone() }
+        let .Some(m) = opul_sdk.looks.find_look(looks, target_id) else {
+            std.sys.Stdio.eprintln("Look not found: $target_id")
+            return 1u8
+        }
+        return run_blood_in(m.dir, home, [cmd.clone()])
+    }
+
+    if cmd == "build" {
+        let target_id = if start + 1u64 < args.len() && !args[start + 1u64].starts_with("-") { args[start + 1u64].clone() } else { active_id.clone() }
+        let .Some(m) = opul_sdk.looks.find_look(looks, target_id) else {
+            std.sys.Stdio.eprintln("Look not found: $target_id")
+            return 1u8
+        }
+        let bin_path = opul_sdk.looks.binary_path_for(m)
+        let bin_dir = try { std.path.parent(bin_path)? } catch { _ => "" }
+        if !bin_dir.is_empty() {
+            let _ = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { _ => false }
+        }
+        let is_dev = has_flag(args, start + 1u64, "--dev") || (m.build_mode == "dev" && !has_flag(args, start + 1u64, "--release"))
+        let bargs: Vec<str> = ["build", m.entry.clone()]
+        if is_dev {
+            bargs.push("--dev")
+        } else {
+            bargs.push("--opt")
+            bargs.push("2")
+        }
+        bargs.push("-o")
+        bargs.push(bin_path.clone())
+        let rc = run_blood_in(m.dir, home, bargs)
+        if rc == 0u8 {
+            write_out("Built Look '${m.id}' -> $bin_path\n")
+        }
+        return rc
+    }
+
+    if cmd == "use" {
+        if start + 1u64 >= args.len() {
+            std.sys.Stdio.eprintln("usage: opul look use <id>")
+            return 1u8
+        }
+        let target_id = args[start + 1u64]
+        let .Some(m) = opul_sdk.looks.find_look(looks, target_id) else {
+            std.sys.Stdio.eprintln("Look not found: $target_id (run `opul look list` to see available Looks)")
+            return 1u8
+        }
+        if shell.is_running() {
+            let (ok, msg) = shell.switch_look(m.id)
+            if ok {
+                write_out("Active Look: ${m.id} (${m.name})\n")
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("error: $msg")
+            return 1u8
+        }
+        // Shell not running: build if stale and persist preference for next launch
+        if opul_sdk.looks.is_look_stale(m) && (std.sys.Fs.exists(std.path.join(m.dir, "package.blood")) ?? false) {
+            let bin_path = opul_sdk.looks.binary_path_for(m)
+            let bin_dir = try { std.path.parent(bin_path)? } catch { _ => "" }
+            if !bin_dir.is_empty() { let _ = try { std.sys.Fs.make_dir_all(bin_dir)?; true } catch { _ => false } }
+            let rc = run_blood_in(m.dir, home, ["build", m.entry.clone(), "--opt", "2", "-o", bin_path])
+            if rc != 0u8 { return rc }
+        }
+        let _ = opul_sdk.looks.save_active_look_id(state_dir, m.id)
+        write_out("Active Look set to '${m.id}' (${m.name}). Launch Opul (`opul app`) to open it.\n")
+        return 0u8
+    }
+
+    if cmd == "reload" {
+        if !shell.is_running() {
+            std.sys.Stdio.eprintln("Opul Shell is not running. Start it with `opul app`.")
+            return 1u8
+        }
+        let (ok, msg) = shell.reload_look()
+        if ok {
+            write_out("$msg\n")
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("error: $msg")
+        return 1u8
+    }
+
+    if cmd == "reset" {
+        let _ = opul_sdk.looks.save_active_look_id(state_dir, opul_sdk.looks.DEFAULT_LOOK_ID)
+        if shell.is_running() {
+            let (ok, msg) = shell.reset_to_default()
+            if ok {
+                write_out("$msg\n")
+                return 0u8
+            }
+            std.sys.Stdio.eprintln("error: $msg")
+            return 1u8
+        }
+        write_out("Active Look reset to 'default'.\n")
+        return 0u8
+    }
+
+    if cmd == "logs" {
+        let target_id = if start + 1u64 < args.len() && !args[start + 1u64].starts_with("-") { args[start + 1u64].clone() } else { active_id.clone() }
+        let log_p = std.path.join(std.path.join(state_dir, "logs"), "$target_id.log")
+        let blog_p = std.path.join(std.path.join(state_dir, "logs"), "$target_id.build.log")
+        let found = false
+        if std.sys.Fs.exists(log_p) ?? false {
+            found = true
+            write_out("=== Runtime log: $log_p ===\n")
+            let txt = try { std.sys.Fs.read_text(log_p)? } catch { _ => "" }
+            write_out("$txt\n")
+        }
+        if std.sys.Fs.exists(blog_p) ?? false {
+            found = true
+            write_out("=== Build log: $blog_p ===\n")
+            let txt = try { std.sys.Fs.read_text(blog_p)? } catch { _ => "" }
+            write_out("$txt\n")
+        }
+        if !found {
+            write_out("No logs recorded yet for Look '$target_id'.\n")
+        }
+        return 0u8
+    }
+
+    if cmd == "sync-sdk" {
+        if start + 1u64 >= args.len() {
+            std.sys.Stdio.eprintln("usage: opul look sync-sdk <id>")
+            return 1u8
+        }
+        let target_id = args[start + 1u64]
+        let .Some(m) = opul_sdk.looks.find_look(looks, target_id) else {
+            std.sys.Stdio.eprintln("Look not found: $target_id")
+            return 1u8
+        }
+        if m.builtin {
+            std.sys.Stdio.eprintln("Cannot sync vendored SDK into built-in Look '${m.id}'.")
+            return 1u8
+        }
+        if opul_sdk.looks.sync_look_sdk(template_dir, m.dir) {
+            write_out("Synced opul_sdk and opul_desktop into ${m.dir}\n")
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("Failed to sync SDK from $template_dir")
+        return 1u8
+    }
+
+    if cmd == "remove" || cmd == "rm" {
+        if start + 1u64 >= args.len() {
+            std.sys.Stdio.eprintln("usage: opul look remove <id>")
+            return 1u8
+        }
+        let target_id = args[start + 1u64]
+        if target_id == opul_sdk.looks.DEFAULT_LOOK_ID {
+            std.sys.Stdio.eprintln("Cannot remove built-in 'default' Look.")
+            return 1u8
+        }
+        let .Some(m) = opul_sdk.looks.find_look(looks, target_id) else {
+            std.sys.Stdio.eprintln("Look not found: $target_id")
+            return 1u8
+        }
+        if m.builtin {
+            std.sys.Stdio.eprintln("Cannot remove built-in Look '${m.id}'.")
+            return 1u8
+        }
+        if active_id == m.id {
+            let _ = opul_sdk.looks.save_active_look_id(state_dir, opul_sdk.looks.DEFAULT_LOOK_ID)
+            if shell.is_running() { let _ = shell.reset_to_default() }
+        }
+        if remove_dir_recursive(m.dir) {
+            write_out("Removed Look '${m.id}'.\n")
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("Failed to remove directory ${m.dir}")
+        return 1u8
+    }
+
+    std.sys.Stdio.eprintln("Unknown look command: $cmd (run `opul look --help`)")
+    1u8
+}

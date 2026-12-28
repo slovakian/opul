@@ -1,6 +1,9 @@
 Package {
     name: "torr"
     entry: "torr.main"
+    deps: [
+        Dep { name: "opul_sdk", source: .Path { path: "../sdk" }, allow_ffi: true }
+    ]
     ffi: Ffi {
         symbols: [
             "getrusage",

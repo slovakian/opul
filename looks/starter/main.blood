@@ -62,7 +62,8 @@ priv fn draw(st: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { style: bg, w: .Fill, h: .Fill, gap: 14.0 }, { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0 } }, { mut v =>
             v.col("hl", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, { mut v =>
-                v.text("t", st.env.look_name, title_st)
+                let hdr_title = if st.env.managed { st.env.look_name.clone() } else { "Opul Starter" }
+                v.text("t", hdr_title, title_st)
                 let st_line = if !st.online {
                     "Connecting to Opul Core..."
                 } else if st.stats.download_bps > 0u64 {

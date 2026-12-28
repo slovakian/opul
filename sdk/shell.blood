@@ -389,6 +389,13 @@ pub fn ShellClient.reveal_looks_dir(c: ShellClient) -> bool needs { std.sys.Net,
     }
 }
 
+pub fn ShellClient.show_window(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
+    match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/show", .Some("{}"), 2000i32) {
+        .Some((code, _)) => code == 200u16,
+        .None => false,
+    }
+}
+
 pub fn ShellClient.relaunch_app(c: ShellClient) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/app/relaunch", .Some("{}"), 3000i32) {
         .Some((code, _)) => code == 200u16,

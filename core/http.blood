@@ -1243,6 +1243,30 @@ pub fn dispatch_http(
         }
     }
 
+    // Bulk transfer actions: pause-all / resume-all
+    if m == "POST" && p == "/api/v1/torrents/pause-all" {
+        let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
+        let n: u64 = 0u64
+        for i in 0u64..snap.torrents.len() {
+            if !snap.torrents[i].paused {
+                handle.send_cmd(torr.engine.EngineCmd.Pause { info_hash: snap.torrents[i].info_hash })
+                n += 1u64
+            }
+        }
+        return send_json(fd, 200u16, "{\"ok\":true,\"paused\":$n}")
+    }
+    if m == "POST" && p == "/api/v1/torrents/resume-all" {
+        let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
+        let n: u64 = 0u64
+        for i in 0u64..snap.torrents.len() {
+            if snap.torrents[i].paused {
+                handle.send_cmd(torr.engine.EngineCmd.Resume { info_hash: snap.torrents[i].info_hash })
+                n += 1u64
+            }
+        }
+        return send_json(fd, 200u16, "{\"ok\":true,\"resumed\":$n}")
+    }
+
     // Torrent-scoped routes: /api/v1/torrents/<id>[/<action>[/<index>[/<name>]]]
     if p.starts_with("/api/v1/torrents/") {
         let rest = p[17..p.len()].clone()
@@ -3891,6 +3915,7 @@ priv fn load_ui_html(home_dir: str) -> str needs { std.sys.Fs, std.sys.Process }
         let dir = try { std.path.parent(exe)? } catch { _ => "" }
         if !dir.is_empty() {
             candidates.push(std.path.join(dir, "ui.html"))
+            candidates.push(std.path.join(dir, "core/ui.html"))
             let parent = try { std.path.parent(dir)? } catch { _ => "" }
             if !parent.is_empty() {
                 candidates.push(std.path.join(std.path.join(parent, "Resources"), "ui.html"))

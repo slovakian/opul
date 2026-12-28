@@ -269,9 +269,9 @@ priv fn flag_val(args: [str], start: u64, flag: str) -> Option<str> {
 }
 
 priv fn print_help() needs { std.sys.Stdio } {
-    let h = "Opul 0.2.0 (Blood engine) - BitTorrent streamer & native Chromecast player\n\n"
+    let h = "Opul 0.2.0 (Blood engine) - BitTorrent streamer, native caster & swappable Looks\n\n"
     let _ = try { std.sys.Stdio.write_out(h)?; true } catch { _ => false }
-    let body = "Usage: opul|bt [--config FILE] [COMMAND]\n\nCommands:\n  (no command)          Launch interactive terminal UI (TUI)\n  tui                   Launch interactive terminal UI\n  app                   Launch native Opul Metal GPU desktop app\n  stream <source>       Stream magnet/.torrent immediately [--cast TV] [--no-open]\n  cast <target|cmd>     Native Chromecast: devices, <file|torrent>, status, pause, resume, seek, volume, sub, stop\n  add <source>          Add magnet, info hash, or .torrent [--paused] [--private]\n  list | ls             List transfers [--json]\n  status <id>           Inspect one transfer and its files [--json]\n  pause | resume <id>   Pause or resume a transfer\n  recheck <id>          Re-verify torrent pieces on disk\n  remove | rm <id>      Remove a transfer [--delete-files]\n  catalog               Browse downloaded library [--json]\n  config show|path|set  View or edit config.toml\n  diagnose              Live speed, peer, CPU, RAM, and disk diagnostics [--json]\n  daemon                Start (0 open ports via Unix socket), inspect (--status), restart (--restart), or stop (--stop); --http opts into local web\n  mcp                   Run MCP server over stdio\n"
+    let body = "Usage: opul|bt [--config FILE] [COMMAND]\n\nCommands:\n  (no command)          Launch interactive terminal UI (TUI)\n  tui                   Launch interactive terminal UI\n  app [--look ID]       Launch native Opul desktop Shell (optionally switching Look)\n  look <cmd>            Manage swappable Looks: list, new, install, check, build, use, reload, reset, logs\n  stream <source>       Stream magnet/.torrent immediately [--cast TV] [--no-open]\n  cast <target|cmd>     Native Chromecast: devices, <file|torrent>, status, pause, resume, seek, volume, sub, stop\n  add <source>          Add magnet, info hash, or .torrent [--paused] [--private]\n  list | ls             List transfers [--json]\n  status <id>           Inspect one transfer and its files [--json]\n  pause | resume <id>   Pause or resume a transfer (or pause-all / resume-all)\n  recheck <id>          Re-verify torrent pieces on disk\n  remove | rm <id>      Remove a transfer [--delete-files]\n  catalog               Browse downloaded library [--json]\n  config show|path|set  View or edit config.toml\n  diagnose              Live speed, peer, CPU, RAM, and disk diagnostics [--json]\n  daemon                Start (0 open ports via Unix socket), inspect (--status), restart (--restart), or stop (--stop); --http opts into local web\n  mcp                   Run MCP server over stdio\n"
     let _ = try { std.sys.Stdio.write_out(body)?; true } catch { _ => false }
 }
 
@@ -337,7 +337,7 @@ priv fn print_pretty_devices(body: str) needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Signals, std.sys.Process } {
-    provide { std.tasks.PoolTasks, std.os.Libc, torr.sys.OsExt } {
+    provide { std.tasks.PoolTasks, std.os.Libc, torr.sys.OsExt, opul_sdk.ipc.IpcBridge } {
         let args = std.os.args()
         let config_path = std.sys.Env.var("TORR_CONFIG") ?? torr.config.default_config_path()
         let idx: u64 = 0u64
@@ -373,13 +373,44 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
             return 0u8
         }
 
-        // 0. Interactive TUI or Pure-Blood Native App
+        // 0. Swappable Looks CLI (works offline, even when Core or Shell is stopped)
+        if sub == "look" || sub == "looks" {
+            return torr.look_cli.run_look_cmd(args, idx + 1u64)
+        }
+
+        // 0b. Interactive TUI or Native Opul Shell (+ active Look)
         if sub == "tui" {
             let _ = ensure_daemon(config_path, cfg)
             return torr.tui.run_tui(cfg.api_bind)
         }
         if sub == "app" || sub == "ui" {
             let _ = ensure_daemon(config_path, cfg)
+            let want_look = flag_val(args, idx + 1u64, "--look")
+            if want_look is .Some(lid) {
+                let builtin_dir = opul_sdk.looks.resolve_builtin_looks_dir()
+                let user_dir = opul_sdk.looks.resolve_user_looks_dir()
+                let looks = opul_sdk.looks.discover_looks(builtin_dir, user_dir)
+                if opul_sdk.looks.find_look(looks, lid).is_none() {
+                    std.sys.Stdio.eprintln("Look not found: $lid (run `opul look list` to see available Looks)")
+                    return 1u8
+                }
+            }
+            let shell = opul_sdk.shell.ShellClient.default()
+            if shell.is_running() {
+                if want_look is .Some(lid) {
+                    let (ok, msg) = shell.switch_look(lid)
+                    if !ok {
+                        std.sys.Stdio.eprintln("error: $msg")
+                        return 1u8
+                    }
+                    return 0u8
+                }
+                let _ = shell.show_window()
+                return 0u8
+            }
+            if want_look is .Some(lid) {
+                let _ = opul_sdk.looks.save_active_look_id(opul_sdk.ipc.opul_state_dir(), lid)
+            }
             let target = if (std.sys.Fs.exists("/Applications/Opul.app") ?? false) {
                 "/Applications/Opul.app"
             } else if (std.sys.Fs.exists("/Applications/torr.app") ?? false) {
@@ -396,10 +427,21 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                 return 0u8
             }
             let home = std.sys.Env.var("HOME") ?? ""
-            let gui = "$home/.local/bin/opul-gui"
-            if (std.sys.Fs.exists(gui) ?? false) {
+            let shell_bin = if (std.sys.Fs.exists("$home/.local/bin/opul-shell") ?? false) {
+                "$home/.local/bin/opul-shell"
+            } else if (std.sys.Fs.exists("./opul-shell") ?? false) {
+                "./opul-shell"
+            } else {
+                ""
+            }
+            if !shell_bin.is_empty() {
+                let sargs: Vec<str> = []
+                if want_look is .Some(lid) {
+                    sargs.push("--look")
+                    sargs.push(lid)
+                }
                 let cmd = std.sys.Command {
-                    program: gui, args: [], cwd: "",
+                    program: shell_bin, args: move sargs, cwd: "",
                     stdout: std.sys.Stream.Null, stderr: std.sys.Stream.Null, timeout_ns: 0u64,
                 }
                 let opts = std.sys.SpawnOptions {
@@ -414,7 +456,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                 }
                 return 0u8
             }
-            std.sys.Stdio.eprintln("Opul.app not found; run `bt` for TUI")
+            std.sys.Stdio.eprintln("Opul.app not found; run `./macos/build-app.sh` or `opul` for TUI")
             return 1u8
         }
 
@@ -755,6 +797,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
         if sub == "status" && idx + 1u64 < args.len() {
             let id = args[idx + 1u64]
             if http_api_call(cfg.api_bind, "GET", "/api/v1/torrents/$id", .None) is .Some((_, body)) {
+                let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
+                return 0u8
+            }
+            return 1u8
+        }
+        if sub == "pause-all" || sub == "resume-all" {
+            if http_api_call(cfg.api_bind, "POST", "/api/v1/torrents/$sub", .None) is .Some((_, body)) {
                 let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
                 return 0u8
             }

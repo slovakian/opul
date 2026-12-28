@@ -38,27 +38,69 @@ sign_macho() {
     fi
 }
 
+stage_look_template() {
+    local dest="$1"
+    rm -rf "$dest"
+    mkdir -p "$dest/sdk" "$dest/desktop" "$dest/starter" "$dest/orbit"
+    for f in "$ROOT"/sdk/*; do
+        local base
+        base="$(basename "$f")"
+        [[ "$base" == *_tests.blood || "$base" == *_spec.blood ]] && continue
+        cp -R "$f" "$dest/sdk/$base"
+    done
+    for f in "$ROOT"/desktop/*; do
+        local base
+        base="$(basename "$f")"
+        [[ "$base" == *_tests.blood || "$base" == *_spec.blood ]] && continue
+        cp -R "$f" "$dest/desktop/$base"
+    done
+    cp "$ROOT/looks/starter/main.blood" "$dest/starter/main.blood"
+    cp "$ROOT/looks/examples/orbit/main.blood" "$dest/orbit/main.blood"
+    if [[ -f "$ROOT/macos/look-template.lock" ]]; then
+        cp "$ROOT/macos/look-template.lock" "$dest/package.lock"
+    elif [[ -f "$ROOT/package.lock" ]]; then
+        cp "$ROOT/package.lock" "$dest/package.lock"
+    fi
+}
+
 SIGN_ID="$(detect_codesign_identity)"
 echo "Signing identity: $SIGN_ID"
 
-echo "1/5 Building pure-Blood BitTorrent + Cast engine..."
+echo "1/6 Building headless Opul Core engine + CLI (torr.main)..."
 if [[ "${SKIP_BLOOD_BUILD:-0}" != "1" ]]; then
     BLOOD_CPU=native blood build torr.main --opt 3 --lto thin -o "$ROOT/opul"
 fi
-mkdir -p "$HOME/.local/bin"
-rm -f "$HOME/.local/bin/opul" "$HOME/.local/bin/bt" "$HOME/.local/bin/torr"
-install -m 755 "$ROOT/opul" "$HOME/.local/bin/opul"
-sign_macho "$HOME/.local/bin/opul" || true
-ln -sf "$HOME/.local/bin/opul" "$HOME/.local/bin/bt"
-ln -sf "$HOME/.local/bin/opul" "$HOME/.local/bin/torr"
 
-echo "2/5 Building pure-Blood Metal GPU desktop app (zero Swift, zero WebView)..."
-(cd "$ROOT/app" && BLOOD_CPU=native blood build torr_app.main --opt 3 --lto thin -o "$ROOT/opul-gui")
-rm -f "$HOME/.local/bin/opul-gui"
-install -m 755 "$ROOT/opul-gui" "$HOME/.local/bin/opul-gui"
-sign_macho "$HOME/.local/bin/opul-gui" || true
+echo "2/6 Building thin macOS Opul Shell supervisor (opul_shell.main)..."
+if [[ "${SKIP_BLOOD_BUILD:-0}" != "1" ]]; then
+    BLOOD_CPU=native blood build opul_shell.main --opt 3 --lto thin -o "$ROOT/opul-shell"
+fi
 
-echo "3/5 Building AppIcon.icns from macos/AppIcon.png..."
+echo "3/6 Building built-in Default Look (opul_look_default.main)..."
+mkdir -p "$ROOT/looks/default/build"
+if [[ "${SKIP_BLOOD_BUILD:-0}" != "1" ]]; then
+    BLOOD_CPU=native blood build opul_look_default.main --opt 3 --lto thin -o "$ROOT/looks/default/build/look"
+fi
+
+if [[ "${SKIP_HOME_INSTALL:-0}" != "1" ]]; then
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/opul/looks/default/build"
+    rm -f "$HOME/.local/bin/opul" "$HOME/.local/bin/bt" "$HOME/.local/bin/torr" "$HOME/.local/bin/opul-shell"
+    install -m 755 "$ROOT/opul" "$HOME/.local/bin/opul"
+    sign_macho "$HOME/.local/bin/opul" || true
+    ln -sf "$HOME/.local/bin/opul" "$HOME/.local/bin/bt"
+    ln -sf "$HOME/.local/bin/opul" "$HOME/.local/bin/torr"
+
+    install -m 755 "$ROOT/opul-shell" "$HOME/.local/bin/opul-shell"
+    sign_macho "$HOME/.local/bin/opul-shell" || true
+
+    cp "$ROOT/core/ui.html" "$HOME/.local/share/opul/ui.html"
+    cp "$ROOT/looks/default/look.toml" "$HOME/.local/share/opul/looks/default/look.toml"
+    install -m 755 "$ROOT/looks/default/build/look" "$HOME/.local/share/opul/looks/default/build/look"
+    sign_macho "$HOME/.local/share/opul/looks/default/build/look" || true
+    stage_look_template "$HOME/.local/share/opul/look-template"
+fi
+
+echo "4/6 Building AppIcon.icns from macos/AppIcon.png..."
 ICONSET="$STAGE/AppIcon.iconset"
 mkdir -p "$ICONSET"
 SRC_ICON="$ROOT/macos/AppIcon.png"
@@ -74,26 +116,33 @@ for entry in \
 done
 iconutil -c icns "$ICONSET" -o "$STAGE/AppIcon.icns"
 
-echo "4/5 Assembling pure-Blood Opul.app bundle..."
+echo "5/6 Assembling pure-Blood Opul.app bundle (Shell + Core + Default Look + Look SDK template)..."
 APP_BUNDLE="$STAGE/Opul.app"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+mkdir -p \
+    "$APP_BUNDLE/Contents/MacOS" \
+    "$APP_BUNDLE/Contents/Resources/looks/default/build"
 cp "$ROOT/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$STAGE/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-install -m 755 "$ROOT/opul-gui" "$APP_BUNDLE/Contents/MacOS/Opul"
+cp "$ROOT/core/ui.html" "$APP_BUNDLE/Contents/Resources/ui.html"
+cp "$ROOT/looks/default/look.toml" "$APP_BUNDLE/Contents/Resources/looks/default/look.toml"
+install -m 755 "$ROOT/looks/default/build/look" "$APP_BUNDLE/Contents/Resources/looks/default/build/look"
+stage_look_template "$APP_BUNDLE/Contents/Resources/look-template"
+install -m 755 "$ROOT/opul-shell" "$APP_BUNDLE/Contents/MacOS/Opul"
 install -m 755 "$ROOT/opul" "$APP_BUNDLE/Contents/MacOS/opul-cli"
 
-echo "5/5 Signing inside-out and installing $APP_DEST..."
+echo "6/6 Signing inside-out and installing $APP_DEST..."
 sign_macho "$APP_BUNDLE/Contents/MacOS/opul-cli"
+sign_macho "$APP_BUNDLE/Contents/Resources/looks/default/build/look"
 sign_macho "$APP_BUNDLE/Contents/MacOS/Opul"
 sign_macho "$APP_BUNDLE"
 rm -rf "$APP_DEST"
 ditto "$APP_BUNDLE" "$APP_DEST"
 
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [[ -x "$LSREGISTER" ]]; then
+if [[ -x "$LSREGISTER" && ( "$APP_DEST" == "/Applications/"* || "$APP_DEST" == "$HOME/Applications/"* ) ]]; then
     "$LSREGISTER" -f "$APP_DEST" >/dev/null 2>&1 || true
 fi
 
 echo "Installed: $APP_DEST"
 du -sh "$APP_DEST"
-ls -lh "$APP_DEST/Contents/MacOS"
+ls -lh "$APP_DEST/Contents/MacOS" "$APP_DEST/Contents/Resources/looks/default/build"

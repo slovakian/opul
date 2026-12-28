@@ -147,75 +147,90 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
     let total_dl = st.stats.download_bps
 
     v.stack("orbit-root", ui.Box { style: bg, w: .Fill, h: .Fill }, { mut v =>
-        // Layer 1: Full-window live Metal GPU orbital canvas
+        // Layer 1a: Procedural deep-space starfield canvas (separate canvas for full triangle budget)
+        v.canvas("starfield", ui.Size { w: cw, h: ch }, { mut c, _t =>
+            for s in 0u64..48u64 {
+                let sf = s.to_f32()
+                let sx = (std.f32.sin(sf * 12.9898) * 0.5 + 0.5) * cw
+                let sy = (std.f32.cos(sf * 78.233) * 0.5 + 0.5) * ch
+                let twinkle = 0.20 + 0.55 * (std.f32.sin(phase * 1.4 + sf) * 0.5 + 0.5)
+                let sr: f32 = if s % 6u64 == 0u64 { 2.0 } else { 1.1 }
+                let col = ui.Color.from_rgb(if s % 7u64 == 0u64 { 0x7dd3fcu32 } else { 0xe0f2feu32 }, twinkle)
+                let top = ui.canvas.Pt.new(sx, sy - sr)
+                let right = ui.canvas.Pt.new(sx + sr, sy)
+                let bot = ui.canvas.Pt.new(sx, sy + sr)
+                let left = ui.canvas.Pt.new(sx - sr, sy)
+                c.tri_solid(top, right, bot, col, 0u32)
+                c.tri_solid(top, bot, left, col, 0u32)
+            }
+        })
+
+        // Layer 1b: Live Metal GPU orbital star-system canvas (rings, glowing Opul Star, planets, peer moons, TV beacons)
         v.canvas("space", ui.Size { w: cw, h: ch }, { mut c, _t =>
             let cx = cw * 0.5
             let cy = ch * 0.52
             let min_dim = if cw < ch { cw } else { ch }
             let center = ui.canvas.Pt.new(cx, cy)
 
-            // Procedural starfield (deterministic trigonometric scatter)
-            for s in 0u64..42u64 {
-                let sf = s.to_f32()
-                let sx = (std.f32.sin(sf * 12.9898) * 0.5 + 0.5) * cw
-                let sy = (std.f32.cos(sf * 78.233) * 0.5 + 0.5) * ch
-                let twinkle = 0.25 + 0.35 * (std.f32.sin(phase * 1.4 + sf) * 0.5 + 0.5)
-                draw_disc(mut c, sx, sy, if s % 5u64 == 0u64 { 1.8 } else { 1.1 }, ui.Color.from_rgb(0xe0f2feu32, twinkle), 6u64)
-            }
-
-            // Concentric guide rings
-            let ring_st = ui.canvas.StrokeStyle.plain(ui.Color.from_rgb(0x38bdf8u32, 0.10))
+            // Concentric dashed/fine orbital guide rings
             for ri in 0u64..5u64 {
                 let rr = min_dim * 0.16 + ri.to_f32() * (min_dim * 0.068)
+                let ring_st = ui.canvas.StrokeStyle {
+                    width: if ri == 0u64 { 1.2 } else { 0.9 },
+                    ink: ui.Color.from_rgb(0x38bdf8u32, if ri == 0u64 { 0.22 } else { 0.12 }),
+                    dash_period: if ri % 2u64 == 1u64 { 10.0 } else { 0.0 },
+                    dash_duty: 0.45,
+                }
                 c.arc(center, rr, 0.0, 6.2831853, ring_st)
             }
-            c.arc(center, min_dim * 0.455, -0.95, 0.95, ui.canvas.StrokeStyle.plain(ui.Color.from_rgb(0xa78bfau32, 0.16)))
+            c.arc(center, min_dim * 0.455, -0.95, 0.95, ui.canvas.StrokeStyle { width: 1.4, ink: ui.Color.from_rgb(0xa78bfau32, 0.26) })
 
-            // Central Opul Core Star + live pulse waves when downloading or casting
-            let star_r: f32 = if cast_active { 26.0 } else if total_dl > 0u64 { 23.0 } else { 19.0 }
-            let halo_a: f32 = 0.16 + 0.08 * std.f32.sin(phase * 2.2)
-            draw_disc(mut c, cx, cy, star_r * 2.1, ui.Color.from_rgb(if cast_active { 0x38bdf8u32 } else { 0x0ea5e9u32 }, halo_a), 24u64)
-            draw_disc(mut c, cx, cy, star_r, ui.Color.from_rgb(0x38bdf8u32, 0.92), 24u64)
-            draw_disc(mut c, cx, cy, star_r * 0.52, ui.Color.from_rgb(0xf0f9ffu32, 0.96), 16u64)
+            // Central Opul Core Star: radiant layered halo + glowing cyan core + white hot nucleus
+            let star_r: f32 = if cast_active { 24.0 } else if total_dl > 0u64 { 21.0 } else { 18.0 }
+            let pulse = 0.5 + 0.5 * std.f32.sin(phase * 2.2)
+            draw_disc(mut c, cx, cy, star_r * (2.2 + 0.25 * pulse), ui.Color.from_rgb(0x0ea5e9u32, 0.10 + 0.06 * pulse), 16u64)
+            draw_disc(mut c, cx, cy, star_r * 1.45, ui.Color.from_rgb(0x38bdf8u32, 0.22 + 0.08 * pulse), 16u64)
+            draw_disc(mut c, cx, cy, star_r, ui.Color.from_rgb(0x38bdf8u32, 0.94), 16u64)
+            draw_disc(mut c, cx, cy, star_r * 0.48, ui.Color.from_rgb(0xf0f9ffu32, 0.98), 12u64)
+            c.arc(center, star_r + 6.0, phase, phase + 2.4, ui.canvas.StrokeStyle { width: 1.8, ink: ui.Color.from_rgb(0x7dd3fcu32, 0.55) })
 
+            // Live energy pulse ring when downloading or casting
             if cast_active || total_dl > 0u64 {
                 let wave_phase = phase - (phase.to_i64().to_f32())
-                let wave_r = star_r + wave_phase * (min_dim * 0.22)
-                let wave_col = ui.Color.from_rgb(if cast_playing { 0x38bdf8u32 } else { 0x34d399u32 }, (1.0 - wave_phase) * 0.45)
-                c.arc(center, wave_r, 0.0, 6.2831853, ui.canvas.StrokeStyle.plain(wave_col))
+                let wave_r = star_r + wave_phase * (min_dim * 0.24)
+                let wave_col = ui.Color.from_rgb(if cast_playing { 0x38bdf8u32 } else { 0x34d399u32 }, (1.0 - wave_phase) * 0.55)
+                c.arc(center, wave_r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 2.0, ink: wave_col })
             }
 
-            // Orbiting BitTorrent Transfers as interactive planets + peer moons
-            let max_tr = if transfers.len() > 8u64 { 8u64 } else { transfers.len() }
+            // Orbiting BitTorrent Transfers as interactive planets + progress rings + peer arcs
+            let max_tr = if transfers.len() > 6u64 { 6u64 } else { transfers.len() }
             for i in 0u64..max_tr {
                 let t = transfers[i]
                 let (px, py, _or) = orbit_pos(cx, cy, min_dim, i, phase, t.download_bps)
                 let p_col = kind_planet_color(t.content_kind)
                 let is_sel = t.info_hash == sel_hash || (sel_hash.is_empty() && i == 0u64)
-                let pr: f32 = if is_sel { 15.0 } else { 11.0 }
+                let pr: f32 = if is_sel { 13.0 } else { 9.5 }
                 let p_pt = ui.canvas.Pt.new(px, py)
 
-                // Gravitational beam to star when actively downloading
                 if t.download_bps > 0u64 {
-                    let mid = ui.canvas.Pt.new((cx + px) * 0.5 + 14.0, (cy + py) * 0.5 - 14.0)
-                    c.quad_bezier(center, mid, p_pt, ui.canvas.StrokeStyle.plain(p_col.with_alpha(0.32)))
+                    let mid = ui.canvas.Pt.new((cx + px) * 0.5 + 18.0, (cy + py) * 0.5 - 18.0)
+                    c.quad_bezier(center, mid, p_pt, ui.canvas.StrokeStyle { width: 1.6, ink: p_col.with_alpha(0.42) })
                 }
 
-                // Selection glow + progress orbital ring
                 if is_sel {
-                    draw_disc(mut c, px, py, pr + 8.0, p_col.with_alpha(0.22), 18u64)
+                    c.arc(p_pt, pr + 9.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.5, ink: p_col.with_alpha(0.40) })
                 }
-                let prog_rad = (ui.clamp01((t.progress_pct / 100.0).to_f32())) * 6.2831853
-                c.arc(p_pt, pr + 4.0, -1.5707963, -1.5707963 + prog_rad, ui.canvas.StrokeStyle.plain(p_col))
-                draw_disc(mut c, px, py, pr, if t.paused { p_col.with_alpha(0.45) } else { p_col }, 18u64)
+                let prog_rad = ui.clamp01((t.progress_pct / 100.0).to_f32()) * 6.2831853
+                c.arc(p_pt, pr + 4.5, -1.5707963, -1.5707963 + prog_rad, ui.canvas.StrokeStyle { width: 2.5, ink: p_col })
+                draw_disc(mut c, px, py, pr, if t.paused { p_col.with_alpha(0.45) } else { p_col }, 8u64)
 
-                // Live peers orbiting as tiny moons!
-                let moons = if t.peers_live > 6u64 { 6u64 } else { t.peers_live }
-                for m in 0u64..moons {
-                    let ma = phase * 2.4 + m.to_f32() * (6.2831853 / moons.to_f32())
-                    let mx = px + std.f32.cos(ma) * (pr + 10.0)
-                    let my = py + std.f32.sin(ma) * (pr + 10.0)
-                    draw_disc(mut c, mx, my, 2.2, ui.Color.from_rgb(0xf8fafcu32, 0.85), 6u64)
+                // Live peers rendered as crisp glowing satellites along a dashed moon orbit
+                if t.peers_live > 0u64 {
+                    let moons = if t.peers_live > 6u64 { 6u64 } else { t.peers_live }
+                    for m in 0u64..moons {
+                        let ma = phase * 2.4 + m.to_f32() * (6.2831853 / moons.to_f32())
+                        c.arc(p_pt, pr + 12.0, ma, ma + 0.14, ui.canvas.StrokeStyle { width: 3.0, ink: ui.Color.from_rgb(0xf8fafcu32, 0.85) })
+                    }
                 }
             }
 
@@ -225,9 +240,10 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
                 let d = devices[di]
                 let (bx, by) = beacon_pos(cx, cy, min_dim, di, max_dev)
                 let is_t = d.ip == target_ip
-                let bcol = if is_t { ui.Color.from_rgb(0x38bdf8u32, 1.0) } else if d.busy { ui.Color.from_rgb(0xfbbf24u32, 0.85) } else { ui.Color.from_rgb(0xa78bfau32, 0.88) }
-                if is_t { draw_disc(mut c, bx, by, 14.0, bcol.with_alpha(0.24), 14u64) }
-                draw_disc(mut c, bx, by, 7.5, bcol, 12u64)
+                let bcol = if is_t { ui.Color.from_rgb(0x38bdf8u32, 1.0) } else if d.busy { ui.Color.from_rgb(0xfbbf24u32, 0.90) } else { ui.Color.from_rgb(0xa78bfau32, 0.92) }
+                let b_pt = ui.canvas.Pt.new(bx, by)
+                if is_t { c.arc(b_pt, 12.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 1.8, ink: bcol.with_alpha(0.50) }) }
+                c.arc(b_pt, 5.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: 4.5, ink: bcol })
             }
         })
         v.on_input({ move ev =>
