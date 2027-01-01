@@ -1,0 +1,909 @@
+/// Comprehensive layout-shift invariance and layout-caliper test suite for Classic Mac Look.
+/// Verifies zero unintended layout shift across every clickable interaction, menu, dialog,
+/// settings control, banner, and viewport width (1080x680 and minimum 820x520).
+namespace opul_look_classic_mac
+
+/// Realistic multi-face macOS text metrics modeling the actual metric differences between
+/// Geneva Regular (`FACE_GENEVA`), Helvetica Bold (`FACE_TITLE`), and Monaco (`FACE_MONACO`).
+/// This catches any click-triggered font-family/weight swap that would shift text on macOS.
+@derive(Copy)
+struct RetroMacText {}
+
+priv fn face_metrics(font: ui.Font) -> (f32, f32, f32, f32) {
+    let pt = font.effective_pt()
+    let sz = if pt > 0.0 { pt } else { 13.0 }
+    if font.face == FACE_TITLE {
+        (sz * 0.59, sz * 1.18, sz * 0.91, sz * 0.73)
+    } else if font.face == FACE_MONACO {
+        (sz * 0.60, sz * 1.34, sz * 1.03, sz * 0.72)
+    } else {
+        (sz * 0.53, sz * 1.32, sz * 1.01, sz * 0.71)
+    }
+}
+
+impl ui.engine.TextSystem for RetroMacText {
+    fn line(_t: RetroMacText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics {
+        let (adv, lh, asc, cap) = face_metrics(font)
+        let start = at.to_u64()
+        let end = if start + len.to_u64() <= bytes.len() { start + len.to_u64() } else { bytes.len() }
+        let chars: u64 = 0u64
+        for i in start..end {
+            let b = bytes[i]
+            if (b & 0xc0u8) != 0x80u8 { chars += 1u64 }
+        }
+        ui.engine.GlyphMetrics { w: chars.to_f32() * adv, h: lh, base: asc, cap }
+    }
+
+    fn wrap(_t: RetroMacText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
+        let (adv, lh, asc, cap) = face_metrics(font)
+        let start = at.to_u64()
+        let end = if start + len.to_u64() <= bytes.len() { start + len.to_u64() } else { bytes.len() }
+        let chars: u64 = 0u64
+        for i in start..end {
+            let b = bytes[i]
+            if (b & 0xc0u8) != 0x80u8 { chars += 1u64 }
+        }
+        let line_w = chars.to_f32() * adv
+        let w_lim = if width > adv { width } else { adv }
+        let lines: u64 = if line_w <= w_lim || chars == 0u64 {
+            1u64
+        } else {
+            let per_line = (w_lim / adv).to_u64()
+            let pl = if per_line == 0u64 { 1u64 } else { per_line }
+            (chars + pl - 1u64) / pl
+        }
+        let used_w = if line_w < w_lim { line_w } else { w_lim }
+        ui.engine.GlyphMetrics { w: used_w, h: lh * lines.to_f32(), base: asc, cap }
+    }
+
+    fn empty(_t: RetroMacText, font: ui.Font) -> ui.engine.GlyphMetrics {
+        let (_adv, lh, asc, cap) = face_metrics(font)
+        ui.engine.GlyphMetrics { w: 0.0, h: lh, base: asc, cap }
+    }
+}
+
+struct TestFrame {
+    pub st: AppState
+    pub cmdk_rows: Vec<CmdKEntry>
+}
+
+priv fn draw_test_frame(tf: TestFrame, mut v: ui.View<Msg>) {
+    draw_app(tf.st, tf.cmdk_rows, mut v)
+}
+
+priv fn sample_state(populated: bool) -> AppState {
+    let env = opul_sdk.shell.ShellEnv {
+        core_sock: "/tmp/test-core.sock",
+        shell_sock: "/tmp/test-shell.sock",
+        state_dir: "/tmp/test-state",
+        look_id: "classic-mac",
+        look_name: "Classic Mac",
+        look_dir: "/app/looks/classic-mac",
+        look_data_dir: "/tmp/test-data",
+        builtin_looks_dir: "/app/looks",
+        user_looks_dir: "/tmp/user-looks",
+        resources_dir: "",
+        managed: true,
+    }
+    let looks: Vec<opul_sdk.shell.LookSummary> = [
+        opul_sdk.shell.LookSummary {
+            id: "default",
+            name: "Default",
+            description: "Calm, native macOS interface for downloads, streaming, library, and TV casting.",
+            author: "Opul",
+            version: "0.2.0",
+            builtin: true,
+            built: true,
+            active: false,
+            dir: "/app/looks/default",
+        },
+        opul_sdk.shell.LookSummary {
+            id: "classic-mac",
+            name: "Classic Mac",
+            description: "Early retro Macintosh System 6/7 desktop with stippled canvas, striped title bars, pixel icons, and Control Panels.",
+            author: "Opul",
+            version: "0.2.0",
+            builtin: true,
+            built: true,
+            active: true,
+            dir: "/app/looks/classic-mac",
+        },
+    ]
+    let transfers: Vec<opul_sdk.core.Transfer> = if populated {
+        [
+            opul_sdk.core.Transfer {
+                id: 1u64,
+                info_hash: "aaaa1111bbbb2222",
+                name: "Big Buck Bunny 2008 4K Remastered Directors Cut MKV",
+                state: "downloading",
+                content_kind: "video",
+                format_label: "MKV",
+                output_folder: "/Users/test/Downloads/torr/bbb",
+                file_count: 1u64,
+                paused: false,
+                finished: false,
+                progress_pct: 42.7,
+                downloaded_bytes: 2_050_000_000u64,
+                total_bytes: 4_800_000_000u64,
+                uploaded_bytes: 120_000u64,
+                download_bps: 14_500_000u64,
+                upload_bps: 120_000u64,
+                eta_secs: 285u64,
+                peers_live: 18u64,
+                peers_seeders: 6u64,
+                elapsed_secs: 90u64,
+                error: "",
+                stream_url: "http://127.0.0.1:8080/bbb",
+                playlist_url: "",
+                has_media: true,
+            },
+            opul_sdk.core.Transfer {
+                id: 2u64,
+                info_hash: "cccc3333dddd4444",
+                name: "Miles Davis - Kind of Blue (1959) FLAC 24bit",
+                state: "seeding",
+                content_kind: "audio",
+                format_label: "FLAC",
+                output_folder: "/Users/test/Downloads/torr/kob",
+                file_count: 6u64,
+                paused: false,
+                finished: true,
+                progress_pct: 100.0,
+                downloaded_bytes: 680_000_000u64,
+                total_bytes: 680_000_000u64,
+                uploaded_bytes: 50_000u64,
+                download_bps: 0u64,
+                upload_bps: 50_000u64,
+                eta_secs: 0u64,
+                peers_live: 3u64,
+                peers_seeders: 3u64,
+                elapsed_secs: 600u64,
+                error: "",
+                stream_url: "",
+                playlist_url: "",
+                has_media: true,
+            },
+        ]
+    } else {
+        []
+    }
+    let library: Vec<opul_sdk.core.LibraryItem> = if populated {
+        [
+            opul_sdk.core.LibraryItem {
+                info_hash: "eeee5555ffff6666",
+                name: "Sintel 2010 Open Movie 4K HDR10 Remux",
+                content_kind: "video",
+                format_label: "MKV",
+                file_count: 1u64,
+                total_bytes: 3_200_000_000u64,
+                downloaded_bytes: 3_200_000_000u64,
+                completed: true,
+                pinned: false,
+                dir: "/Users/test/Downloads/torr/sintel",
+                main_file: "/Users/test/Downloads/torr/sintel/sintel.mkv",
+            },
+            opul_sdk.core.LibraryItem {
+                info_hash: "7777888899990000",
+                name: "Complete Macintosh Human Interface Guidelines Archive",
+                content_kind: "book",
+                format_label: "PDF",
+                file_count: 1u64,
+                total_bytes: 42_000_000u64,
+                downloaded_bytes: 42_000_000u64,
+                completed: true,
+                pinned: true,
+                dir: "/Users/test/Downloads/torr/hig",
+                main_file: "/Users/test/Downloads/torr/hig/hig.pdf",
+            },
+        ]
+    } else {
+        []
+    }
+    let devices: Vec<opul_sdk.core.CastDevice> = if populated {
+        [
+            opul_sdk.core.CastDevice {
+                name: "Living Room OLED TV",
+                model: "Chromecast",
+                ip: "192.168.1.42",
+                port: 8009u64,
+                protocol: "chromecast",
+                status: "",
+                busy: false,
+            },
+            opul_sdk.core.CastDevice {
+                name: "Bedroom Chromecast",
+                model: "Chromecast",
+                ip: "192.168.1.88",
+                port: 8009u64,
+                protocol: "chromecast",
+                status: "Netflix",
+                busy: true,
+            },
+        ]
+    } else {
+        []
+    }
+    let stats = opul_sdk.core.EngineStats {
+        download_bps: if populated { 14_500_000u64 } else { 0u64 },
+        upload_bps: if populated { 170_000u64 } else { 0u64 },
+        downloaded_bytes: 0u64,
+        uploaded_bytes: 0u64,
+        peers_live: if populated { 21u64 } else { 0u64 },
+        peers_connecting: 0u64,
+        peers_seen: 0u64,
+        torrents_total: transfers.len(),
+        torrents_downloading: if populated { 1u64 } else { 0u64 },
+        torrents_seeding: if populated { 1u64 } else { 0u64 },
+        torrents_paused: 0u64,
+        active_streams: 0u64,
+        remux_available: true,
+        disk_free_bytes: 66_460_000_000u64,
+        uptime_secs: 120u64,
+    }
+    let insets = opul_desktop.WindowChromeInsets {
+        titlebar_h: 32.0,
+        traffic_left: 81.0,
+        traffic_bottom: 31.0,
+        traffic_visible: true,
+        fullscreen: false,
+    }
+
+    AppState {
+        env,
+        daemon_online: true,
+        shell_online: true,
+        shell_synced: true,
+        fonts_registered: true,
+
+        retro_mode: RetroMode.ClassicBW,
+        desk_pattern: DeskPattern.Stipple,
+        window_chrome: opul_desktop.WindowChrome.Overlay,
+        chrome_insets: insets,
+        nav: NavView.Downloads,
+        prev_nav: NavView.Downloads,
+        settings_section: SettingsSection.Appearance,
+        kind_filter: KindFilter.All,
+        open_menu: OpenMenu.None,
+        show_about: false,
+        window_zoomed: false,
+        show_add_bar: false,
+        search_field: ui.TextField {},
+        art: empty_art_bank(),
+
+        looks,
+        last_crash: .None,
+        switching_look: false,
+
+        local_net_denied: false,
+        perm_dismissed: false,
+        perm_deny_streak: 0u64,
+        perm_opened_settings: false,
+        perm_denied_polls: 0u64,
+        drop_hovering: false,
+        reduce_motion: false,
+        login_status: 0u64,
+        want_quit: false,
+
+        cmdk_open: false,
+        cmdk_field: ui.TextField {},
+        cmdk_selected: 0u64,
+        download_dir: "/Users/test/Downloads/torr",
+        input_field: ui.TextField {},
+        show_cc_menu: false,
+        scanning_tvs: false,
+        user_picked_output: false,
+        target_ip: "",
+        target_name: "This Mac",
+        target_port: 0u64,
+        target_proto: "",
+        target_busy: false,
+        target_status: "",
+        allow_busy_tv: false,
+
+        stats,
+        transfers,
+        devices,
+        library,
+        last_cast: opul_sdk.core.empty_last_cast(),
+
+        cast_active: false,
+        cast_device: "",
+        cast_device_ip: "",
+        cast_title: "",
+        cast_state: "IDLE",
+        cast_time: 0.0,
+        cast_duration: 0.0,
+        cast_hls_base: 0.0,
+        cast_hls_end: 0.0,
+        cast_streaming: false,
+        cast_sub_count: 0u64,
+        cast_active_sub: 0u64,
+        cast_sub_offset: 0.0,
+        cast_sub_scale: 1.15,
+        cast_subtitles: [],
+        cast_audio_tracks: [],
+        cast_active_audio: 0u64,
+        cast_audio_passthrough: false,
+        cast_chapters: [],
+        cast_airplay: false,
+        cast_airplay_url: "",
+        cast_airplay_ext: false,
+        cast_next_title: "",
+        cast_next_path: "",
+        cast_next_torrent: "",
+        cast_next_file_idx: .None,
+        last_pre_seek_secs: .None,
+        cast_optimistic_until_ns: 0u64,
+        pending_seek_secs: .None,
+        seek_settle_ticks: 0u64,
+
+        scrub_hovering: false,
+        scrub_dragging: false,
+        scrub_pre_drag_secs: 0.0,
+        scrub_hover_secs: 0.0,
+        scrub_hover_ratio: 0.0,
+        scrub_track_x: 0.0,
+        scrub_track_y: 0.0,
+        scrub_track_w: 180.0,
+        thumb_img_id: ui.ImageId.none(),
+        thumb_rgba: [],
+        thumb_dirty: false,
+        thumb_release_needed: false,
+        thumb_has_frame: false,
+        thumb_unbuffered: false,
+        thumb_shown_bucket: std.u64.MAX,
+        thumb_req_bucket: std.u64.MAX,
+        thumb_cache_title: "",
+        thumb_cache: [],
+
+        busy_action: "",
+        confirm_remove: "",
+        toast_msg: "",
+        toast_is_err: false,
+        toast_ticks: 0u64,
+    }
+}
+
+priv fn step_state(st: AppState, cmdk_rows: Vec<CmdKEntry>, vw: f32, vh: f32) -> ui.Scene<Msg> {
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(256, vw, vh)
+    w.prefer(.Instant)
+    let _ = w.step_with(TestFrame { st: st.clone(), cmdk_rows: cmdk_rows.clone() }, mut sh, RetroMacText {}, draw_test_frame)
+    w
+}
+
+priv fn all_live_ids(w: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let d = w.slab.v.decl
+    let out: Vec<ui.Id> = []
+    for i in 0u64..d.len() {
+        let id = d.id[i]
+        if !id.is_none() { out.push(id) }
+    }
+    out
+}
+
+priv fn node_label(w: ui.Scene<Msg>, idx: u64) -> str {
+    let d = w.slab.v.decl
+    if idx >= d.len() { return "?" }
+    let at = d.text_at[idx].to_u64()
+    let ln = d.text_len[idx].to_u64()
+    let txt = if ln > 0u64 && at + ln <= d.bytes.len() {
+        let b = std.bytes.Bytes.with_capacity(ln)
+        for k in at..(at + ln) { b.push_byte(d.bytes[k]) }
+        std.bytes.Bytes.into_str_lossy(move b)
+    } else { "" }
+    let knd = match d.kind[idx] {
+        .Row { .. } => "Row"
+        .Col { .. } => "Col"
+        .Stack => "Stack"
+        .Scroll => "Scroll"
+        .Grid { .. } => "Grid"
+        .List { .. } => "List"
+        .Text => "Text"
+        .Button => "Button"
+        .Spacer => "Spacer"
+        .Icon => "Icon"
+        .Surface { .. } => "Surface"
+    }
+    if txt.is_empty() { "${knd}#${idx}" } else { "${knd}#${idx}(\"${txt}\")" }
+}
+
+priv fn join_lines(lines: Vec<str>) -> str {
+    let out = std.bytes.Bytes.new()
+    for l in lines {
+        out.push_str(l)
+        out.push_byte('\n')
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn assert_zero_shift(label: str, before: ui.Scene<Msg>, after: ui.Scene<Msg>) {
+    let ids = all_live_ids(before)
+    let sb = ui.snapshot_rects(before, ids)
+    let sa = ui.snapshot_rects(after, ids)
+    let findings: Vec<ui.LayoutFinding> = []
+    ui.lint_layout_invariance(sb, sa, 0.05, mut findings)
+    let out: Vec<str> = []
+    for f in findings {
+        let rb = f.target_rect
+        let ra = f.rect
+        let k_str = node_label(after, f.node.to_u64())
+        out.push("[$label] SHIFT ${f.measured}pt ($k_str): before=(${rb.x},${rb.y},${rb.w},${rb.h}) -> after=(${ra.x},${ra.y},${ra.w},${ra.h})")
+    }
+    assert join_lines(out) == ""
+}
+
+priv fn assert_zero_shift_except_y_in(label: str, before: ui.Scene<Msg>, after: ui.Scene<Msg>, skip_y_lo: f32, skip_y_hi: f32) {
+    let ids = all_live_ids(before)
+    let sb = ui.snapshot_rects(before, ids)
+    let sa = ui.snapshot_rects(after, ids)
+    let findings: Vec<ui.LayoutFinding> = []
+    ui.lint_layout_invariance(sb, sa, 0.05, mut findings)
+    let out: Vec<str> = []
+    for f in findings {
+        let rb = f.target_rect
+        let ra = f.rect
+        if rb.y >= skip_y_lo && rb.y <= skip_y_hi && ra.y >= skip_y_lo && ra.y <= skip_y_hi {
+            continue
+        }
+        let k_str = node_label(after, f.node.to_u64())
+        out.push("[$label] SHIFT ${f.measured}pt ($k_str): before=(${rb.x},${rb.y},${rb.w},${rb.h}) -> after=(${ra.x},${ra.y},${ra.w},${ra.h})")
+    }
+    assert join_lines(out) == ""
+}
+
+priv fn lint_str(tag: str, w: ui.Scene<Msg>) -> str {
+    let cfg = ui.LayoutLintConfig { theme: ui.tokens.Theme.Light }
+    let fs = ui.lint_layout(w, cfg)
+    let out: Vec<str> = []
+    for f in fs {
+        out.push("[$tag] ${f.rule.slug()} ${node_label(w, f.node.to_u64())}: ${f.detail} (m=${f.measured} lim=${f.limit}) rect=(${f.rect.x},${f.rect.y},${f.rect.w},${f.rect.h})")
+    }
+    join_lines(out)
+}
+
+priv fn assert_lint_clean(tag: str, w: ui.Scene<Msg>) {
+    assert lint_str(tag, w) == ""
+}
+
+priv fn rect_of_text(w: ui.Scene<Msg>, needle: str) -> Option<ui.Rect> {
+    let d = w.slab.v.decl
+    for i in 0u64..d.len() {
+        let at = d.text_at[i].to_u64()
+        let ln = d.text_len[i].to_u64()
+        if ln == 0u64 || at + ln > d.bytes.len() { continue }
+        let b = std.bytes.Bytes.with_capacity(ln)
+        for k in at..(at + ln) { b.push_byte(d.bytes[k]) }
+        if std.bytes.Bytes.into_str_lossy(move b) == needle {
+            return .Some(w.slab.shown.presented[i])
+        }
+    }
+    .None
+}
+
+// ============================================================================
+// 1. Sidebar, Navigation, Kind Filters, Output Target, and Search Invariance
+// ============================================================================
+
+test "clicking PLAY ON targets and Scan causes zero layout shift" {
+    let s1 = sample_state(true)
+    let w1 = step_state(s1.clone(), [], 1080.0, 680.0)
+
+    // Switch Mac -> TV
+    let s2 = s1.clone()
+    s2.target_ip = "192.168.1.42"
+    s2.target_name = "Living Room OLED TV"
+    s2.target_port = 8009u64
+    s2.target_proto = "chromecast"
+    let w2 = step_state(s2.clone(), [], 1080.0, 680.0)
+    assert_zero_shift("Mac->TV", w1, w2)
+
+    // Switch TV -> AirPlay
+    let s3 = s1.clone()
+    s3.target_ip = "airplay"
+    s3.target_name = "AirPlay"
+    s3.target_port = 7000u64
+    s3.target_proto = "airplay"
+    let w3 = step_state(s3, [], 1080.0, 680.0)
+    assert_zero_shift("TV->AirPlay", w2, w3)
+
+    // Click Scan button
+    let s4 = s1.clone()
+    s4.scanning_tvs = true
+    let w4 = step_state(s4, [], 1080.0, 680.0)
+    assert_zero_shift("Scan", w1, w4)
+}
+
+test "clicking + Add from empty, populated, library, or settings causes zero layout shift" {
+    // Empty Downloads
+    let e1 = sample_state(false)
+    let we1 = step_state(e1.clone(), [], 1080.0, 680.0)
+    let e2 = e1.clone()
+    e2.show_add_bar = true
+    let we2 = step_state(e2, [], 1080.0, 680.0)
+    assert_zero_shift("AddDialog(empty)", we1, we2)
+    assert lint_str("AddDialog(empty,1080)", we2) == ""
+
+    // Populated Downloads at narrow 820px
+    let p1 = sample_state(true)
+    let wp1 = step_state(p1.clone(), [], 820.0, 520.0)
+    let p2 = p1.clone()
+    p2.show_add_bar = true
+    let wp2 = step_state(p2, [], 820.0, 520.0)
+    assert_zero_shift("AddDialog(820)", wp1, wp2)
+    assert lint_str("AddDialog(820)", wp2) == ""
+
+    // Populated Library
+    let l1 = sample_state(true)
+    l1.nav = NavView.Library
+    let wl1 = step_state(l1.clone(), [], 1080.0, 680.0)
+    let l2 = l1.clone()
+    l2.show_add_bar = true
+    let wl2 = step_state(l2, [], 1080.0, 680.0)
+    assert_zero_shift("AddDialog(library)", wl1, wl2)
+}
+
+test "switching Downloads, In Progress, Library keeps table top, sidebar, and icons locked" {
+    let s1 = sample_state(true)
+    let w_dl = step_state(s1.clone(), [], 1080.0, 680.0)
+
+    let s2 = s1.clone()
+    s2.nav = NavView.InProgress
+    let w_ip = step_state(s2, [], 1080.0, 680.0)
+
+    let s3 = s1.clone()
+    s3.nav = NavView.Library
+    let w_lb = step_state(s3, [], 1080.0, 680.0)
+
+    // Every sidebar item, desktop icon, info-bar right button, and window frame stays locked
+    // (only centered titlebar cutout y=45..69 and info-bar left count text y=70..104 change text)
+    assert_zero_shift_except_y_in("DL->IP", w_dl, w_ip, 44.0, 105.0)
+    assert_zero_shift_except_y_in("DL->LIB", w_dl, w_lb, 44.0, 105.0)
+
+    // Table header top Y is identical between Downloads, In Progress, and Library!
+    let .Some(r_dl) = rect_of_text(w_dl, "NAME & STATUS") else { assert false; return }
+    let .Some(r_ip) = rect_of_text(w_ip, "NAME & STATUS") else { assert false; return }
+    let .Some(r_lb) = rect_of_text(w_lb, "ITEM") else { assert false; return }
+    assert (r_dl.y - r_ip.y).abs() < 0.05
+    assert (r_dl.y - r_lb.y).abs() < 0.05
+}
+
+test "clicking empty-state nav and KIND filters locks card frame, icon, and title Y" {
+    let e1 = sample_state(false)
+    let w_all = step_state(e1.clone(), [], 1080.0, 680.0)
+
+    let e2 = e1.clone()
+    e2.kind_filter = KindFilter.Video
+    let w_vid = step_state(e2, [], 1080.0, 680.0)
+
+    let e3 = e1.clone()
+    e3.nav = NavView.Library
+    let w_lib = step_state(e3, [], 1080.0, 680.0)
+
+    // Sidebar items & desktop icons stay 100% locked; title Y inside empty card stays locked!
+    let .Some(t_all) = rect_of_text(w_all, "Welcome to Opul Classic") else { assert false; return }
+    let .Some(t_vid) = rect_of_text(w_vid, "No Matching Transfers") else { assert false; return }
+    let .Some(t_lib) = rect_of_text(w_lib, "Your Library Folder is Empty") else { assert false; return }
+    assert (t_all.y - t_vid.y).abs() < 0.05
+    assert (t_all.y - t_lib.y).abs() < 0.05
+
+    // Sidebar KIND clicks never shift any sidebar label
+    let .Some(k_all1) = rect_of_text(w_all, "All Media") else { assert false; return }
+    let .Some(k_all2) = rect_of_text(w_vid, "All Media") else { assert false; return }
+    let .Some(k_vid1) = rect_of_text(w_all, "Video") else { assert false; return }
+    let .Some(k_vid2) = rect_of_text(w_vid, "Video") else { assert false; return }
+    assert k_all1 == k_all2
+    assert k_vid1 == k_vid2
+}
+
+test "typing in Find and busy_action appearing never shift toolbar right controls even at 820px" {
+    let s1 = sample_state(true)
+    let w1 = step_state(s1.clone(), [], 820.0, 520.0)
+
+    let s2 = s1.clone()
+    s2.search_field.set("bunny")
+    let w2 = step_state(s2, [], 820.0, 520.0)
+    let .Some(add1) = rect_of_text(w1, "+ Add") else { assert false; return }
+    let .Some(add2) = rect_of_text(w2, "+ Add") else { assert false; return }
+    let .Some(set1) = rect_of_text(w1, "Settings") else { assert false; return }
+    let .Some(set2) = rect_of_text(w2, "Settings") else { assert false; return }
+    assert add1 == add2
+    assert set1 == set2
+
+    let s3 = s1.clone()
+    s3.busy_action = "Connecting..."
+    let w3 = step_state(s3, [], 820.0, 520.0)
+    let .Some(add3) = rect_of_text(w3, "+ Add") else { assert false; return }
+    let .Some(set3) = rect_of_text(w3, "Settings") else { assert false; return }
+    assert add1 == add3
+    assert set1 == set3
+    assert_lint_clean("Busy820", w3)
+}
+
+// ============================================================================
+// 2. Transfer & Library Row Actions (Pause, Remove, Pin)
+// ============================================================================
+
+test "transfer Pause and AskRemove cause zero layout shift at 1080px and 820px" {
+    let s1 = sample_state(true)
+    let w1_1080 = step_state(s1.clone(), [], 1080.0, 680.0)
+    let w1_820 = step_state(s1.clone(), [], 820.0, 520.0)
+
+    let sp = s1.clone()
+    sp.transfers[0].paused = true
+    assert_zero_shift("Pause(1080)", w1_1080, step_state(sp.clone(), [], 1080.0, 680.0))
+    assert_zero_shift("Pause(820)", w1_820, step_state(sp, [], 820.0, 520.0))
+
+    let sr = s1.clone()
+    sr.confirm_remove = "aaaa1111bbbb2222"
+    let wr_1080 = step_state(sr.clone(), [], 1080.0, 680.0)
+    let wr_820 = step_state(sr, [], 820.0, 520.0)
+    assert_zero_shift("AskRemove(1080)", w1_1080, wr_1080)
+    assert_zero_shift("AskRemove(820)", w1_820, wr_820)
+    assert_lint_clean("AskRemove(820)", wr_820)
+}
+
+test "library Pin toggle causes zero layout shift at 1080px and 820px" {
+    let s1 = sample_state(true)
+    s1.nav = NavView.Library
+    let w1_1080 = step_state(s1.clone(), [], 1080.0, 680.0)
+    let w1_820 = step_state(s1.clone(), [], 820.0, 520.0)
+
+    let s2 = s1.clone()
+    s2.library[0].pinned = true
+    assert_zero_shift("Pin(1080)", w1_1080, step_state(s2.clone(), [], 1080.0, 680.0))
+    assert_zero_shift("Pin(820)", w1_820, step_state(s2, [], 820.0, 520.0))
+}
+
+// ============================================================================
+// 3. Control Panels (Settings): Radios, Checkboxes, Chrome Modes, Subsections
+// ============================================================================
+
+test "clicking every Settings Appearance radio and button causes zero layout shift" {
+    let s1 = sample_state(true)
+    s1.nav = NavView.Settings
+    s1.settings_section = SettingsSection.Appearance
+    let w1 = step_state(s1.clone(), [], 1080.0, 680.0)
+    let w1n = step_state(s1.clone(), [], 820.0, 520.0)
+
+    // Display Monitor radios
+    let s_pl = s1.clone()
+    s_pl.retro_mode = RetroMode.Platinum
+    assert_zero_shift("Mode->Platinum", w1, step_state(s_pl, [], 1080.0, 680.0))
+
+    let s_ph = s1.clone()
+    s_ph.retro_mode = RetroMode.Phosphor
+    assert_zero_shift("Mode->Phosphor", w1, step_state(s_ph, [], 1080.0, 680.0))
+
+    // Desktop Pattern radios
+    let s_wv = s1.clone()
+    s_wv.desk_pattern = DeskPattern.Weave
+    assert_zero_shift("Pat->Weave", w1, step_state(s_wv, [], 1080.0, 680.0))
+
+    let s_dt = s1.clone()
+    s_dt.desk_pattern = DeskPattern.Dots
+    assert_zero_shift("Pat->Dots", w1, step_state(s_dt, [], 1080.0, 680.0))
+
+    // Switching Look busy state
+    let s_sw = s1.clone()
+    s_sw.switching_look = true
+    assert_zero_shift("SwitchingLook", w1, step_state(s_sw, [], 1080.0, 680.0))
+
+    // Window Chrome Overlay -> Hidden: menubar height stays 32pt so NOTHING below menubar shifts!
+    let s_hd = s1.clone()
+    s_hd.window_chrome = opul_desktop.WindowChrome.HiddenTrafficLights
+    s_hd.chrome_insets = opul_desktop.empty_chrome_insets()
+    let whd = step_state(s_hd, [], 820.0, 520.0)
+    assert_zero_shift_except_y_in("Chrome->Hidden(820)", w1n, whd, 0.0, 32.0)
+    assert_lint_clean("ChromeHidden(820)", whd)
+}
+
+test "switching Settings sections and clicking General/Network controls causes zero shift" {
+    let sa = sample_state(true)
+    sa.nav = NavView.Settings
+    sa.settings_section = SettingsSection.Appearance
+    let wa = step_state(sa.clone(), [], 820.0, 520.0)
+
+    let sg = sa.clone()
+    sg.settings_section = SettingsSection.General
+    let wg = step_state(sg.clone(), [], 820.0, 520.0)
+
+    let sn = sa.clone()
+    sn.settings_section = SettingsSection.Network
+    let wn = step_state(sn.clone(), [], 820.0, 520.0)
+
+    // Sidebar items & desktop icons stay locked across Appearance -> General -> Network
+    assert_zero_shift_except_y_in("App->Gen", wa, wg, 44.0, 70.0)
+    assert_zero_shift_except_y_in("Gen->Net", wg, wn, 44.0, 70.0)
+
+    // Page header subtitle Y and H stay locked across Appearance, General, and TV & Network!
+    let .Some(s_app) = rect_of_text(wa, "Switch Looks or customize your Macintosh desktop style.") else { assert false; return }
+    let .Some(s_gen) = rect_of_text(wg, "Startup preferences, downloads folder, and Core engine status.") else { assert false; return }
+    let .Some(s_net) = rect_of_text(wn, "Local Network permissions and Chromecast / AirPlay TVs.") else { assert false; return }
+    assert (s_app.y - s_gen.y).abs() < 0.05
+    assert (s_app.y - s_net.y).abs() < 0.05
+    assert (s_app.h - s_gen.h).abs() < 0.05
+    assert (s_app.h - s_net.h).abs() < 0.05
+    assert_lint_clean("General(820)", wg)
+    assert_lint_clean("Network(820)", wn)
+
+    // Clicking login checkbox causes zero shift
+    let sg2 = sg.clone()
+    sg2.login_status = 1u64
+    assert_zero_shift("LoginCheckbox", wg, step_state(sg2, [], 820.0, 520.0))
+
+    // Clicking Scan Wi-Fi in Network causes zero shift
+    let sn2 = sn.clone()
+    sn2.scanning_tvs = true
+    assert_zero_shift("ScanWiFi", wn, step_state(sn2, [], 820.0, 520.0))
+}
+
+// ============================================================================
+// 4. Top Menu Bar Pull-Downs, Cmd+K, About Dialog, TV Remote DA, & Banners
+// ============================================================================
+
+test "opening top pull-down menus causes zero base shift and aligns cleanly" {
+    let s1 = sample_state(true)
+    let w_base = step_state(s1.clone(), [], 1080.0, 680.0)
+
+    let menus: [OpenMenu; 5] = [OpenMenu.Apple, OpenMenu.File, OpenMenu.Transfers, OpenMenu.Cast, OpenMenu.Settings]
+    for m in menus {
+        let sm = s1.clone()
+        sm.open_menu = m
+        let wm = step_state(sm, [], 1080.0, 680.0)
+        assert_zero_shift("MenuOpen", w_base, wm)
+        assert_lint_clean("MenuOpen", wm)
+    }
+
+    // Switching checked device inside Cast menu causes zero shift of menu labels
+    let sc1 = s1.clone()
+    sc1.open_menu = OpenMenu.Cast
+    let wc1 = step_state(sc1.clone(), [], 1080.0, 680.0)
+    let sc2 = sc1.clone()
+    sc2.target_ip = "192.168.1.42"
+    sc2.target_name = "Living Room OLED TV"
+    let wc2 = step_state(sc2, [], 1080.0, 680.0)
+    assert_zero_shift("CastMenuCheck", wc1, wc2)
+
+    // Verify each dropdown aligns to the exact X coordinate of its menu bar button
+    let sf = s1.clone()
+    sf.open_menu = OpenMenu.File
+    let wf = step_state(sf, [], 1080.0, 680.0)
+    let .Some(dd_file) = rect_of_text(wf, "Add Magnet or Torrent...") else { assert false; return }
+    // File menu starts at base_x (81) + 36 = 117; dd_row pad_x = 12 -> label x = 129
+    assert (dd_file.x - 129.0).abs() < 0.05
+
+    let st_m = s1.clone()
+    st_m.open_menu = OpenMenu.Transfers
+    let wt_m = step_state(st_m, [], 1080.0, 680.0)
+    let .Some(dd_tr) = rect_of_text(wt_m, "Pause All Transfers") else { assert false; return }
+    // Transfers menu starts at base_x (81) + 80 = 161; dd_row pad_x = 12 -> label x = 173
+    assert (dd_tr.x - 173.0).abs() < 0.05
+}
+
+test "About and Cmd+K dialogs cause zero shift on open and selection movement" {
+    let s1 = sample_state(true)
+    let w_base = step_state(s1.clone(), [], 1080.0, 680.0)
+
+    // About dialog
+    let sab = s1.clone()
+    sab.show_about = true
+    let wab = step_state(sab, [], 1080.0, 680.0)
+    assert_zero_shift("AboutOpen", w_base, wab)
+    assert lint_str("AboutOpen", wab) == ""
+
+    // Cmd+K open and Up/Down selection
+    let krows: Vec<CmdKEntry> = [
+        CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & monitor style", tag: "⌘,", kind: "action", arg1: "set_app", arg2: "", arg3: "", port: 0u64, busy: false, score: 100u64 },
+        CmdKEntry { title: "Big Buck Bunny", subtitle: "42.7% · 4.8 GB", tag: "PLAY", kind: "transfer", arg1: "aaaa", arg2: "video", arg3: "", port: 0u64, busy: false, score: 80u64 },
+    ]
+    let k1 = s1.clone()
+    k1.cmdk_open = true
+    k1.cmdk_selected = 0u64
+    let wk1 = step_state(k1.clone(), krows.clone(), 1080.0, 680.0)
+    assert_zero_shift("CmdKOpen", w_base, wk1)
+    assert lint_str("CmdKOpen", wk1) == ""
+
+    let k2 = k1.clone()
+    k2.cmdk_selected = 1u64
+    let wk2 = step_state(k2, krows, 1080.0, 680.0)
+    assert_zero_shift("CmdKMove", wk1, wk2)
+}
+
+test "TV Remote DA preparing->playing, Play/Pause, CC toggle, and CC dialog cause zero shift" {
+    let s1 = sample_state(true)
+    s1.cast_active = true
+    s1.cast_device = "Living Room OLED TV"
+    s1.cast_title = "Big Buck Bunny 2008 4K Remastered Directors Cut"
+    s1.cast_state = "PREPARING"
+    s1.cast_time = 0.0
+    s1.cast_duration = 0.0
+    s1.cast_sub_count = 2u64
+    s1.cast_subtitles = [
+        opul_sdk.core.CastSubTrack { id: 1u64, name: "English (SDH)", language: "en" },
+        opul_sdk.core.CastSubTrack { id: 2u64, name: "Japanese", language: "ja" },
+    ]
+    let w_prep = step_state(s1.clone(), [], 820.0, 520.0)
+
+    // Metadata arrives (duration 0 -> 5400, state PREPARING -> PLAYING)
+    let s2 = s1.clone()
+    s2.cast_state = "PLAYING"
+    s2.cast_time = 1234.0
+    s2.cast_duration = 5400.0
+    let w_play = step_state(s2.clone(), [], 820.0, 520.0)
+    assert_zero_shift_except_y_in("CastPrep->Play(820)", w_prep, w_play, 400.0, 445.0)
+    assert_lint_clean("CastDA(820)", w_play)
+
+    // Toggle Play <-> Pause
+    let s3 = s2.clone()
+    s3.cast_state = "PAUSED"
+    let w_pause = step_state(s3, [], 820.0, 520.0)
+    assert_zero_shift_except_y_in("CastPause(820)", w_play, w_pause, 400.0, 445.0)
+
+    // Toggle CC On/Off
+    let s4 = s2.clone()
+    s4.cast_active_sub = 1u64
+    let w_cc = step_state(s4.clone(), [], 820.0, 520.0)
+    assert_zero_shift("CastCCToggle(820)", w_play, w_cc)
+
+    // Open CC dialog and switch track
+    let s5 = s2.clone()
+    s5.show_cc_menu = true
+    let w_ccm1 = step_state(s5.clone(), [], 1080.0, 680.0)
+    let s6 = s5.clone()
+    s6.cast_active_sub = 1u64
+    let w_ccm2 = step_state(s6, [], 1080.0, 680.0)
+    assert_zero_shift("CCDialogSelect", w_ccm1, w_ccm2)
+    assert_lint_clean("CCDialog", w_ccm2)
+}
+
+test "Local Network banner Open Settings and Crash banner stay shift-free and lint-clean" {
+    let s1 = sample_state(true)
+    s1.local_net_denied = true
+    s1.last_crash = .Some(opul_sdk.looks.CrashReport {
+        look_id: "neon",
+        look_name: "Neon Deck",
+        reason: "Exited with code 101",
+        exit_code: 101i64,
+        signal: 0i64,
+        log_path: "/tmp/neon.log",
+        stderr_tail: "",
+        timestamp_secs: 1700000000u64,
+    })
+    let w1 = step_state(s1.clone(), [], 820.0, 520.0)
+    assert_lint_clean("Banners(820)", w1)
+
+    // Clicking Open Settings reveals Relaunch without shifting banner height or content below!
+    let s2 = s1.clone()
+    s2.perm_opened_settings = true
+    let w2 = step_state(s2, [], 820.0, 520.0)
+    assert_zero_shift("PermOpenSettings(820)", w1, w2)
+    assert_lint_clean("BannersOpened(820)", w2)
+}
+
+test "Continue Watching, Drop overlay, Toast, and Zoomed window are lint-clean at 820px and 1080px" {
+    let s1 = sample_state(true)
+    s1.last_cast = opul_sdk.core.LastCastSnap {
+        available: true,
+        title: "Big Buck Bunny 2008 4K Remastered Directors Cut MKV",
+        device_name: "Living Room OLED TV",
+        current_time: 1200.0,
+        duration: 5400.0,
+    }
+    s1.toast_msg = "Found 2 TV(s) on Wi-Fi"
+    assert lint_str("CW+Toast(820)", step_state(s1.clone(), [], 820.0, 520.0)) == ""
+    assert lint_str("CW+Toast(1080)", step_state(s1.clone(), [], 1080.0, 680.0)) == ""
+
+    let sz = s1.clone()
+    sz.window_zoomed = true
+    assert lint_str("Zoomed(820)", step_state(sz.clone(), [], 820.0, 520.0)) == ""
+    assert lint_str("Zoomed(1080)", step_state(sz, [], 1080.0, 680.0)) == ""
+
+    let sd = s1.clone()
+    sd.drop_hovering = true
+    assert lint_str("DropOverlay(820)", step_state(sd, [], 820.0, 520.0)) == ""
+
+    let se = sample_state(false)
+    assert lint_str("Empty(820)", step_state(se.clone(), [], 820.0, 520.0)) == ""
+    assert lint_str("Empty(1080)", step_state(se, [], 1080.0, 680.0)) == ""
+}

@@ -1,7 +1,7 @@
 /// Classic Macintosh System 6/7 palette & pre-interned UI styles (`looks/classic-mac/theme.blood`).
 namespace opul_look_classic_mac
 
-pub const MENUBAR_H: f32 = 28.0
+pub const MENUBAR_H: f32 = 32.0
 pub const SIDEBAR_W: f32 = 186.0
 pub const DESK_ICONS_W: f32 = 96.0
 
@@ -156,19 +156,29 @@ pub struct RetroStyles {
 
     pub h1: ui.StyleId
     pub h2: ui.StyleId
+    pub h2_cap: ui.StyleId
     pub body: ui.StyleId
+    pub body_cap: ui.StyleId
     pub body_sel: ui.StyleId
     pub sub: ui.StyleId
+    pub sub_cap: ui.StyleId
     pub muted: ui.StyleId
     pub mono: ui.StyleId
+    pub mono_cap: ui.StyleId
     pub mono_right: ui.StyleId
+    pub mono_right_cap: ui.StyleId
+    pub mono_sm: ui.StyleId
+    pub mono_sm_right: ui.StyleId
     pub mono_bold: ui.StyleId
     pub inv_txt: ui.StyleId
+    pub inv_txt_cap: ui.StyleId
     pub inv_mono: ui.StyleId
+    pub inv_mono_right: ui.StyleId
     pub cmdk_title: ui.StyleId
     pub cmdk_title_sel: ui.StyleId
     pub cmdk_sub: ui.StyleId
     pub cmdk_sub_sel: ui.StyleId
+    pub row_clip: ui.StyleId
 
     pub prog_track: ui.StyleId
     pub prog_fill: ui.StyleId
@@ -199,6 +209,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
     let f_mono = ui.Font { size_pt: 11.0, face: FACE_MONACO, explicit_face: true }
     let f_mono_r = ui.Font { size_pt: 11.0, face: FACE_MONACO, explicit_face: true, align: ui.TextAlign.Right }
     let f_mono_sm = ui.Font { size_pt: 10.5, face: FACE_MONACO, explicit_face: true }
+    let f_mono_sm_r = ui.Font { size_pt: 10.5, face: FACE_MONACO, explicit_face: true, align: ui.TextAlign.Right }
     let f_sec = ui.Font { size_pt: 10.0, face: FACE_TITLE, explicit_face: true }
 
     RetroStyles {
@@ -211,12 +222,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             hover_bg: .Some(p.inv_bg),
             pressed_bg: .Some(p.inv_bg),
             corners: .Sharp,
-            pad: ui.Insets.xy(10.0, 3.0),
+            pad: ui.Insets.all(0.0),
         }),
         menu_item_open: v.style(ui.Style {
             bg: .Some(p.inv_bg),
             corners: .Sharp,
-            pad: ui.Insets.xy(10.0, 3.0),
+            pad: ui.Insets.all(0.0),
         }),
         menu_lbl: v.style(ui.Style {
             color: .Some(p.ink),
@@ -224,10 +235,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             pressed_color: .Some(p.inv_fg),
             font: f_title,
             inherit_hover: true,
+            text_trim: .Cap,
         }),
         menu_lbl_open: v.style(ui.Style {
             color: .Some(p.inv_fg),
             font: f_title,
+            text_trim: .Cap,
         }),
         dropdown_box: v.style(ui.Style {
             bg: .Some(p.paper),
@@ -249,6 +262,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             pressed_color: .Some(p.inv_fg),
             font: f_body,
             inherit_hover: true,
+            text_trim: .Cap,
         }),
         dd_key_txt: v.style(ui.Style {
             color: .Some(p.muted_ink),
@@ -256,10 +270,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             pressed_color: .Some(p.inv_fg),
             font: f_mono_sm,
             inherit_hover: true,
+            text_trim: .Cap,
         }),
         dd_hdr: v.style(ui.Style {
             color: .Some(p.muted_ink),
             font: f_sec,
+            text_trim: .Cap,
         }),
 
         hard_shadow: v.style(ui.Style { bg: .Some(p.shadow), corners: .Sharp }),
@@ -298,7 +314,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
         }),
         col_hdr_bar: v.style(ui.Style {
             bg: .Some(p.chrome),
-            pad: ui.Insets.xy(12.0, 4.0),
+            pad: ui.Insets.xy(12.0, 0.0),
         }),
         sidebar_pane: v.style(ui.Style { bg: .Some(p.chrome) }),
         paper_pane: v.style(ui.Style { bg: .Some(p.paper) }),
@@ -306,7 +322,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
         rule_soft: v.style(ui.Style { bg: .Some(p.chrome_deep) }),
         scroll: v.style(ui.Style { overscroll: .None }),
 
-        sb_hdr: v.style(ui.Style { color: .Some(p.muted_ink), font: f_sec }),
+        sb_hdr: v.style(ui.Style { color: .Some(p.muted_ink), font: f_sec, text_trim: .Cap }),
         sb_row: v.style(ui.Style {
             bg: .Some(ui.Color.clear()),
             hover_bg: .Some(p.chrome_deep),
@@ -324,10 +340,15 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             pressed_color: .Some(p.inv_fg),
             font: f_body,
             inherit_hover: true,
+            text_trim: .Cap,
         }),
-        sb_txt_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
-        sb_cnt: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm }),
-        sb_cnt_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+        sb_txt_sel: v.style(ui.Style {
+            color: .Some(p.inv_fg),
+            font: f_body,
+            text_trim: .Cap,
+        }),
+        sb_cnt: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm, text_trim: .Cap }),
+        sb_cnt_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm, text_trim: .Cap }),
 
         desk_icon_wrap: v.style(ui.Style {
             bg: .Some(ui.Color.clear()),
@@ -355,10 +376,12 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             hover_color: .Some(p.inv_fg),
             font: ui.Font { size_pt: 10.5, face: FACE_GENEVA, explicit_face: true, align: ui.TextAlign.Center },
             inherit_hover: true,
+            text_trim: .Cap,
         }),
         desk_icon_lbl_sel: v.style(ui.Style {
             color: .Some(p.inv_fg),
-            font: ui.Font { size_pt: 10.5, face: FACE_TITLE, explicit_face: true, align: ui.TextAlign.Center },
+            font: ui.Font { size_pt: 10.5, face: FACE_GENEVA, explicit_face: true, align: ui.TextAlign.Center },
+            text_trim: .Cap,
         }),
         sb_icon_plate: v.style(ui.Style {
             bg: .Some(p.paper),
@@ -459,7 +482,7 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             corners: .Rounded,
             pad: ui.Insets.xy(6.0, 0.0),
             color: .Some(p.inv_fg),
-            font: f_title_sm_c,
+            font: f_body_sm_c,
             text_align: .Some(ui.TextAlign.Center),
             text_trim: .Cap,
         }),
@@ -541,33 +564,43 @@ pub fn build_styles(mut v: ui.View<Msg>, p: RetroPalette) -> RetroStyles {
             border: .Some(p.rule),
             border_w: 1.0,
             corners: .Sharp,
-            pad: ui.Insets.xy(5.0, 1.5),
+            pad: ui.Insets.xy(5.0, 0.0),
         }),
         badge_inv: v.style(ui.Style {
             bg: .Some(p.inv_bg),
             border: .Some(p.rule),
             border_w: 1.0,
             corners: .Sharp,
-            pad: ui.Insets.xy(6.0, 2.0),
+            pad: ui.Insets.xy(6.0, 0.0),
         }),
-        badge_txt: v.style(ui.Style { color: .Some(p.ink), font: f_mono_sm }),
-        badge_inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+        badge_txt: v.style(ui.Style { color: .Some(p.ink), font: f_mono_sm, text_trim: .Cap }),
+        badge_inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm, text_trim: .Cap }),
 
-        h1: v.style(ui.Style { color: .Some(p.ink), font: f_h1 }),
+        h1: v.style(ui.Style { color: .Some(p.ink), font: f_h1, text_trim: .Cap }),
         h2: v.style(ui.Style { color: .Some(p.ink), font: f_h2 }),
+        h2_cap: v.style(ui.Style { color: .Some(p.ink), font: f_h2, text_trim: .Cap }),
         body: v.style(ui.Style { color: .Some(p.ink), font: f_body }),
-        body_sel: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
+        body_cap: v.style(ui.Style { color: .Some(p.ink), font: f_body, text_trim: .Cap }),
+        body_sel: v.style(ui.Style { color: .Some(p.ink), font: f_body, text_trim: .Cap }),
         sub: v.style(ui.Style { color: .Some(p.sub_ink), font: f_body_sm }),
-        muted: v.style(ui.Style { color: .Some(p.muted_ink), font: f_body_sm }),
+        sub_cap: v.style(ui.Style { color: .Some(p.sub_ink), font: f_body_sm, text_trim: .Cap }),
+        muted: v.style(ui.Style { color: .Some(p.muted_ink), font: f_body_sm, text_trim: .Cap }),
         mono: v.style(ui.Style { color: .Some(p.ink), font: f_mono }),
+        mono_cap: v.style(ui.Style { color: .Some(p.ink), font: f_mono, text_trim: .Cap }),
         mono_right: v.style(ui.Style { color: .Some(p.ink), font: f_mono_r, text_align: .Some(ui.TextAlign.Right) }),
-        mono_bold: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
+        mono_right_cap: v.style(ui.Style { color: .Some(p.ink), font: f_mono_r, text_align: .Some(ui.TextAlign.Right), text_trim: .Cap }),
+        mono_sm: v.style(ui.Style { color: .Some(p.ink), font: f_mono_sm, text_trim: .Cap }),
+        mono_sm_right: v.style(ui.Style { color: .Some(p.ink), font: f_mono_sm_r, text_align: .Some(ui.TextAlign.Right), text_trim: .Cap }),
+        mono_bold: v.style(ui.Style { color: .Some(p.ink), font: f_title, text_trim: .Cap }),
         inv_txt: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
-        inv_mono: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
-        cmdk_title: v.style(ui.Style { color: .Some(p.ink), font: f_title }),
-        cmdk_title_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title }),
-        cmdk_sub: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm }),
-        cmdk_sub_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm }),
+        inv_txt_cap: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title, text_trim: .Cap }),
+        inv_mono: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm, text_trim: .Cap }),
+        inv_mono_right: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm_r, text_align: .Some(ui.TextAlign.Right), text_trim: .Cap }),
+        cmdk_title: v.style(ui.Style { color: .Some(p.ink), font: f_title, text_trim: .Cap }),
+        cmdk_title_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_title, text_trim: .Cap }),
+        cmdk_sub: v.style(ui.Style { color: .Some(p.muted_ink), font: f_mono_sm, text_trim: .Cap }),
+        cmdk_sub_sel: v.style(ui.Style { color: .Some(p.inv_fg), font: f_mono_sm, text_trim: .Cap }),
+        row_clip: v.style(ui.Style { bg: .Some(ui.Color.clear()), clip_children: true }),
 
         prog_track: v.style(ui.Style {
             bg: .Some(p.paper),

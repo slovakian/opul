@@ -197,6 +197,7 @@ priv fn launch_source_async(mut st: AppState, tx: std.sync.Sink<opul_sdk.live.Li
         return
     }
     st.input_field.set("")
+    st.show_add_bar = false
     st.nav = NavView.Downloads
     st.prev_nav = NavView.Downloads
     st.kind_filter = KindFilter.All
@@ -269,6 +270,7 @@ priv fn apply_live_events(
                             st.nav = NavView.Settings
                             st.open_menu = OpenMenu.None
                             st.show_about = false
+                            st.show_add_bar = false
                             st.confirm_remove = ""
                             st.settings_section = if section == "general" {
                                 SettingsSection.General
@@ -574,6 +576,7 @@ priv fn handle_msg(
             st.settings_section = section
             st.open_menu = OpenMenu.None
             st.show_about = false
+            st.show_add_bar = false
             st.confirm_remove = ""
             dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
         },
@@ -640,18 +643,16 @@ priv fn handle_msg(
         .CloseMenu => { st.open_menu = OpenMenu.None },
         .ToggleAbout => {
             st.open_menu = OpenMenu.None
+            st.show_add_bar = false
+            st.cmdk_open = false
             st.show_about = !st.show_about
         },
         .ToggleZoom => { st.window_zoomed = !st.window_zoomed },
         .ToggleAddBar => {
             st.open_menu = OpenMenu.None
-            if st.nav == NavView.Settings {
-                st.nav = NavView.Downloads
-                st.prev_nav = NavView.Downloads
-                st.show_add_bar = true
-            } else {
-                st.show_add_bar = !st.show_add_bar
-            }
+            st.show_about = false
+            st.cmdk_open = false
+            st.show_add_bar = !st.show_add_bar
         },
         .SearchEdit { change } => { let _ = st.search_field.apply_change(change) },
         .ClearSearch => {
@@ -932,6 +933,8 @@ priv fn handle_msg(
         },
         .ToggleCmdK => {
             st.open_menu = OpenMenu.None
+            st.show_about = false
+            st.show_add_bar = false
             st.cmdk_open = !st.cmdk_open
             if st.cmdk_open {
                 st.cmdk_field.set("")
@@ -969,6 +972,7 @@ priv fn handle_msg(
         .DismissAll => {
             if st.open_menu != OpenMenu.None { st.open_menu = OpenMenu.None }
             else if st.show_about { st.show_about = false }
+            else if st.show_add_bar { st.show_add_bar = false }
             else if st.cmdk_open { st.cmdk_open = false; st.cmdk_field.set(""); st.cmdk_selected = 0u64 }
             else if st.show_cc_menu { st.show_cc_menu = false }
             else if !st.confirm_remove.is_empty() { st.confirm_remove = "" }
