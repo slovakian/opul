@@ -67,7 +67,7 @@ pub struct ShellState {
     pub devices: Vec<opul_sdk.core.CastDevice>
     pub cast_snap: opul_sdk.core.CastSnap
     pub local_net_denied: bool
-    pub login_status: u64
+    pub login_status: opul_sdk.shell.LoginItemStatus
 
     // Shared playback target synced between Menu Bar and active Look
     pub target: opul_sdk.shell.PlaybackTarget
@@ -111,10 +111,58 @@ pub enum ShellCoreJob {
     Shutdown
 }
 
-/// Synchronous request/reply mailbox between `shell.sock` accept thread and Shell main thread.
+/// Correlated request/reply mailbox between `shell.sock` accept thread and Shell main thread.
+/// Monotonic `req_id` / `reply_id` matching eliminates stale-reply stealing after a timeout.
 pub struct RpcMailbox {
+    pub next_id: u64
+    pub req_id: u64
     pub req: Option<opul_sdk.ipc.HttpRequest>
+    pub reply_id: u64
     pub reply: Option<(u16, str)>
+}
+
+pub fn RpcMailbox.new() -> RpcMailbox {
+    RpcMailbox { next_id: 0u64, req_id: 0u64, req: .None, reply_id: 0u64, reply: .None }
+}
+
+pub fn RpcMailbox.submit(mut mb: RpcMailbox, move req: opul_sdk.ipc.HttpRequest) -> u64 {
+    mb.next_id += 1u64
+    let id = mb.next_id
+    mb.req_id = id
+    mb.req = .Some(move req)
+    mb.reply_id = 0u64
+    mb.reply = .None
+    id
+}
+
+pub fn RpcMailbox.take_req(mut mb: RpcMailbox) -> Option<(u64, opul_sdk.ipc.HttpRequest)> {
+    match mb.req.clone() {
+        .Some(r) => {
+            mb.req = .None
+            .Some((mb.req_id, move r))
+        },
+        .None => .None,
+    }
+}
+
+pub fn RpcMailbox.deliver_reply(mut mb: RpcMailbox, rid: u64, code: u16, move body: str) {
+    // Only deliver if the caller has not timed out and submitted a newer request.
+    if mb.req_id == rid {
+        mb.reply_id = rid
+        mb.reply = .Some((code, move body))
+    }
+}
+
+pub fn RpcMailbox.take_reply(mut mb: RpcMailbox, expected_id: u64) -> Option<(u16, str)> {
+    if mb.reply_id != expected_id { return .None }
+    match mb.reply.clone() {
+        .Some(r) => {
+            mb.reply = .None
+            mb.reply_id = 0u64
+            .Some(move r)
+        },
+        .None => .None,
+    }
 }
 
 pub fn initial_state(
@@ -157,7 +205,7 @@ pub fn initial_state(
         devices: [],
         cast_snap: opul_sdk.core.empty_cast_snap(),
         local_net_denied: false,
-        login_status: 3u64,
+        login_status: opul_sdk.shell.LoginItemStatus.Unavailable,
 
         target: opul_sdk.shell.default_target(),
         airplay: opul_sdk.shell.empty_airplay(),

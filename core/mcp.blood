@@ -176,16 +176,26 @@ pub fn handle_mcp_inproc(
                 },
                 .None => t.output_folder.clone(),
             }
-            let cmd = std.sys.Command {
-                program: "/usr/bin/open",
-                args: [move target],
-                cwd: "",
-                stdout: std.sys.Stream.Null,
-                stderr: std.sys.Stream.Null,
-                timeout_ns: 4_000_000_000u64,
+            let opener = if (std.sys.Fs.exists("/usr/bin/open") ?? false) {
+                "/usr/bin/open"
+            } else if (std.sys.Fs.exists("/usr/bin/xdg-open") ?? false) {
+                "/usr/bin/xdg-open"
+            } else {
+                ""
             }
-            let _ = try { std.sys.Process.run_status(cmd)?; true } catch { _ => false }
-            true
+            if !opener.is_empty() {
+                let cmd = std.sys.Command {
+                    program: opener,
+                    args: [move target],
+                    cwd: "",
+                    stdout: std.sys.Stream.Null,
+                    stderr: std.sys.Stream.Null,
+                    timeout_ns: 4_000_000_000u64,
+                }
+                try { std.sys.Process.run_status(cmd)?.status is std.sys.Exit.Code(0u8) } catch { _ => false }
+            } else {
+                false
+            }
         } else {
             false
         }

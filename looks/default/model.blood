@@ -34,16 +34,63 @@ pub struct ThumbCacheEntry {
     pub rgba: Vec<u8>
 }
 
+/// Mutually exclusive modal / popover overlay state (prevents overlapping scrims).
+@derive(Copy, Eq)
+pub enum ActiveOverlay {
+    None
+    OutputMenu
+    CcMenu
+    CmdK
+}
+
+/// Explicit playback scrubber pointer state machine.
+@derive(Copy)
+pub enum ScrubState {
+    Idle
+    Hovering
+    Dragging { pre_drag_secs: f64 }
+}
+
+pub fn ScrubState.is_active(s: ScrubState) -> bool {
+    !(s is .Idle)
+}
+
+pub fn ScrubState.is_dragging(s: ScrubState) -> bool {
+    s is .Dragging { .. }
+}
+
+pub fn ScrubState.is_hovering_only(s: ScrubState) -> bool {
+    s is .Hovering
+}
+
+/// Strongly typed Command Palette action (eliminates `"kind"` strings and `"|"` packing).
+pub enum CmdKAction {
+    SwitchLook { id: str }
+    PlayTransfer { hash: str, content_kind: str }
+    PlayLibrary { hash: str, file_path: str, dir_path: str, content_kind: str }
+    SelectMac
+    SelectTv { ip: str, name: str, port: u64, proto: str, busy: bool, status: str }
+    OpenSettings { section: SettingsSection }
+    ToggleTheme
+    RevealLooks
+    PauseAll
+    ResumeAll
+    Paste
+    OpenFile
+    ScanTvs
+    OpenDownloadsDir
+    CastToggle
+    CastStop
+    CastNext
+    ResumeLastCast
+    ToggleLogin
+}
+
 pub struct CmdKEntry {
     pub icon: str
     pub title: str
     pub subtitle: str
-    pub kind: str       // "transfer" | "library" | "tv" | "mac" | "look" | "action"
-    pub arg1: str
-    pub arg2: str
-    pub arg3: str
-    pub port: u64
-    pub busy: bool
+    pub action: CmdKAction
     pub score: u64
 }
 
@@ -77,16 +124,14 @@ pub struct AppState {
     pub perm_denied_polls: u64
     pub drop_hovering: bool
     pub reduce_motion: bool
-    pub login_status: u64        // 0=off, 1=enabled, 2=requires_approval, 3=unavailable
+    pub login_status: opul_sdk.shell.LoginItemStatus
     pub want_quit: bool
 
-    pub cmdk_open: bool
+    pub overlay: ActiveOverlay
     pub cmdk_field: ui.TextField
     pub cmdk_selected: u64
     pub download_dir: str
     pub input_field: ui.TextField
-    pub show_output_menu: bool
-    pub show_cc_menu: bool
     pub scanning_tvs: bool
     pub user_picked_output: bool
     pub target_ip: str           // empty = This Mac; "airplay" = native macOS AirPlay
@@ -134,9 +179,7 @@ pub struct AppState {
     pub pending_seek_secs: Option<f64>
     pub seek_settle_ticks: u64
 
-    pub scrub_hovering: bool
-    pub scrub_dragging: bool
-    pub scrub_pre_drag_secs: f64
+    pub scrub: ScrubState
     pub scrub_hover_secs: f64
     pub scrub_hover_ratio: f32
     pub scrub_track_x: f32

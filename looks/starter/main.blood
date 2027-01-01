@@ -212,8 +212,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                     clean = false
                     let spec = ui.app.WindowSpec {
                         kind: ui.app.WindowKind.Standard {
-                            initial_size: ui.app.Size { w: 860.0, h: 560.0 },
-                            min: .Some(ui.app.Size { w: 640.0, h: 420.0 }),
+                            initial_size: ui.Size { w: 860.0, h: 560.0 },
+                            min: .Some(ui.Size { w: 640.0, h: 420.0 }),
                             toolbar: ui.app.Toolbar.Unified { sidebar_w: 0.0 },
                         },
                         theme: ui.tokens.Theme.Dark,

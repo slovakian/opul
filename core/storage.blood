@@ -27,7 +27,6 @@ pub struct VerifyJob {
     pub first_contributor: u64
     pub multi_contributor: bool
     pub contributors: Vec<u64>
-    pub has_padding: bool
 }
 
 pub struct VerifyDone {
@@ -126,6 +125,15 @@ pub fn open_torrent_disk(download_dir: str, meta: torr.metainfo.Metainfo) -> Tor
     let file_fds: Vec<i32> = []
     let file_paths: Vec<str> = []
     let had_existing = false
+    defer {
+        for j in 0u64..file_fds.len() {
+            let raw_j = file_fds[j]
+            if raw_j >= 0i32 {
+                let fj = std.os.from_raw(raw_j)
+                std.sys.Fs.close_quiet(move fj)
+            }
+        }
+    }
 
     for i in 0u64..meta.files.len() {
         let fe = meta.files[i]
@@ -147,25 +155,28 @@ pub fn open_torrent_disk(download_dir: str, meta: torr.metainfo.Metainfo) -> Tor
         }
         let fd = std.sys.Fs.open(full, .ReadWriteCreateNoFollow)?
         let raw = std.os.into_raw(move fd)
+        file_fds.push(raw)
+        file_paths.push(move full)
         if existing_size > 0u64 {
             had_existing = true
         }
-        if existing_size < fe.size {
-            let _ = torr.sys.ftruncate_fd(raw, fe.size)
+        if existing_size != fe.size {
+            if !torr.sys.ftruncate_fd(raw, fe.size) {
+                fail std.sys.IoError { kind: .Other { code: 5i32 }, path: file_paths[i].clone() }
+            }
         }
-        file_fds.push(raw)
-        file_paths.push(move full)
     }
+    let out_fds = std.mem.replace(mut file_fds, [])
     TorrentDisk {
         folder: move folder,
-        file_fds: move file_fds,
+        file_fds: move out_fds,
         file_paths: move file_paths,
         had_existing_data: had_existing,
     }
 }
 
 /// Close all open file descriptors in `disk`.
-pub fn close_torrent_disk(mut disk: TorrentDisk) needs { std.sys.Fs } {
+pub fn close_torrent_disk(mut disk: TorrentDisk) needs { std.sys.Fs, std.os.Libc } {
     for i in 0u64..disk.file_fds.len() {
         let raw = disk.file_fds[i]
         if raw >= 0i32 {

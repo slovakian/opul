@@ -398,6 +398,15 @@ priv fn sprite_pin() -> Vec<str> {
     ]
 }
 
+/// Clamps requested desktop stipple texture dimensions to match `raster_desktop_pattern`.
+pub fn clamp_desktop_dims(vp_w: f32, vp_h: f32) -> (u64, u64) {
+    let raw_w = if vp_w >= 320.0 { vp_w.to_u64() } else { 1080u64 }
+    let raw_h = if vp_h >= 240.0 { vp_h.to_u64() } else { 680u64 }
+    let cw = if raw_w < 64u64 { 64u64 } else if raw_w > 2560u64 { 2560u64 } else { raw_w }
+    let ch = if raw_h < 64u64 { 64u64 } else if raw_h > 1600u64 { 1600u64 } else { raw_h }
+    (cw, ch)
+}
+
 /// Uploads or refreshes all crisp 1-bit pixel sprites and exact-resolution desktop stipple texture.
 pub fn sync_art_bank(
     mut sh: ui.Window,
@@ -407,8 +416,7 @@ pub fn sync_art_bank(
     vp_w: f32,
     vp_h: f32,
 ) needs { ui.WindowHost } {
-    let want_w = if vp_w >= 320.0 { vp_w.to_u64() } else { 1080u64 }
-    let want_h = if vp_h >= 240.0 { vp_h.to_u64() } else { 680u64 }
+    let (want_w, want_h) = clamp_desktop_dims(vp_w, vp_h)
     let mode_changed = !bank.icons_ready || bank.uploaded_mode != mode
     let desk_changed = bank.desk_id.is_none() || mode_changed || bank.uploaded_pat != pat || bank.desk_w != want_w || bank.desk_h != want_h
 

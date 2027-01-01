@@ -124,7 +124,6 @@ pub struct CastSession {
     pub torrent_file_idx: u64   // file index when casting a torrent
     pub torrent_file_path: str  // on-disk sparse file path when casting a torrent
     pub torrent_file_size: u64  // total byte size of the torrent file
-    pub proxy_path: str         // fallback proxy path if ffmpeg unavailable
     pub cast_port: u16
     pub http_hits: u64          // count of authenticated HTTP requests from TV for current token
     pub pending_subs: Option<PendingSubExtract>
@@ -183,7 +182,6 @@ pub fn CastSession.empty(cast_port: u16) -> CastSession {
         torrent_file_idx: 0u64,
         torrent_file_path: "",
         torrent_file_size: 0u64,
-        proxy_path: "",
         cast_port,
         http_hits: 0u64,
         pending_subs: .None,
@@ -433,11 +431,11 @@ pub fn decode_cast_message(data: [u8]) -> Option<CastMessage> {
         if wire == 0u64 {
             let .Some(_) = read_varint(data, mut pos) else { return .None }
         } else if wire == 1u64 {
-            if pos + 8u64 > data.len() { return .None }
+            if 8u64 > data.len() - pos { return .None }
             pos += 8u64
         } else if wire == 2u64 {
             let .Some(slen) = read_varint(data, mut pos) else { return .None }
-            if pos + slen > data.len() { return .None }
+            if slen > data.len() - pos { return .None }
             let slice = data[pos..(pos + slen)]
             pos += slen
             if field == 2u64 { src = std.text.from_utf8_lossy(slice) }
@@ -445,7 +443,7 @@ pub fn decode_cast_message(data: [u8]) -> Option<CastMessage> {
             else if field == 4u64 { ns = std.text.from_utf8_lossy(slice) }
             else if field == 6u64 { payload = std.text.from_utf8_lossy(slice) }
         } else if wire == 5u64 {
-            if pos + 4u64 > data.len() { return .None }
+            if 4u64 > data.len() - pos { return .None }
             pos += 4u64
         } else {
             return .None
@@ -2109,8 +2107,7 @@ priv fn is_alnum_byte(b: u8) -> bool {
     (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
-/// Extract `(season, episode)` from common release naming (`S01E02`, `s1e2`, `1x02`), ignoring resolutions like `1920x1080`.
-pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
+priv fn parse_episode_code_with_pos(name: str) -> Option<(u32, u32, u64)> {
     let low = torr.sys.ascii_lower(name)
     let n = low.len()
     let i: u64 = 0u64
@@ -2135,7 +2132,7 @@ pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
                     e_digs += 1u64
                 }
                 if e_digs > 0u64 && (k == n || !is_ascii_digit(low.byte(k))) {
-                    return .Some((s_val, e_val))
+                    return .Some((s_val, e_val, i))
                 }
             }
         }
@@ -2163,7 +2160,7 @@ pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
                     e_digs += 1u64
                 }
                 if e_digs >= 2u64 && e_digs <= 3u64 && s_val < 50u32 && e_val < 200u32 && (m == n || !is_alnum_byte(low.byte(m))) {
-                    return .Some((s_val, e_val))
+                    return .Some((s_val, e_val, k))
                 }
             }
         }
@@ -2172,16 +2169,41 @@ pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
     .None
 }
 
+/// Normalize the show-name prefix preceding an episode code to lowercase ASCII alphanumerics.
+pub fn episode_show_key(name: str, token_pos: u64) -> str {
+    let low = torr.sys.ascii_lower(name)
+    let lim = if token_pos < low.len() { token_pos } else { low.len() }
+    let out = std.bytes.Bytes.with_capacity(lim)
+    for i in 0u64..lim {
+        let b = low.byte(i)
+        if is_alnum_byte(b) {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Extract `(season, episode)` from common release naming (`S01E02`, `s1e2`, `1x02`), ignoring resolutions like `1920x1080`.
+pub fn parse_episode_code(name: str) -> Option<(u32, u32)> {
+    match parse_episode_code_with_pos(name) {
+        .Some((s, e, _)) => .Some((s, e)),
+        .None => .None,
+    }
+}
+
 /// Find the next episode `(display_name, file_index)` inside a multi-file torrent list.
 pub fn find_next_episode_from_list(names: [str], cur_idx: u64) -> Option<(str, u64)> {
     if cur_idx >= names.len() { return .None }
-    let .Some((season, ep)) = parse_episode_code(names[cur_idx]) else { return .None }
+    let .Some((season, ep, pos)) = parse_episode_code_with_pos(names[cur_idx]) else { return .None }
+    let cur_key = episode_show_key(names[cur_idx], pos)
     let target_ep = ep + 1u32
     for i in 0u64..names.len() {
         if i == cur_idx { continue }
         if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(names[i])) { continue }
-        if parse_episode_code(names[i]) is .Some((s2, e2)) {
+        if parse_episode_code_with_pos(names[i]) is .Some((s2, e2, pos2)) {
             if s2 == season && e2 == target_ep {
+                let k2 = episode_show_key(names[i], pos2)
+                if cur_key.len() >= 3u64 && k2.len() >= 3u64 && cur_key != k2 { continue }
                 return .Some((names[i].clone(), i))
             }
         }
@@ -2189,11 +2211,12 @@ pub fn find_next_episode_from_list(names: [str], cur_idx: u64) -> Option<(str, u
     .None
 }
 
-/// Find the next episode `(display_name, full_path)` in the same folder (or sibling library folders) as `current_path`.
+/// Find the next episode `(display_name, full_path)` in the same folder (or matching sibling library folders) as `current_path`.
 pub fn find_next_episode_in_dir(current_path: str, download_dir: str) -> Option<(str, str)> needs { std.sys.Fs } {
     if current_path.is_empty() { return .None }
     let cur_base = try { std.path.file_name(current_path)? } catch { _ => current_path }
-    let .Some((season, ep)) = parse_episode_code(cur_base) else { return .None }
+    let .Some((season, ep, cur_pos)) = parse_episode_code_with_pos(cur_base) else { return .None }
+    let cur_key = episode_show_key(cur_base, cur_pos)
     let target_ep = ep + 1u32
     let pdir = try { std.path.parent(current_path)? } catch { _ => "" }
     if !pdir.is_empty() {
@@ -2201,8 +2224,10 @@ pub fn find_next_episode_in_dir(current_path: str, download_dir: str) -> Option<
         for i in 0u64..items.len() {
             let n = items[i].name
             if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(n)) { continue }
-            if parse_episode_code(n) is .Some((s2, e2)) {
+            if parse_episode_code_with_pos(n) is .Some((s2, e2, pos2)) {
                 if s2 == season && e2 == target_ep {
+                    let k2 = episode_show_key(n, pos2)
+                    if cur_key.len() >= 3u64 && k2.len() >= 3u64 && cur_key != k2 { continue }
                     let full = std.path.join(pdir, n)
                     if full != current_path {
                         return .Some((n.clone(), move full))
@@ -2211,8 +2236,8 @@ pub fn find_next_episode_in_dir(current_path: str, download_dir: str) -> Option<
             }
         }
     }
-    // Also check top-level sibling download folders in `download_dir` (e.g., separate single-episode torrents)
-    if !download_dir.is_empty() {
+    // Also check top-level sibling download folders in `download_dir` ONLY when the show-name prefix matches.
+    if !download_dir.is_empty() && cur_key.len() >= 2u64 {
         let dirs = try { std.sys.Fs.list(download_dir)? } catch { _ => [] }
         for i in 0u64..dirs.len() {
             let dn = dirs[i].name
@@ -2223,9 +2248,12 @@ pub fn find_next_episode_in_dir(current_path: str, download_dir: str) -> Option<
             for j in 0u64..sub.len() {
                 let fn_name = sub[j].name
                 if !torr.metainfo.is_video_ext(torr.sys.ascii_lower(fn_name)) { continue }
-                if parse_episode_code(fn_name) is .Some((s2, e2)) {
+                if parse_episode_code_with_pos(fn_name) is .Some((s2, e2, pos2)) {
                     if s2 == season && e2 == target_ep {
-                        return .Some((fn_name.clone(), std.path.join(dpath, fn_name)))
+                        let k2 = episode_show_key(fn_name, pos2)
+                        if k2 == cur_key {
+                            return .Some((fn_name.clone(), std.path.join(dpath, fn_name)))
+                        }
                     }
                 }
             }
@@ -2568,51 +2596,81 @@ priv fn push_vtt_ts(mut out: std.bytes.Bytes, secs: f64) {
     out.push_u64(ms)
 }
 
+priv fn flush_vtt_block(block: [str], offset_secs: f64, mut out: std.bytes.Bytes) {
+    if block.is_empty() { return }
+    let ts_idx = block.len()
+    for bi in 0u64..block.len() {
+        let ln = block[bi]
+        let arrow = try { ln.find("-->")? } catch { _ => ln.len() }
+        if arrow < ln.len() {
+            ts_idx = bi
+            break
+        }
+    }
+    if ts_idx == block.len() {
+        // Header / NOTE / STYLE / REGION block — always preserve verbatim.
+        for bi in 0u64..block.len() {
+            out.push_str(block[bi])
+            out.push_byte('\n')
+        }
+        out.push_byte('\n')
+        return
+    }
+    let ln = block[ts_idx]
+    let arrow = try { ln.find("-->")? } catch { _ => ln.len() }
+    let left = ln[0..arrow].trim()
+    let right_full = ln[(arrow + 3u64)..ln.len()].trim()
+    let sp = try { right_full.find(" ")? } catch { _ => right_full.len() }
+    let right_ts = right_full[0..sp].trim()
+    let right_rest = if sp < right_full.len() { right_full[sp..right_full.len()].clone() } else { "" }
+    if parse_vtt_ts(left) is .Some(t0) && parse_vtt_ts(right_ts) is .Some(t1) {
+        let nt1 = t1 - offset_secs
+        if nt1 <= 0.05 {
+            // Drop the entire cue block (including any preceding cue identifier line).
+            return
+        }
+        for bi in 0u64..ts_idx {
+            out.push_str(block[bi])
+            out.push_byte('\n')
+        }
+        let nt0 = if t0 > offset_secs { t0 - offset_secs } else { 0.0 }
+        push_vtt_ts(mut out, nt0)
+        out.push_str(" --> ")
+        push_vtt_ts(mut out, nt1)
+        if !right_rest.is_empty() {
+            out.push_str(right_rest)
+        }
+        out.push_byte('\n')
+        for bi in (ts_idx + 1u64)..block.len() {
+            out.push_str(block[bi])
+            out.push_byte('\n')
+        }
+        out.push_byte('\n')
+    } else {
+        for bi in 0u64..block.len() {
+            out.push_str(block[bi])
+            out.push_byte('\n')
+        }
+        out.push_byte('\n')
+    }
+}
+
 /// Shift WebVTT cue timestamps by `-offset_secs` so subtitles stay synced after an `-ss` HLS seek-rebase.
-priv fn shift_vtt_bytes(raw: [u8], offset_secs: f64) -> Vec<u8> {
+pub fn shift_vtt_bytes(raw: [u8], offset_secs: f64) -> Vec<u8> {
     let text = std.text.from_utf8_lossy(raw)
     let lines = text.lines()
     let out = std.bytes.Bytes.with_capacity(raw.len() + 64u64)
-    let skipping_cue = false
+    let block: Vec<str> = []
     for i in 0u64..lines.len() {
         let ln = lines[i]
-        let trimmed = ln.trim()
-        let arrow = try { ln.find("-->")? } catch { _ => ln.len() }
-        if arrow < ln.len() {
-            let left = ln[0..arrow].trim()
-            let right_full = ln[(arrow + 3u64)..ln.len()].trim()
-            let sp = try { right_full.find(" ")? } catch { _ => right_full.len() }
-            let right_ts = right_full[0..sp].trim()
-            let right_rest = if sp < right_full.len() { right_full[sp..right_full.len()].clone() } else { "" }
-            if parse_vtt_ts(left) is .Some(t0) && parse_vtt_ts(right_ts) is .Some(t1) {
-                let nt1 = t1 - offset_secs
-                if nt1 <= 0.05 {
-                    skipping_cue = true
-                } else {
-                    skipping_cue = false
-                    let nt0 = if t0 > offset_secs { t0 - offset_secs } else { 0.0 }
-                    push_vtt_ts(mut out, nt0)
-                    out.push_str(" --> ")
-                    push_vtt_ts(mut out, nt1)
-                    if !right_rest.is_empty() {
-                        out.push_str(right_rest)
-                    }
-                    out.push_byte('\n')
-                }
-            } else {
-                skipping_cue = false
-                out.push_str(ln)
-                out.push_byte('\n')
-            }
-        } else if skipping_cue {
-            if trimmed.is_empty() {
-                skipping_cue = false
-            }
+        if ln.trim().is_empty() {
+            flush_vtt_block(block, offset_secs, mut out)
+            block.clear()
         } else {
-            out.push_str(ln)
-            out.push_byte('\n')
+            block.push(ln.clone())
         }
     }
+    flush_vtt_block(block, offset_secs, mut out)
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -2761,51 +2819,6 @@ priv fn serve_cast_conn(
                 let ctype = if sess.media_content_type.is_empty() { "video/mp4" } else { sess.media_content_type }
                 if !serve_cast_file(cfd, sess.media_file_path, ctype, "no-cache", req.method, req.headers.lookup("range"), want_close) { break }
                 continue
-            } else if !sess.proxy_path.is_empty() {
-                let hp = torr.sys.parse_host_port(local_api_bind, 7878u16) ?? torr.sys.HostPort { host: "127.0.0.1", port: 7878u16 }
-                let ip = torr.sys.parse_ipv4(hp.host) ?? 2130706433u32
-                let uaddr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), hp.port)
-                let ufd = try { std.sys.Net.connect(uaddr, .Some(std.os.Timespec { sec: 5i64, nsec: 0i64 }))? } catch {
-                    _ => {
-                        let _ = torr.http.send_response(cfd, 502u16, "Bad Gateway", "text/plain", CORS_HEADERS, b"upstream unavailable")
-                        break
-                    },
-                }
-                defer std.sys.Net.close_quiet(move ufd)
-                let ureq = std.bytes.Bytes.with_capacity(256u64)
-                ureq.push_str("${req.method} ${sess.proxy_path} HTTP/1.1\r\nHost: ${hp.host}:${hp.port}\r\n")
-                if req.headers.lookup("range") is .Some(rh) {
-                    ureq.push_str("Range: $rh\r\n")
-                }
-                ureq.push_str("Connection: close\r\n\r\n")
-                let sent_u = try { std.sys.Net.send(ufd, ureq)?; true } catch { _ => false }
-                if !sent_u { break }
-                let ubuf = std.bytes.Bytes.with_capacity(65536u64)
-                let hend = loop {
-                    let i = std.bytes.find(ubuf, 0u64, ubuf.len(), b"\r\n\r\n")
-                    if i < ubuf.len() { break i }
-                    if ubuf.len() >= 16384u64 { break ubuf.len() }
-                    let n = try { std.sys.Net.recv_upto(ufd, mut ubuf, 8192u64)? } catch { _ => 0u64 }
-                    if n == 0u64 { break ubuf.len() }
-                }
-                if hend >= ubuf.len() { break }
-                let out_hdr = std.bytes.Bytes.with_capacity(hend + 256u64)
-                out_hdr.push_bytes(ubuf.view_range(0u64, hend))
-                out_hdr.push_str("\r\n")
-                out_hdr.push_str(CORS_HEADERS)
-                out_hdr.push_str("\r\n")
-                if !torr.http.write_all_sock(cfd, out_hdr) { break }
-                let body_start = hend + 4u64
-                if body_start < ubuf.len() {
-                    if !torr.http.write_all_sock(cfd, ubuf.view_range(body_start, ubuf.len())) { break }
-                }
-                loop {
-                    ubuf.clear()
-                    let n = try { std.sys.Net.recv_upto(ufd, mut ubuf, 65536u64)? } catch { _ => 0u64 }
-                    if n == 0u64 { break }
-                    if !torr.http.write_all_sock(cfd, ubuf) { break }
-                }
-                break
             }
         }
 

@@ -49,6 +49,7 @@ for f in "${ROOT_DIR}"/desktop/*; do
   cp -R "$f" "${SHARE_DIR}/look-template/desktop/${base}"
 done
 cp "${ROOT_DIR}/looks/starter/main.blood" "${SHARE_DIR}/look-template/starter/main.blood"
+cp "${ROOT_DIR}/looks/starter/AGENTS.md" "${SHARE_DIR}/look-template/AGENTS.md"
 cp "${ROOT_DIR}/looks/examples/orbit/main.blood" "${SHARE_DIR}/look-template/orbit/main.blood"
 if [[ -f "${ROOT_DIR}/macos/look-template.lock" ]]; then
   cp "${ROOT_DIR}/macos/look-template.lock" "${SHARE_DIR}/look-template/package.lock"

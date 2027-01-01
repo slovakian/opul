@@ -181,66 +181,69 @@ pub fn apply_kv(mut cfg: Config, key: str, val: str) needs { std.sys.Env } {
 
 pub fn apply_kv_with_home(mut cfg: Config, key: str, val: str, home: str) {
     let s = unquote_toml_str(val)
-    let b = s == "true"
-    let n = try { std.num.parse_u64(s)? } catch { _ => 0u64 }
+    let bool_opt: Option<bool> = if s == "true" { .Some(true) } else if s == "false" { .Some(false) } else { .None }
+    let num_opt: Option<u64> = try { Option<u64>.Some(std.num.parse_u64(s)?) } catch { _ => Option<u64>.None }
     if key == "download_dir" {
-        cfg.download_dir = torr.sys.expand_home_with(s, home)
+        if !s.is_empty() { cfg.download_dir = torr.sys.expand_home_with(s, home) }
     } else if key == "api_bind" {
-        cfg.api_bind = move s
+        if !s.is_empty() { cfg.api_bind = move s }
     } else if key == "api_allowed_hosts" {
         cfg.api_allowed_hosts = parse_toml_list(val)
     } else if key == "listen_port" {
-        if n <= 65535u64 { cfg.listen_port = n.to_u16() }
+        if num_opt is .Some(n) { if n <= 65535u64 { cfg.listen_port = n.to_u16() } }
     } else if key == "enable_tcp" {
-        cfg.enable_tcp = b
+        if bool_opt is .Some(b) { cfg.enable_tcp = b }
     } else if key == "enable_utp" {
-        cfg.enable_utp = b
+        if bool_opt is .Some(b) { cfg.enable_utp = b }
     } else if key == "enable_dht" {
-        cfg.enable_dht = b
+        if bool_opt is .Some(b) { cfg.enable_dht = b }
     } else if key == "enable_lsd" {
-        cfg.enable_lsd = b
+        if bool_opt is .Some(b) { cfg.enable_lsd = b }
     } else if key == "enable_upnp" {
-        cfg.enable_upnp = b
+        if bool_opt is .Some(b) { cfg.enable_upnp = b }
     } else if key == "bind_interface" {
         cfg.bind_interface = if s.is_empty() || s == "none" || s == "null" { .None } else { .Some(move s) }
     } else if key == "peer_connect_timeout_ms" {
-        if n > 0u64 { cfg.peer_connect_timeout_ms = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.peer_connect_timeout_ms = n } }
     } else if key == "peer_read_write_timeout_ms" {
-        if n > 0u64 { cfg.peer_read_write_timeout_ms = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.peer_read_write_timeout_ms = n } }
     } else if key == "peer_request_window" {
-        if n > 0u64 { cfg.peer_request_window = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.peer_request_window = n } }
     } else if key == "max_peers_per_torrent" {
-        if n > 0u64 { cfg.max_peers_per_torrent = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.max_peers_per_torrent = n } }
     } else if key == "max_peers_total" {
-        if n > 0u64 { cfg.max_peers_total = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.max_peers_total = n } }
     } else if key == "download_limit_bps" {
-        cfg.download_limit_bps = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+        if s == "none" || s == "null" { cfg.download_limit_bps = .None }
+        else if num_opt is .Some(n) { cfg.download_limit_bps = if n == 0u64 { .None } else { .Some(n) } }
     } else if key == "upload_limit_bps" {
-        cfg.upload_limit_bps = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+        if s == "none" || s == "null" { cfg.upload_limit_bps = .None }
+        else if num_opt is .Some(n) { cfg.upload_limit_bps = if n == 0u64 { .None } else { .Some(n) } }
     } else if key == "concurrent_init_limit" {
-        cfg.concurrent_init_limit = n
+        if num_opt is .Some(n) { cfg.concurrent_init_limit = n }
     } else if key == "worker_threads" {
-        if n > 0u64 { cfg.worker_threads = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.worker_threads = n } }
     } else if key == "auto_inject_trackers" {
-        cfg.auto_inject_trackers = b
+        if bool_opt is .Some(b) { cfg.auto_inject_trackers = b }
     } else if key == "extra_trackers" {
         cfg.extra_trackers = parse_toml_list(val)
     } else if key == "stream_head_mib" {
-        cfg.stream_head_mib = n
+        if num_opt is .Some(n) { cfg.stream_head_mib = n }
     } else if key == "stream_tail_mib" {
-        cfg.stream_tail_mib = n
+        if num_opt is .Some(n) { cfg.stream_tail_mib = n }
     } else if key == "stream_readahead_mib" {
-        cfg.stream_readahead_mib = if n < 32u64 { 32u64 } else { n }
+        if num_opt is .Some(n) { cfg.stream_readahead_mib = if n < 32u64 { 32u64 } else { n } }
     } else if key == "stream_chunk_kib" {
-        if n > 0u64 { cfg.stream_chunk_kib = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.stream_chunk_kib = n } }
     } else if key == "stream_request_window" {
-        if n > 0u64 { cfg.stream_request_window = n }
+        if num_opt is .Some(n) { if n > 0u64 { cfg.stream_request_window = n } }
     } else if key == "default_player" {
-        cfg.default_player = move s
+        if !s.is_empty() { cfg.default_player = move s }
     } else if key == "watch_dir" {
         cfg.watch_dir = if s.is_empty() || s == "none" || s == "null" { .None } else { .Some(torr.sys.expand_home_with(s, home)) }
     } else if key == "catalog_max_gb" {
-        cfg.catalog_max_gb = if s == "none" || s == "null" || n == 0u64 { .None } else { .Some(n) }
+        if s == "none" || s == "null" { cfg.catalog_max_gb = .None }
+        else if num_opt is .Some(n) { cfg.catalog_max_gb = if n == 0u64 { .None } else { .Some(n) } }
     }
 }
 
@@ -451,7 +454,7 @@ pub fn fields_json(home_dir: str) -> str {
     out.push_str("{\"apply\":\"live\",\"default\":4,\"key\":\"stream_tail_mib\",\"schema\":{\"description\":\"MiB fetched first from the end of a file being played.\",\"minimum\":0,\"type\":\"integer\"}},")
     out.push_str("{\"apply\":\"live\",\"default\":32,\"key\":\"stream_readahead_mib\",\"schema\":{\"description\":\"MiB kept ahead of playback.\",\"minimum\":0,\"type\":\"integer\"}},")
     out.push_str("{\"apply\":\"live\",\"default\":256,\"key\":\"stream_chunk_kib\",\"schema\":{\"description\":\"Size of one read while serving a stream.\",\"minimum\":0,\"type\":\"integer\"}},")
-    out.push_str("{\"apply\":\"live\",\"default\":32,\"key\":\"stream_request_window\",\"schema\":{\"description\":\"Requests per streaming peer.\",\"minimum\":0,\"type\":\"integer\"}},")
+    out.push_str("{\"apply\":\"live\",\"default\":256,\"key\":\"stream_request_window\",\"schema\":{\"description\":\"Requests per streaming peer.\",\"minimum\":0,\"type\":\"integer\"}},")
     out.push_str("{\"apply\":\"live\",\"default\":\"auto\",\"key\":\"default_player\",\"schema\":{\"description\":\"Player for stream and Open buttons.\",\"enum\":[\"auto\",\"iina\",\"vlc\",\"mpv\",\"browser\"],\"type\":\"string\"}},")
     out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"watch_dir\",\"schema\":{\"description\":\"Watch directory for .torrent and .magnet files.\",\"type\":[\"string\",\"null\"]}},")
     out.push_str("{\"apply\":\"live\",\"default\":null,\"key\":\"catalog_max_gb\",\"schema\":{\"description\":\"Keep library below this many GB.\",\"minimum\":0,\"type\":[\"integer\",\"null\"]}}]")

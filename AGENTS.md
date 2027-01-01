@@ -17,16 +17,16 @@ Opul is an all-[Blood](https://blood-lang.org) BitTorrent streamer, media librar
 | `looks/classic-mac/` | `opul_look_classic_mac` | Built-in Classic Mac Look (early retro Macintosh System 6/7 desktop, striped title bars, pixel icons, Control Panels). |
 | `looks/starter/` | `opul_look_starter` | Minimal ~250-line Look template used by `opul look new`. |
 | `looks/examples/orbit/` | `opul_look_orbit` | Creative GPU-canvas example Look (`ui.canvas.Ctx` star system of live transfers and TV beacons). |
-| `macos/` | — | `build-app.sh` (builds Core + Shell + Default Look + `Opul.app`), `Info.plist`, `AppIcon.png`, `look-template.lock`. |
+| `macos/` | — | `build-app.sh` (builds Core + Shell + Default Look + Classic Mac Look + `Opul.app`), `Info.plist`, `AppIcon.png`, `look-template.lock`. |
 
 ## Common Commands
 
 ```bash
-# Type-check all 7 workspace packages
+# Type-check all 8 workspace packages
 blood check
 
-# Run SDK and Shell unit tests
-blood test sdk shell
+# Run all workspace unit tests (Core, SDK, Shell, and Classic Mac layout tests)
+blood test
 
 # Build & install full macOS app + CLI + Look templates (/Applications/Opul.app & ~/.local/bin/opul)
 ./macos/build-app.sh

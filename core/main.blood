@@ -604,8 +604,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                 let v = args[idx + 3u64]
                 torr.config.apply_kv(mut cfg, k, v)
                 let _ = try { std.sys.Fs.write_atomic(config_path, cfg.to_toml())?; true } catch { _ => false }
-                let body = "{\"$k\":\"$v\"}"
-                let _ = http_api_call(cfg.api_bind, "PATCH", "/api/v1/config", .Some(move body))
+                let body_b = std.bytes.Bytes.with_capacity(128u64)
+                body_b.push_byte('{')
+                torr.sys.push_json_str(mut body_b, k)
+                body_b.push_byte(':')
+                torr.sys.push_json_str(mut body_b, v)
+                body_b.push_byte('}')
+                let _ = http_api_call(cfg.api_bind, "PATCH", "/api/v1/config", .Some(std.bytes.Bytes.into_str_lossy(move body_b)))
                 return 0u8
             }
         }
@@ -673,8 +678,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                 let sv = args[idx + 2u64]
                 let payload = if sv == "off" || sv == "0" || sv == "none" {
                     "{\"action\":\"subtitle\",\"value\":null}"
+                } else if (try { Option<u64>.Some(std.num.parse_u64(sv)?) } catch { _ => Option<u64>.None }) is .Some(sid) {
+                    "{\"action\":\"subtitle\",\"value\":$sid}"
                 } else {
-                    "{\"action\":\"subtitle\",\"value\":$sv}"
+                    std.sys.Stdio.eprintln("invalid subtitle track id: $sv")
+                    return 1u8
                 }
                 if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/control", .Some(move payload)) is .Some((code, body)) {
                     let _ = try { std.sys.Stdio.write_out("$body\n")?; true } catch { _ => false }
@@ -707,10 +715,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                 p.push_str(torr.sys.format_f64_2(parse_timestamp_secs(st_s)))
             }
             if sub_opt is .Some(sb) {
-                p.push_str(",\"subtitle_track\":$sb")
+                if (try { Option<u64>.Some(std.num.parse_u64(sb)?) } catch { _ => Option<u64>.None }) is .Some(sid) {
+                    p.push_str(",\"subtitle_track\":$sid")
+                }
             }
             if file_opt is .Some(fi) {
-                p.push_str(",\"file_index\":$fi")
+                if (try { Option<u64>.Some(std.num.parse_u64(fi)?) } catch { _ => Option<u64>.None }) is .Some(fidx) {
+                    p.push_str(",\"file_index\":$fidx")
+                }
             }
             p.push_byte('}')
             if http_api_call(cfg.api_bind, "POST", "/api/v1/cast/play", .Some(std.bytes.Bytes.into_str_lossy(move p))) is .Some((code, body)) {
@@ -782,10 +794,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty,
                             }
                         } else if !no_open && !as_json {
                             let op = match player_opt {
-                                .Some(pl) => "{\"launch\":true,\"player\":\"$pl\"}",
+                                .Some(pl) => {
+                                    let pb = std.bytes.Bytes.with_capacity(64u64)
+                                    pb.push_str("{\"launch\":true,\"player\":")
+                                    torr.sys.push_json_str(mut pb, pl)
+                                    pb.push_byte('}')
+                                    std.bytes.Bytes.into_str_lossy(move pb)
+                                },
                                 .None => "{\"launch\":true}",
                             }
-                            let _ = http_api_call(cfg.api_bind, "POST", "/api/v1/torrents/$ih/open", .Some(op))
+                            let _ = http_api_call(cfg.api_bind, "POST", "/api/v1/torrents/$ih/open", .Some(move op))
                         }
                     }
                 }

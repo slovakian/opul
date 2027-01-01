@@ -40,6 +40,14 @@ pub struct TuiCastDev {
     pub busy: bool
 }
 
+@derive(Copy, Eq)
+pub enum TuiMode {
+    Normal
+    PromptAdd
+    PromptCast
+    ConfirmRemove
+}
+
 pub struct TuiState {
     pub rows: Vec<TuiRow>
     pub selected: u64
@@ -56,7 +64,7 @@ pub struct TuiState {
     pub cast_time: f64
     pub cast_duration: f64
     pub cast_devices: Vec<TuiCastDev>
-    pub mode: u8         // 0=normal, 1=add/stream prompt, 2=cast path prompt, 3=confirm remove
+    pub mode: TuiMode
     pub input_buf: str
     pub status_msg: str
     pub running: bool
@@ -308,14 +316,19 @@ priv fn render_frame(st: TuiState, cols: u64, rows: u64) -> str {
     }
 
     // Mode input prompt or key legend
-    if st.mode == 1u8 {
-        out.push_str("  ${ESC_CRIMSON}Stream magnet / .torrent:${ESC_RESET} ${ESC_TEXT}${st.input_buf}▌${ESC_RESET}  ${ESC_DIM}(Enter to submit, Esc to cancel)${ESC_RESET}\x1b[K\r\n")
-    } else if st.mode == 2u8 {
-        out.push_str("  ${ESC_CRIMSON}Cast local file path (empty = selected torrent):${ESC_RESET} ${ESC_TEXT}${st.input_buf}▌${ESC_RESET}  ${ESC_DIM}(Enter/Esc)${ESC_RESET}\x1b[K\r\n")
-    } else if st.mode == 3u8 {
-        out.push_str("  ${ESC_AMBER}Remove selected transfer? [y] keep files  [Y] delete files  [Esc] cancel${ESC_RESET}\x1b[K\r\n")
-    } else {
-        out.push_str("  ${ESC_DIM}[↑/↓] Select  [a] Add/Stream  [s] Open Player  [c] Cast TV  [p] Pause/Resume  [d] Remove  [g] Native App  [r] Refresh  [q] Quit${ESC_RESET}\x1b[K\r\n")
+    match st.mode {
+        .PromptAdd => {
+            out.push_str("  ${ESC_CRIMSON}Stream magnet / .torrent:${ESC_RESET} ${ESC_TEXT}${st.input_buf}▌${ESC_RESET}  ${ESC_DIM}(Enter to submit, Esc to cancel)${ESC_RESET}\x1b[K\r\n")
+        },
+        .PromptCast => {
+            out.push_str("  ${ESC_CRIMSON}Cast local file path (empty = selected torrent):${ESC_RESET} ${ESC_TEXT}${st.input_buf}▌${ESC_RESET}  ${ESC_DIM}(Enter/Esc)${ESC_RESET}\x1b[K\r\n")
+        },
+        .ConfirmRemove => {
+            out.push_str("  ${ESC_AMBER}Remove selected transfer? [y] keep files  [Y] delete files  [Esc] cancel${ESC_RESET}\x1b[K\r\n")
+        },
+        .Normal => {
+            out.push_str("  ${ESC_DIM}[↑/↓] Select  [a] Add/Stream  [s] Open Player  [c] Cast TV  [p] Pause/Resume  [d] Remove  [g] Native App  [r] Refresh  [q] Quit${ESC_RESET}\x1b[K\r\n")
+        },
     }
 
     if !st.status_msg.is_empty() {
@@ -375,7 +388,7 @@ pub fn run_tui(api_bind: str) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.
         cast_time: 0.0,
         cast_duration: 0.0,
         cast_devices: [],
-        mode: 0u8,
+        mode: TuiMode.Normal,
         input_buf: "",
         status_msg: "",
         running: true,
@@ -420,9 +433,9 @@ priv fn handle_keys(api_bind: str, mut st: TuiState, keys: [u8]) needs { std.sys
         st.running = false
         return
     }
-    if st.mode == 1u8 || st.mode == 2u8 {
+    if st.mode == TuiMode.PromptAdd || st.mode == TuiMode.PromptCast {
         if b0 == 27u8 {
-            st.mode = 0u8
+            st.mode = TuiMode.Normal
             st.input_buf = ""
             st.status_msg = "Cancelled"
             return
@@ -430,9 +443,9 @@ priv fn handle_keys(api_bind: str, mut st: TuiState, keys: [u8]) needs { std.sys
         if b0 == 13u8 || b0 == 10u8 {
             let val = st.input_buf.trim()
             let m = st.mode
-            st.mode = 0u8
+            st.mode = TuiMode.Normal
             st.input_buf = ""
-            if m == 1u8 && !val.is_empty() {
+            if m == TuiMode.PromptAdd && !val.is_empty() {
                 let p = std.bytes.Bytes.with_capacity(256u64)
                 p.push_str("{\"source\":")
                 torr.sys.push_json_str(mut p, val)
@@ -440,7 +453,7 @@ priv fn handle_keys(api_bind: str, mut st: TuiState, keys: [u8]) needs { std.sys
                 let _ = torr.http_api_call(api_bind, "POST", "/api/v1/torrents", .Some(std.bytes.Bytes.into_str_lossy(move p)))
                 st.status_msg = "Added transfer in stream mode"
                 refresh_state(api_bind, mut st, false)
-            } else if m == 2u8 {
+            } else if m == TuiMode.PromptCast {
                 let p = std.bytes.Bytes.with_capacity(256u64)
                 p.push_byte('{')
                 if !val.is_empty() {
@@ -478,8 +491,8 @@ priv fn handle_keys(api_bind: str, mut st: TuiState, keys: [u8]) needs { std.sys
         st.input_buf.push(s)
         return
     }
-    if st.mode == 3u8 {
-        st.mode = 0u8
+    if st.mode == TuiMode.ConfirmRemove {
+        st.mode = TuiMode.Normal
         if (b0 == 'y' || b0 == 'Y') && !st.rows.is_empty() {
             let ih = st.rows[st.selected].info_hash
             let del = if b0 == 'Y' { "true" } else { "false" }
@@ -500,13 +513,13 @@ priv fn handle_keys(api_bind: str, mut st: TuiState, keys: [u8]) needs { std.sys
     } else if b0 == 'k' || (keys.len() >= 3u64 && keys[0] == 27u8 && keys[1] == '[' && keys[2] == 'A') {
         if st.selected > 0u64 { st.selected -= 1u64 }
     } else if b0 == 'a' {
-        st.mode = 1u8
+        st.mode = TuiMode.PromptAdd
         st.input_buf = ""
     } else if b0 == 'c' {
-        st.mode = 2u8
+        st.mode = TuiMode.PromptCast
         st.input_buf = ""
     } else if b0 == 'd' && !st.rows.is_empty() {
-        st.mode = 3u8
+        st.mode = TuiMode.ConfirmRemove
     } else if b0 == 'p' && !st.rows.is_empty() {
         let r = st.rows[st.selected]
         let act = if r.paused { "resume" } else { "pause" }

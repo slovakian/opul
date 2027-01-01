@@ -12,22 +12,24 @@ pub fn ascii_lower(s: str) -> str {
 }
 
 pub fn format_f64_1(v: f64) -> str {
+    if !(v >= -1.0e15 && v <= 1.0e15) { return "0.0" }
     let neg = v < 0.0
     let av = if neg { -v } else { v }
     let scaled = (av * 10.0 + 0.5).to_u64()
     let whole = scaled / 10u64
     let frac = scaled % 10u64
-    if neg { "-$whole.$frac" } else { "$whole.$frac" }
+    if neg && scaled > 0u64 { "-$whole.$frac" } else { "$whole.$frac" }
 }
 
 pub fn format_f64_2(v: f64) -> str {
+    if !(v >= -1.0e15 && v <= 1.0e15) { return "0.00" }
     let neg = v < 0.0
     let av = if neg { -v } else { v }
     let scaled = (av * 100.0 + 0.5).to_u64()
     let whole = scaled / 100u64
     let frac = scaled % 100u64
     let fs = if frac < 10u64 { "0$frac" } else { "$frac" }
-    if neg { "-$whole.$fs" } else { "$whole.$fs" }
+    if neg && scaled > 0u64 { "-$whole.$fs" } else { "$whole.$fs" }
 }
 
 pub fn fmt_size(b: u64) -> str {
@@ -132,6 +134,42 @@ pub fn kind_done_verb(kind: str) -> str {
     else if kind == "book" { "Ready to read" }
     else if kind == "comic" { "Ready to read" }
     else { "Downloaded" }
+}
+
+/// Returns true iff `s` is strictly 40 ASCII hexadecimal characters (BitTorrent v1 SHA-1 info hash).
+pub fn is_hex_info_hash(s: str) -> bool {
+    let raw: [u8] = s
+    if raw.len() != 40u64 { return false }
+    for i in 0u64..40u64 {
+        let b = raw[i]
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Returns true iff `s` is strictly 32 RFC4648 base32 characters (BitTorrent v1 base32 info hash).
+pub fn is_base32_info_hash(s: str) -> bool {
+    let raw: [u8] = s
+    if raw.len() != 32u64 { return false }
+    for i in 0u64..32u64 {
+        let b = raw[i]
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '2' && b <= '7')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Returns true iff `raw` is a magnet URI, `.torrent` path, or bare 40-hex / 32-base32 info hash
+/// (case-insensitive, and never misclassifies 40-char local media paths like `/Users/.../movie.mkv`).
+pub fn is_torrent_source(raw: str) -> bool {
+    let s = raw.trim()
+    if s.is_empty() { return false }
+    let low = ascii_lower(s)
+    if low.starts_with("magnet:") || low.ends_with(".torrent") {
+        return true
+    }
+    is_hex_info_hash(s) || is_base32_info_hash(s)
 }
 
 pub fn infer_local_kind(path: str) -> str {

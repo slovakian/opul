@@ -17,13 +17,13 @@ Under the hood, Opul's interface is built as swappable, self-contained **Looks**
 **macOS (Apple silicon)**
 
 - macOS 13 or later
-- [Blood](https://blood-lang.org) `v0.0.24` or newer
+- [Blood](https://blood-lang.org) `v0.0.30` or newer
 - Xcode Command Line Tools
 - `ffmpeg` and `ffprobe` if you want MKV/HEVC casting and subtitle extraction (optional)
 
 **Linux**
 
-- Blood `v0.0.24` or newer
+- Blood `v0.0.30` or newer
 - `clang` or `cc`
 - OpenSSL development headers (`libssl-dev` or `openssl-devel`)
 - `ffmpeg` and `ffprobe` for the same casting extras (optional)
@@ -42,7 +42,7 @@ cd opul
 
 That builds and installs:
 
-- `/Applications/Opul.app` (thin macOS Shell + bundled Core + built-in Default Look + offline Look SDK template)
+- `/Applications/Opul.app` (thin macOS Shell + bundled Core + built-in Default & Classic Mac Looks + offline Look SDK template)
 - `~/.local/bin/opul` (aliases `~/.local/bin/bt` and `~/.local/bin/torr`)
 - `~/.local/bin/opul-shell`
 

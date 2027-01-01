@@ -35,7 +35,7 @@ pub fn retro_palette(mode: RetroMode) -> RetroPalette {
             desk_fallback: ui.Color.from_rgb(0xb8b8b8u32, 1.0),
             paper: ui.Color.from_rgb(0xffffffu32, 1.0),
             chrome: ui.Color.from_rgb(0xf0f0eeu32, 1.0),
-            chrome_deep: ui.Color.from_rgb(0xdddddddu32 / 16u32, 1.0),
+            chrome_deep: ui.Color.from_rgb(0xddddddu32, 1.0),
             ink: ui.Color.from_rgb(0x111111u32, 1.0),
             sub_ink: ui.Color.from_rgb(0x3a3a3au32, 1.0),
             muted_ink: ui.Color.from_rgb(0x666666u32, 1.0),

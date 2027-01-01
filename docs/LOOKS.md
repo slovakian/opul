@@ -93,6 +93,7 @@ Package {
         Dep { name: "opul_desktop", source: .Path { path: "vendor/opul_desktop" }, allow_ffi: true }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
     ]
 }
@@ -113,6 +114,7 @@ Never perform socket IPC directly on your render/UI thread. Instead, spawn the t
 ```blood
 provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridge } {
     let env = opul_sdk.shell.ShellEnv.from_env() // Resolve env on main thread!
+    let home = opul_sdk.ipc.home_dir()
     if !env.resources_dir.is_empty() {
         let _ = opul_desktop.install_app_icon(env.resources_dir)
     }
@@ -120,6 +122,7 @@ provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridg
     let (wake_r, wake_w) = opul_sdk.ipc.open_wake_pipe()
     let stop_flag = std.sync.Shared.new_atomic<bool>(false)
     let perm_denied = std.sync.Shared.new_atomic<bool>(false)
+    let seek_gen = std.sync.Shared.new_atomic<u64>(0u64)
     let events = std.sync.Shared.new_mutex<Vec<opul_sdk.live.LiveEvent>>([])
     let thumb_req = std.sync.Shared.new_mutex<opul_sdk.live.ThumbReqState>(
         opul_sdk.live.ThumbReqState { seq: 0u64, bucket: 0u64, title: "" }
@@ -128,7 +131,7 @@ provide { std.tasks.PoolTasks, opul_sdk.ipc.IpcBridge, opul_desktop.DesktopBridg
     let job_tx = job_ch.sink()
 
     // Inside `scope { ... }`:
-    //   fork { opul_sdk.live.run_action_worker(env_a, rx, events_a, perm_a, wake_w) }
+    //   fork { opul_sdk.live.run_action_worker(env_a, home_a, rx, events_a, seek_gen_a, wake_w) }
     //   fork { opul_sdk.live.run_live_poller(env_b, events_b, stop_b, perm_b, wake_w) }
     //   fork { opul_sdk.live.run_thumb_worker(core_sock, trx, treq, events_c, stop_c, wake_w) }
     //
@@ -150,8 +153,8 @@ See [looks/starter/main.blood](../looks/starter/main.blood) (~250 lines) and [lo
 | `LibrarySync` | `download_dir: str`, `items: Vec<LibraryItem>` | Completed/in-progress library items and pin state |
 | `TvsSync` | `devices: Vec<CastDevice>`, `notify: bool` | Discovered Chromecast, Google TV, and Samsung Cast devices |
 | `ShellSync` | `status: ShellStatus` | Active Look, installed Looks list, `last_crash`, playback target, durable AirPlay state, login item |
-| `ShellCommands` | `commands: Vec<ShellCommand>` | Commands pushed by Shell (`Show`, `Shutdown`, `ToggleTheme`, `OpenSource`, `TargetChanged`) |
-| `ThumbReady` | `title: str`, `bucket: u64`, `rgba: Vec<u8>`, `unbuffered: bool` | 240×135 RGBA8 video scrubber frame ready for `app.replace_image` |
+| `ShellCommands` | `commands: Vec<ShellCommand>` | Commands pushed by Shell (`Show`, `Shutdown`, `ToggleTheme`, `OpenSettings`, `OpenSource`, `TargetChanged`) |
+| `ThumbReady` | `title: str`, `bucket: u64`, `rgba: Vec<u8>`, `unbuffered: bool` | 240×135 RGBA8 video scrubber frame ready for `lw.sh.replace_image` |
 | `PermissionsSync` | `local_net_denied: bool`, `force: bool` | macOS Local Network permission check result |
 | `LookSwitchResult` | `ok: bool`, `msg: str` | Feedback after `SwitchLook`, `ReloadLook`, or `ResetLook` |
 | `ActionDone` | `msg: str`, `is_err: bool` | Human-readable result toast for any triggered job |
@@ -163,7 +166,7 @@ See [looks/starter/main.blood](../looks/starter/main.blood) (~250 lines) and [lo
 - **Transfers & Streaming**: `LaunchSource { source, target_ip, target_name, target_port, target_proto }`, `PlayTransfer { hash, content_kind, target_* }`, `PlayFile { path, content_kind, target_* }`, `PlayNextEpisode { ... }`, `TogglePause { hash, paused }`, `PauseAll`, `ResumeAll`, `Recheck { hash }`, `RemoveTransfer { hash, delete_files }`
 - **Library**: `PinLibraryItem { dir, pinned }`, `OpenPath { path }`
 - **Chromecast / Cast**: `ResumeLastCast`, `CastControl { action, val, seek_seq }` (`"pause"`, `"resume"`, `"seek"`, `"volume"`, `"mute"`, `"stop"`), `CastSubtitle { track_id }`, `CastAudio { ord, passthrough }`, `CastSubOffset { delta, reset }`, `CastSubScale { scale }`
-- **Durable AirPlay 2 (hosted by Shell)**: `AirPlayPlay { url, start_secs }`, `AirPlayControl { cmd, val }` (`1`=pause, `2`=resume, `3`=seek, `4`=volume, `5`=mute, `6`=stop), `AirPlayPicker { x, y }`
+- **Durable AirPlay 2 (hosted by Shell)**: `AirPlayPlay { url, start_secs }`, `AirPlayControl { cmd: AirPlayCmd, val }` (`AirPlayCmd.{Pause, Resume, Seek, Volume, Mute, Stop}`), `AirPlayPicker { x, y }`
 - **Shell & Looks**: `SetShellTarget { target }`, `SwitchLook { id }`, `ReloadLook`, `ResetLook`, `DismissCrash`, `SetLoginItem { enable }`, `OpenLocalNetSettings`, `RevealLooksDir`, `StopDaemonForRelaunch`, `QuitApp`, `Shutdown`
 
 ### Direct `CoreClient` & Raw Escape Hatch
@@ -171,7 +174,7 @@ See [looks/starter/main.blood](../looks/starter/main.blood) (~250 lines) and [lo
 If your Look wants custom queries beyond the built-in poller (for instance per-file lists, live diagnostics, or reading/patching `config.toml`), construct `opul_sdk.core.CoreClient.new(env.core_sock)` on a worker thread:
 
 - `core.health() -> Option<CoreHealth>`
-- `core.fetch_fast() -> (bool, EngineStats, Vec<Transfer>, str)`
+- `core.fetch_fast_checked() -> FastFetchResult` (`Offline` | `PartialError` | `Ok { stats, transfers, sig }`) and `core.fetch_fast() -> (bool, EngineStats, Vec<Transfer>, str)`
 - `core.get_transfer(id) -> Option<TransferDetail>` (includes `files: Vec<TorrentFile>` with per-file `stream_url`, `size`, `downloaded_bytes`, `mime`)
 - `core.add_source(source, stream_mode, paused, private_flag, wait_ms) -> AddSourceResult`
 - `core.open_transfer(id, file_index, player, launch) -> OpenResult`
@@ -189,18 +192,20 @@ When Shell launches your Look, it injects these environment variables (parsed cl
 
 | Env Var | `ShellEnv` Field | Meaning |
 | --- | --- | --- |
-| `OPUL_MANAGED_BY_SHELL=1` | `env.managed` | `true` when hosted by Opul Shell; `false` when launched standalone |
+| `OPUL_MANAGED=1` | `env.managed` | `true` when hosted by Opul Shell; `false` when launched standalone |
 | `OPUL_SHELL_SOCK` | `env.shell_sock` | Path to `shell.sock` |
 | `OPUL_CORE_SOCK` | `env.core_sock` | Path to `torr.sock` |
 | `OPUL_LOOK_ID` | `env.look_id` | Your Look's ID |
-| `OPUL_LOOK_DATA_DIR` | `env.data_dir` | Private persistent directory for your Look (`~/.local/state/opul/look-data/<id>/`) |
+| `OPUL_LOOK_NAME` | `env.look_name` | Your Look's display name |
+| `OPUL_LOOK_DIR` | `env.look_dir` | Your Look's installed directory |
+| `OPUL_LOOK_DATA_DIR` | `env.look_data_dir` | Private persistent directory for your Look (`~/.local/state/opul/looks/<id>/`) |
 | `OPUL_APP_RESOURCES` | `env.resources_dir` | `Opul.app/Contents/Resources` (for app icon loading) |
 
 ### Required Lifecycle Cooperation (3 Simple Rules)
 
 1. **Handle `ShellCommand.Shutdown` cleanly**: When Shell switches Looks or quits, it queues `Shutdown`. Close your window / exit your loop cleanly with exit code `0` so live switching is instantaneous.
 2. **Handle `ShellCommand.OpenSource` & `ShellCommand.Show`**: When the user clicks a `magnet:` link, opens a `.torrent`, or clicks the Dock/Menu Bar, Shell sends `OpenSource { source }` or `Show`. Forward `OpenSource` to `LiveJob.LaunchSource` (or your own custom flow!) and call `opul_desktop.activate_window()` on `Show`.
-3. **Save your Look's own preferences in `env.data_dir`**: Use `opul_sdk.shell.load_pref(env.data_dir, key)` / `save_pref(env.data_dir, key, val)` (or write any JSON/binary files into `env.data_dir`) so your Look's settings stay neatly isolated per Look.
+3. **Save your Look's own preferences in `env.look_data_dir`**: Use `opul_sdk.shell.load_pref(env.look_data_dir, key)` / `save_pref(env.look_data_dir, key, val)` (or write any JSON/binary files into `env.look_data_dir`) so your Look's settings stay neatly isolated per Look.
 
 ### Optional macOS Window Conveniences (`opul_desktop`)
 
@@ -233,17 +238,17 @@ Choose one of three strategies in every `WindowKind.Standard` Look (`opul look c
 Opul's Look architecture puts zero walls between you and Blood's GPU/UI stack. Here are the main ways to go beyond standard 2D controls:
 
 ### 1. Live Procedural Vector & 2D/2.5D GPU Canvases (`ui.canvas.Ctx`)
-Call `v.canvas("id", width, height, { mut ctx => ... })` inside any `ui.View` to emit crisp GPU triangles (filled circles, rings, arcs, polygons, strokes, lines, gradients, particles) at 60–120 FPS.
+Call `v.canvas("id", ui.Size { w, h }, { mut ctx, t => ... })` inside any `ui.View` to emit crisp GPU triangles (filled circles, rings, arcs, polygons, strokes, lines, gradients, particles) at 60–120 FPS.
 
 > **Important `pkg/ui` Limit (`CTX_TRIS = 128`)**: Each individual `ui.canvas.Ctx` holds up to **128 triangles**; additional triangles in the same canvas are clipped. For rich scenes, either:
-> - **Stack multiple transparent `v.canvas(...)` layers** in a `v.zstack(...)` (see how [looks/examples/orbit/main.blood](../looks/examples/orbit/main.blood) puts 48 diamond stars in `"starfield"` and the glowing star + orbiting transfer planets in `"space"`), **or**
+> - **Stack multiple transparent `v.canvas(...)` layers** in a `v.stack(...)` (see how [looks/examples/orbit/main.blood](../looks/examples/orbit/main.blood) puts 48 diamond stars in `"starfield"` and the glowing star + orbiting transfer planets in `"space"`), **or**
 > - Emit directly via `v.tris(...)` / dynamic RGBA textures.
 
 ### 2. Custom Metal Fragment Materials & Shaders
 `pkg/ui` supports custom shader-backed `PaintRect` materials (`material` field), and Blood ships packages like `shader`, `materials`, `gpu`, `math`, and `noise` that you can add straight into your Look's `package.blood`.
 
 ### 3. Dynamic Framebuffers & Software/Compute 3D Worlds (`upload_image` / `replace_image`)
-Every `ui.app.App` lets you upload raw straight-alpha RGBA8 byte buffers (`app.upload_image(w, h, rgba)` -> `ImageId`) and update them in place every frame (`app.replace_image(img_id, w, h, rgba)`). That gives you an instant zero-boilerplate GPU-textured framebuffer for:
+Every `ui.app` window shell lets you upload raw straight-alpha RGBA8 byte buffers (`lw.sh.upload_image(rgba, w, h)` -> `ImageId`) and update them in place every frame (`lw.sh.replace_image(img_id, rgba, w, h)`). That gives you an instant zero-boilerplate GPU-textured framebuffer for:
 - Real-time raymarching, wireframe/shaded 3D software renderers, or voxel worlds
 - Retro pixel-art media decks and CRT/oscilloscope visualizers
 - Interactive physics/game canvases where transfers are physical objects you drag, throw, or dock onto TVs
@@ -255,12 +260,12 @@ A Look is simply a compiled executable specified by `look.toml`. You are **not r
 
 ## Blood Idioms & Gotchas for Look Authors
 
-Keep these Blood `v0.0.24` specifics in mind so your Look compiles on the first try:
+Keep these Blood `v0.0.30` specifics in mind so your Look compiles on the first try:
 
 - **Math trig functions**: Use `std.f32.cos(a)` and `std.f32.sin(a)` (not `std.math.cos`).
 - **Read borrows vs `move`**: Function parameters default to read borrows (`view`). If you store a parameter inside a returned struct or `Vec`, call `.clone()` (or declare `move param: T`). Don't write `move` at a call site unless the callee parameter is declared `move`.
 - **`std.sys.Env` is non-shareable**: You cannot call `std.sys.Env.var(...)` inside a `fork { ... }` worker thread. Always call `opul_sdk.shell.ShellEnv.from_env()` on the main thread before `scope { ... }` and clone the struct into each worker.
-- **Keep `main` responsive during animation**: When animating continuously (like `orbit`), use `app.set_frame_interval_ms(16u64)` (or `33u64`); when idle (like `default` or `starter`), leave frame wakeup event-driven via the wake pipe so CPU stays near 0%.
+- **Keep `main` responsive during animation**: When animating continuously (like `orbit`), register a periodic timer via `r.sh.every("anim", std.time.millis(33i64), Msg.Tick)`; when idle (like `default` or `starter`), leave frame wakeup event-driven via the wake pipe (`r.sh.fd(wake_r, Msg.WorkerReady)`) so CPU stays near 0%.
 
 ---
 

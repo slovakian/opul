@@ -116,3 +116,83 @@ test "shell status json roundtrips through opul_sdk.shell.parse_shell_status" {
         assert parsed.looks[1].active
     }
 }
+
+test "default look repeated crashes after 3.5s stop after one recovery instead of looping forever" {
+    provide { std.sys.MemFs } {
+        let st = test_shell_state()
+        st.active_look_id = "default"
+        st.active_look_name = "Default"
+        st.active_pid = 401i32
+        st.active_started_ns = 1_000_000_000u64
+
+        // Crash #1 after 3.5s -> recover once, default_crash_streak becomes 1
+        let fb1 = decide_child_exit(mut st, 401i32, false, 1i64, 0i64, "crash 1", 4_500_000_000u64)
+        assert fb1 is .Some("default")
+        assert st.default_crash_streak == 1u64
+
+        // Recovery launch preserves default_crash_streak (does NOT reset it to 0)
+        st.active_pid = 402i32
+        st.active_started_ns = 4_600_000_000u64
+
+        // Crash #2 after another 3.5s -> streak becomes 2, MUST NOT respawn infinitely!
+        let fb2 = decide_child_exit(mut st, 402i32, false, 1i64, 0i64, "crash 2", 8_100_000_000u64)
+        assert fb2.is_none()
+        assert st.default_crash_streak == 2u64
+
+        // After a long stable run (>= 60s), streak resets and allows a fresh single recovery
+        st.active_pid = 403i32
+        st.active_started_ns = 10_000_000_000u64
+        let fb3 = decide_child_exit(mut st, 403i32, false, 1i64, 0i64, "rare crash", 80_000_000_000u64)
+        assert fb3 is .Some("default")
+        assert st.default_crash_streak == 1u64
+    }
+}
+
+test "RpcMailbox correlates replies by request id so timed-out replies are never stolen" {
+    let mb = RpcMailbox.new()
+    let rid1 = mb.submit(opul_sdk.ipc.HttpRequest { method: "GET", path: "/a", query: "", body: "" })
+    assert rid1 == 1u64
+
+    let t1 = mb.take_req()
+    assert t1.is_some()
+    if t1 is .Some((got_id, _)) { assert got_id == 1u64 }
+
+    // Request 1 times out; Request 2 is submitted while main thread is still processing Request 1
+    let rid2 = mb.submit(opul_sdk.ipc.HttpRequest { method: "GET", path: "/b", query: "", body: "" })
+    assert rid2 == 2u64
+
+    // Main thread finishes stale Request 1 late and delivers its reply
+    mb.deliver_reply(rid1, 200u16, "{\"from\":\"req1\"}")
+
+    // Request 2 MUST NOT steal Request 1's stale reply!
+    assert mb.take_reply(rid2).is_none()
+
+    // Main thread now services Request 2 and delivers its fresh reply
+    let t2 = mb.take_req()
+    assert t2.is_some()
+    if t2 is .Some((got_id, _)) { assert got_id == 2u64 }
+    mb.deliver_reply(rid2, 200u16, "{\"from\":\"req2\"}")
+
+    let r2 = mb.take_reply(rid2)
+    assert r2.is_some()
+    if r2 is .Some((code, body)) {
+        assert code == 200u16
+        assert body == "{\"from\":\"req2\"}"
+    }
+}
+
+test "decode_menu_action maps all menu tags and rejects invalid tags" {
+    assert decode_menu_action(TAG_SHOW) == .Some(MenuAction.Show)
+    assert decode_menu_action(TAG_CAST_TOGGLE) == .Some(MenuAction.CastToggle)
+    assert decode_menu_action(TAG_OPEN_APPEARANCE) == .Some(MenuAction.OpenAppearance)
+    assert decode_menu_action(TAG_OPEN_SETTINGS) == .Some(MenuAction.OpenSettings)
+    assert decode_menu_action(TAG_QUIT) == .Some(MenuAction.Quit)
+    assert decode_menu_action(TAG_TV_BASE) == .Some(MenuAction.SelectTv { index: 0u64 })
+    assert decode_menu_action(TAG_TV_BASE + 3u64) == .Some(MenuAction.SelectTv { index: 3u64 })
+    assert decode_menu_action(TAG_LOOK_BASE) == .Some(MenuAction.SelectLook { index: 0u64 })
+    assert decode_menu_action(TAG_LOOK_BASE + 5u64) == .Some(MenuAction.SelectLook { index: 5u64 })
+    assert decode_menu_action(0u64).is_none()
+    assert decode_menu_action(TAG_TV_BASE + TAG_TV_MAX).is_none()
+    assert decode_menu_action(TAG_LOOK_BASE + TAG_LOOK_MAX).is_none()
+    assert decode_menu_action(99999u64).is_none()
+}

@@ -513,19 +513,33 @@ pub fn CoreClient.stats(c: CoreClient) -> Option<EngineStats> needs { std.sys.Ne
     .Some(parse_stats(body))
 }
 
-pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
+/// Outcome of a coupled `/api/v1/stats` + `/api/v1/torrents` poll.
+/// Distinguishes offline Core from a transient partial error so the UI never wipes its transfer list.
+pub enum FastFetchResult {
+    Offline
+    PartialError
+    Ok { stats: EngineStats, transfers: Vec<Transfer>, sig: str }
+}
+
+pub fn CoreClient.fetch_fast_checked(c: CoreClient) -> FastFetchResult needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
     let st_opt = c.stats()
-    let .Some(stats) = st_opt else { return (false, empty_stats(), [], "") }
-    let rows: Vec<Transfer> = []
-    let raw_sig = ""
+    let .Some(stats) = st_opt else { return FastFetchResult.Offline }
     if opul_sdk.ipc.call_timeout(c.sock_path, "GET", "/api/v1/torrents", .None, 3000i32) is .Some((code, body)) {
         if code == 200u16 {
-            raw_sig = body.clone()
-            rows = parse_transfers(body)
+            let rows = parse_transfers(body)
+            let sig = "${stats.download_bps}|${stats.upload_bps}|${stats.peers_live}|$body"
+            return FastFetchResult.Ok { stats: move stats, transfers: move rows, sig: move sig }
         }
     }
-    let sig = "${stats.download_bps}|${stats.upload_bps}|${stats.peers_live}|$raw_sig"
-    (true, move stats, move rows, move sig)
+    FastFetchResult.PartialError
+}
+
+pub fn CoreClient.fetch_fast(c: CoreClient) -> (bool, EngineStats, Vec<Transfer>, str) needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
+    match c.fetch_fast_checked() {
+        .Ok { stats, transfers, sig } => (true, move stats, move transfers, move sig),
+        .Offline => (false, empty_stats(), [], ""),
+        .PartialError => (false, empty_stats(), [], ""),
+    }
 }
 
 pub fn CoreClient.list_transfers(c: CoreClient) -> Vec<Transfer> needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {

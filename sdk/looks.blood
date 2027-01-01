@@ -155,7 +155,9 @@ pub fn parse_look_toml(text: str, dir: str, builtin: bool) -> Option<LookManifes
     if name.is_empty() { name = id_to_display_name(id) }
     if package_name.is_empty() { package_name = id_to_package_name(id) }
     if entry.is_empty() { entry = "$package_name.main" }
-    if binary.is_empty() || binary.contains("..") { binary = "build/look" }
+    if binary.is_empty() || binary.starts_with("/") || binary.contains("..") || binary.contains("\\") {
+        binary = "build/look"
+    }
     if build_mode != "dev" { build_mode = "release" }
 
     .Some(LookManifest {
@@ -364,7 +366,12 @@ pub fn find_look(looks: [LookManifest], id: str) -> Option<LookManifest> {
 }
 
 pub fn binary_path_for(m: LookManifest) -> str {
-    if m.binary.starts_with("/") { m.binary.clone() } else { std.path.join(m.dir, m.binary) }
+    let rel = if m.binary.is_empty() || m.binary.starts_with("/") || m.binary.contains("..") || m.binary.contains("\\") {
+        "build/look"
+    } else {
+        m.binary.clone()
+    }
+    std.path.join(m.dir, rel)
 }
 
 pub fn is_binary_built(m: LookManifest) -> bool needs { std.sys.Fs } {
@@ -638,13 +645,19 @@ pub fn scaffold_look(
         dir: dest.clone(),
         builtin: false,
     }
-    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "look.toml"), render_look_toml(manifest))?; true } catch { _ => false }
+    if !(try { std.sys.Fs.write_atomic(std.path.join(dest, "look.toml"), render_look_toml(manifest))?; true } catch { _ => false }) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not write look.toml" }
+    }
 
     let ws_txt = "Workspace {\n    members: [\".\", \"vendor/opul_sdk\", \"vendor/opul_desktop\"]\n}\n"
-    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "workspace.blood"), ws_txt)?; true } catch { _ => false }
+    if !(try { std.sys.Fs.write_atomic(std.path.join(dest, "workspace.blood"), ws_txt)?; true } catch { _ => false }) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not write workspace.blood" }
+    }
 
-    let pkg_txt = "Package {\n    name: \"$pkg\"\n    entry: \"$pkg.main\"\n    deps: [\n        Dep { name: \"opul_sdk\", source: .Path { path: \"vendor/opul_sdk\" }, allow_ffi: true }\n        Dep { name: \"opul_desktop\", source: .Path { path: \"vendor/opul_desktop\" }, allow_ffi: true }\n        Dep { name: \"ui\", source: .Blood, allow_ffi: true, allow_callbacks: [\"blood_ui_live_relayout_cb\"] }\n        Dep { name: \"ui.app\", source: .Blood, allow_ffi: true }\n        Dep { name: \"motion\", source: .Blood }\n    ]\n}\n"
-    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "package.blood"), pkg_txt)?; true } catch { _ => false }
+    let pkg_txt = "Package {\n    name: \"$pkg\"\n    entry: \"$pkg.main\"\n    deps: [\n        Dep { name: \"opul_sdk\", source: .Path { path: \"vendor/opul_sdk\" }, allow_ffi: true }\n        Dep { name: \"opul_desktop\", source: .Path { path: \"vendor/opul_desktop\" }, allow_ffi: true }\n        Dep { name: \"ui\", source: .Blood, allow_ffi: true, allow_callbacks: [\"blood_ui_live_relayout_cb\"] }\n        Dep { name: \"ui.app\", source: .Blood, allow_ffi: true }\n        Dep { name: \"ui.tokens\", source: .Blood }\n        Dep { name: \"motion\", source: .Blood }\n    ]\n}\n"
+    if !(try { std.sys.Fs.write_atomic(std.path.join(dest, "package.blood"), pkg_txt)?; true } catch { _ => false }) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not write package.blood" }
+    }
 
     // Choose starter or orbit main.blood template
     let tpl_src = if template_kind == "orbit" {
@@ -659,9 +672,13 @@ pub fn scaffold_look(
         _ => "namespace $pkg\n\npub fn main() -> u8 {\n    0u8\n}\n",
     }
     let rewritten = main_src.replace(old_ns, "namespace $pkg").replace("Opul Starter", nice_name)
-    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "main.blood"), rewritten)?; true } catch { _ => false }
+    if !(try { std.sys.Fs.write_atomic(std.path.join(dest, "main.blood"), rewritten)?; true } catch { _ => false }) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not write main.blood" }
+    }
     let agents_md = load_look_agents_md(template_root)
-    let _ = try { std.sys.Fs.write_atomic(std.path.join(dest, "AGENTS.md"), agents_md)?; true } catch { _ => false }
+    if !(try { std.sys.Fs.write_atomic(std.path.join(dest, "AGENTS.md"), agents_md)?; true } catch { _ => false }) {
+        return ScaffoldResult { ok: false, dir: move dest, error: "Could not write AGENTS.md" }
+    }
 
     ScaffoldResult { ok: true, dir: move dest, error: "" }
 }
@@ -702,17 +719,23 @@ pub fn install_look_from_dir(template_root: str, user_looks_dir: str, src_dir: s
             .replace("../../desktop", "vendor/opul_desktop")
             .replace("../sdk", "vendor/opul_sdk")
             .replace("../desktop", "vendor/opul_desktop")
-        let _ = try { std.sys.Fs.write_atomic(pkg_path, fixed)?; true } catch { _ => false }
+        if !(try { std.sys.Fs.write_atomic(pkg_path, fixed)?; true } catch { _ => false }) {
+            return ScaffoldResult { ok: false, dir: move dest, error: "Could not update package.blood" }
+        }
     }
     let ws_path = std.path.join(dest, "workspace.blood")
     if !(std.sys.Fs.exists(ws_path) ?? false) {
         let ws_txt = "Workspace {\n    members: [\".\", \"vendor/opul_sdk\", \"vendor/opul_desktop\"]\n}\n"
-        let _ = try { std.sys.Fs.write_atomic(ws_path, ws_txt)?; true } catch { _ => false }
+        if !(try { std.sys.Fs.write_atomic(ws_path, ws_txt)?; true } catch { _ => false }) {
+            return ScaffoldResult { ok: false, dir: move dest, error: "Could not write workspace.blood" }
+        }
     }
     let agents_path = std.path.join(dest, "AGENTS.md")
     if !(std.sys.Fs.exists(agents_path) ?? false) {
         let agents_md = load_look_agents_md(template_root)
-        let _ = try { std.sys.Fs.write_atomic(agents_path, agents_md)?; true } catch { _ => false }
+        if !(try { std.sys.Fs.write_atomic(agents_path, agents_md)?; true } catch { _ => false }) {
+            return ScaffoldResult { ok: false, dir: move dest, error: "Could not write AGENTS.md" }
+        }
     }
     ScaffoldResult { ok: true, dir: move dest, error: "" }
 }

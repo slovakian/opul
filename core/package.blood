@@ -26,6 +26,9 @@ Package {
             "cast_pid_alive",
             "cast_trash_path",
             "cast_power_stay_awake",
+            "cast_flock_try",
+            "cast_flock_release",
+            "cast_peak_rss_bytes",
         ]
         macos: Link {
             c_sources: ["cast_tls.c"]

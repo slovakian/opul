@@ -216,7 +216,7 @@ pub fn read_http_request(
     }
     while buf.len() < body_start + content_len {
         let stopping = stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }
-        if stopping {
+        if stopping || std.perf.now_ns() >= idle_deadline {
             return .None
         }
         let nev = try { std.sys.Poll.wait(mut poller, mut events, .Some(100_000_000u64))? } catch { _ => 0u64 }
@@ -229,6 +229,7 @@ pub fn read_http_request(
         if n == 0u64 {
             return .None
         }
+        idle_deadline = std.perf.now_ns() + 30_000_000_000u64
     }
     let body = if content_len > 0u64 {
         buf.view_range(body_start, body_start + content_len).to_vec()
@@ -406,7 +407,9 @@ pub fn render_stats_json(snap: torr.engine.EngineSnapshot, ctx: ServerContext, c
     let seeding: u64 = 0u64
     let paused: u64 = 0u64
     let err_cnt: u64 = 0u64
+    let seeders: u64 = 0u64
     for i in 0u64..total {
+        seeders += snap.torrents[i].peers_seeders.to_u64()
         let s = snap.torrents[i].state
         if s == "resolving" { resolving += 1u64 }
         else if s == "downloading" { downloading += 1u64 }
@@ -431,7 +434,9 @@ pub fn render_stats_json(snap: torr.engine.EngineSnapshot, ctx: ServerContext, c
     out.push_u64(snap.peers_dead.to_u64())
     out.push_str(",\"seen\":")
     out.push_u64(snap.peers_seen.to_u64())
-    out.push_str(",\"not_needed\":0,\"seeders\":0,\"live_tcp\":")
+    out.push_str(",\"not_needed\":0,\"seeders\":")
+    out.push_u64(seeders)
+    out.push_str(",\"live_tcp\":")
     out.push_u64(snap.peers_live.to_u64())
     out.push_str(",\"live_utp\":0}")
     out.push_str(",\"torrents\":{\"total\":")
@@ -514,7 +519,7 @@ priv fn serve_file_stream(
     let .Some(ih) = ih_opt else {
         return send_error_json(fd, 404u16, "not_found", "torrent not found")
     }
-    if !handle.wait_for_piece(ih, std.u32.MAX, 60000u64) {
+    if !handle.wait_for_metadata(ih, 60000u64) {
         return send_error_json(fd, 503u16, "resolving_timeout", "magnet metadata did not arrive in time")
     }
 
@@ -1166,7 +1171,7 @@ pub fn dispatch_http(
                 paused,
                 private_flag: priv_f,
             })
-            let _ = handle.wait_for_piece(ih, std.u32.MAX, 5000u64)
+            let _ = handle.wait_for_metadata(ih, 5000u64)
             let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
             if lookup_torrent(snap, ih.to_hex()) is .Some(idx) {
                 let out = std.bytes.Bytes.with_capacity(512u64)
@@ -1198,7 +1203,7 @@ pub fn dispatch_http(
                     paused,
                     private_flag: priv_f,
                 })
-                let _ = handle.wait_for_piece(ih, std.u32.MAX, 5000u64)
+                let _ = handle.wait_for_metadata(ih, 5000u64)
                 let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
                 if lookup_torrent(snap, ih.to_hex()) is .Some(idx) {
                     let out = std.bytes.Bytes.with_capacity(512u64)
@@ -1219,7 +1224,7 @@ pub fn dispatch_http(
                     private_flag: priv_f,
                 })
                 if wait_ms > 0u64 {
-                    let _ = handle.wait_for_piece(ih, std.u32.MAX, std.num.min(wait_ms, 120000u64))
+                    let _ = handle.wait_for_metadata(ih, std.num.min(wait_ms, 120000u64))
                 } else {
                     // Brief yield so reactor registers the magnet into snapshot before responding
                     let deadline = std.perf.now_ns() + 50_000_000u64
@@ -1350,7 +1355,7 @@ pub fn dispatch_http(
                 let .Some(ih) = ih_opt else {
                     return send_error_json(fd, 404u16, "not_found", "torrent not found")
                 }
-                let _ = handle.wait_for_piece(ih, std.u32.MAX, 20000u64)
+                let _ = handle.wait_for_metadata(ih, 20000u64)
                 let req_fi = json_u64_field(req.body, "file_index")
                 let req_player = json_str_field(req.body, "player")
                 let do_launch = json_bool_opt(req.body, "launch") ?? true
@@ -2058,7 +2063,7 @@ pub fn exec_cast_play(
             return .Err("torrent not found: $tid")
         }
         // If magnet metadata is still resolving, wait up to 20s so 1-click magnet Cast works seamlessly!
-        if !handle.wait_for_piece(ih, std.u32.MAX, 20000u64) {
+        if !handle.wait_for_metadata(ih, 20000u64) {
             std.sync.Shared.with_mutex(cast_state, { mut s =>
                 if s.token == token {
                     s.state = "IDLE"
@@ -2322,7 +2327,6 @@ pub fn exec_cast_play(
         torrent_file_idx,
         torrent_file_path: move torrent_file_path,
         torrent_file_size,
-        proxy_path: "",
         cast_port,
         http_hits: 0u64,
         pending_subs: move prep.pending_subs,
@@ -2712,14 +2716,20 @@ priv fn exec_cast_rebase_seek(
         .Ok(r) => r,
         .Err(e) => {
             let _ = try { std.sys.Fs.remove_tree(new_hls_dir)?; true } catch { _ => false }
-            // Restore previous token & state cleanly if we still own the slot so playback recovers!
+            // Restore previous token & state cleanly if the old ffmpeg is still running;
+            // if the old ffmpeg was already killed, transition cleanly to IDLE + error instead of zombie PLAYING!
             std.sync.Shared.with_mutex(cast_state, { mut st =>
                 if st.token == new_tok {
                     if !killed_old {
                         st.token = old_tok.clone()
+                        st.state = old_state.clone()
+                        st.current_time = sess.current_time
+                    } else {
+                        st.ffmpeg_pid = 0i32
+                        st.state = "IDLE"
+                        st.last_error = .Some(e.clone())
+                        st.current_time = sess.current_time
                     }
-                    st.state = old_state.clone()
-                    st.current_time = sess.current_time
                 }
             })
             return .Err(e)
@@ -3370,11 +3380,17 @@ pub fn run_daemon(config_path: str, config: torr.config.Config, loopback_only: b
 
     let home_dir = std.sys.Env.var("HOME") ?? ""
     let sock_path = if loopback_only { "" } else { torr.sys.default_sock_path(home_dir) }
+    let lock_fd: i32 = -1i32
     let unix_raw: i32 = -1i32
     if !sock_path.is_empty() {
         let sdir = try { std.path.parent(sock_path)? } catch { _ => "" }
         if !sdir.is_empty() {
             let _ = try { std.sys.Fs.make_dir_all(sdir)?; true } catch { _ => false }
+        }
+        let lock_path = "$sock_path.lock"
+        lock_fd = torr.sys.try_flock(lock_path)
+        if lock_fd < 0i32 {
+            fail std.sys.IoError { kind: .Exists, path: sock_path.clone() }
         }
         unix_raw = torr.sys.unix_listen_path(sock_path)
     }
@@ -3385,6 +3401,9 @@ pub fn run_daemon(config_path: str, config: torr.config.Config, loopback_only: b
             if !sock_path.is_empty() {
                 let _ = try { std.sys.Fs.remove(sock_path)?; true } catch { _ => false }
             }
+        }
+        if lock_fd >= 0i32 {
+            torr.sys.release_flock(lock_fd)
         }
     }
 

@@ -31,12 +31,20 @@ priv fn mix_udp_tx(base: u32, idx: u64) -> u32 {
     base ^ step_mix
 }
 
+/// Explicit per-block assembly state within an in-flight piece.
+@derive(Copy, Eq)
+pub enum BlockState {
+    Missing
+    Requested
+    Received
+}
+
 /// Piece waiting to be assembled from 16 KiB blocks.
 pub struct InFlightPiece {
     pub piece: u32
     pub piece_len: u32
     pub num_blocks: u32
-    pub block_state: Vec<u8> // 0=free, 1=requested, 2=received
+    pub block_state: Vec<BlockState>
     pub block_req_ns: Vec<u64> // timestamp of last request/hedge per block
     pub block_hedges: Vec<u8> // number of overdue hedged copies issued per block
     pub next_block: u32
@@ -50,6 +58,57 @@ pub struct InFlightPiece {
     pub active: bool
 }
 
+/// Explicit peer connection lifecycle state machine.
+/// Prevents unhandshaked incoming peers from ever referencing a fake `torrent_idx`
+/// or being dropped when torrent 0 is removed.
+@derive(Copy, Eq)
+pub enum PeerPhase {
+    Connecting { torrent_idx: u64 }
+    AwaitIncomingHandshake
+    AwaitOutgoingHandshake { torrent_idx: u64 }
+    Active { torrent_idx: u64 }
+}
+
+pub fn PeerPhase.torrent_idx_opt(ph: PeerPhase) -> Option<u64> {
+    match ph {
+        .Connecting { torrent_idx } => .Some(torrent_idx),
+        .AwaitIncomingHandshake => .None,
+        .AwaitOutgoingHandshake { torrent_idx } => .Some(torrent_idx),
+        .Active { torrent_idx } => .Some(torrent_idx),
+    }
+}
+
+pub fn PeerPhase.belongs_to(ph: PeerPhase, tidx: u64) -> bool {
+    match ph {
+        .Connecting { torrent_idx } => torrent_idx == tidx,
+        .AwaitIncomingHandshake => false,
+        .AwaitOutgoingHandshake { torrent_idx } => torrent_idx == tidx,
+        .Active { torrent_idx } => torrent_idx == tidx,
+    }
+}
+
+pub fn PeerPhase.is_active_for(ph: PeerPhase, tidx: u64) -> bool {
+    match ph {
+        .Active { torrent_idx } => torrent_idx == tidx,
+        _ => false,
+    }
+}
+
+pub fn PeerPhase.is_active(ph: PeerPhase) -> bool {
+    ph is .Active { .. }
+}
+
+pub fn PeerPhase.is_connecting(ph: PeerPhase) -> bool {
+    ph is .Connecting { .. }
+}
+
+pub fn PeerPhase.is_pre_handshake(ph: PeerPhase) -> bool {
+    match ph {
+        .Active { .. } => false,
+        _ => true,
+    }
+}
+
 @derive(Copy)
 pub struct InFlightReq {
     pub piece: u32
@@ -61,13 +120,10 @@ pub struct InFlightReq {
 pub struct Peer {
     pub alive: bool
     pub id: u64
-    pub torrent_idx: u64
+    pub phase: PeerPhase
     pub fd: i32
     pub ip: u32
     pub port: u16
-    pub incoming: bool
-    pub connecting: bool
-    pub handshake_done: bool
     pub ext_sent: bool
     pub supports_ext: bool
     pub supports_fast: bool
@@ -105,6 +161,9 @@ pub struct MetaDownload {
     pub got_count: u32
     pub got: Vec<bool>
     pub requested: Vec<bool>
+    pub req_at_ns: Vec<u64>
+    pub started_ns: u64
+    pub last_progress_ns: u64
     pub data: std.bytes.Bytes
 }
 
@@ -173,14 +232,20 @@ pub struct EngineSnapshot {
     pub started_ns: u64
 }
 
+@derive(Copy, Eq)
+pub enum WaitTarget {
+    Metadata
+    Piece { index: u32 }
+}
+
 pub linear struct PieceWaiter {
     pub info_hash: torr.sys.InfoHash
-    pub piece: u32 // std.u32.MAX means waiting for metadata resolution
+    pub target: WaitTarget
     pub wake: std.sync.Sink<bool>
 }
 
 pub fn release_waiter(move w: PieceWaiter) {
-    let PieceWaiter { info_hash: _, piece: _, wake } = move w
+    let PieceWaiter { info_hash: _, target: _, wake } = move w
     std.sync.Sink.release(move wake)
 }
 
@@ -224,6 +289,8 @@ pub struct Torrent {
     pub in_flight: Vec<InFlightPiece>
     pub next_bulk_piece: u32
     pub active_in_flight: u32
+    pub verifying_count: u32
+    pub pending_delete_files: bool
     pub urgent_pieces: Vec<u32>
     pub stream_cursor_piece: u32
     pub stream_file_first: u32
@@ -314,10 +381,19 @@ pub fn EngineHandle.release(move h: EngineHandle) {
     std.sync.Shared.release_mutex(move shared)
 }
 
-/// Wait until a specific piece is verified (or `piece == std.u32.MAX` for metadata resolution).
+/// Wait until metadata resolves for `info_hash`.
+pub fn EngineHandle.wait_for_metadata(h: EngineHandle, info_hash: torr.sys.InfoHash, timeout_ms: u64) -> bool {
+    h.wait_for_target(info_hash, WaitTarget.Metadata, timeout_ms)
+}
+
+/// Wait until a specific piece is verified.
 pub fn EngineHandle.wait_for_piece(h: EngineHandle, info_hash: torr.sys.InfoHash, piece: u32, timeout_ms: u64) -> bool {
+    h.wait_for_target(info_hash, WaitTarget.Piece { index: piece }, timeout_ms)
+}
+
+pub fn EngineHandle.wait_for_target(h: EngineHandle, info_hash: torr.sys.InfoHash, target: WaitTarget, timeout_ms: u64) -> bool {
     let already = std.sync.Shared.with_mutex(h.shared, { mut st =>
-        is_piece_ready_in_snapshot(st.snapshot, info_hash, piece)
+        is_target_ready_in_snapshot(st.snapshot, info_hash, target)
     })
     if already {
         return true
@@ -325,7 +401,7 @@ pub fn EngineHandle.wait_for_piece(h: EngineHandle, info_hash: torr.sys.InfoHash
     let ch = std.sync.Channel.new<bool>(1u64)
     defer std.sync.Channel.release(move ch)
     let sink = ch.sink()
-    match h.waiter_tx.send(PieceWaiter { info_hash, piece, wake: move sink }) {
+    match h.waiter_tx.send(PieceWaiter { info_hash, target, wake: move sink }) {
         .Ok(_) => h.waker.wake(),
         .Err(err) => match err {
             .Full(item) => release_waiter(move item),
@@ -335,25 +411,25 @@ pub fn EngineHandle.wait_for_piece(h: EngineHandle, info_hash: torr.sys.InfoHash
     match ch.recv_timeout(timeout_ms * 1_000_000u64) {
         .Ok(v) => v,
         .Err(_) => std.sync.Shared.with_mutex(h.shared, { mut st =>
-            is_piece_ready_in_snapshot(st.snapshot, info_hash, piece)
+            is_target_ready_in_snapshot(st.snapshot, info_hash, target)
         }),
     }
 }
 
-priv fn is_piece_ready_in_snapshot(snap: EngineSnapshot, info_hash: torr.sys.InfoHash, piece: u32) -> bool {
+priv fn is_target_ready_in_snapshot(snap: EngineSnapshot, info_hash: torr.sys.InfoHash, target: WaitTarget) -> bool {
     for i in 0u64..snap.torrents.len() {
         if snap.torrents[i].info_hash == info_hash {
-            if piece == std.u32.MAX {
-                return snap.torrents[i].num_pieces > 0u32
+            return match target {
+                .Metadata => snap.torrents[i].num_pieces > 0u32,
+                .Piece { index } => {
+                    if snap.torrents[i].finished {
+                        true
+                    } else {
+                        let p = index.to_u64()
+                        p < snap.torrents[i].have_pieces.len() && snap.torrents[i].have_pieces[p]
+                    }
+                },
             }
-            if snap.torrents[i].finished {
-                return true
-            }
-            let p = piece.to_u64()
-            if p < snap.torrents[i].have_pieces.len() {
-                return snap.torrents[i].have_pieces[p]
-            }
-            return false
         }
     }
     false
@@ -514,7 +590,7 @@ priv fn update_peer_poll(mut poll: std.sys.Poller, slot: u64, mut p: Peer, want_
     }
 }
 
-priv fn flush_peer_outbox(mut poll: std.sys.Poller, slot: u64, mut p: Peer) -> bool needs { std.sys.Poll, std.sys.Net } {
+priv fn flush_peer_outbox(mut poll: std.sys.Poller, slot: u64, mut p: Peer) -> bool needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if !p.alive || p.fd < 0i32 {
         return false
     }
@@ -557,39 +633,41 @@ priv fn flush_peer_outbox(mut poll: std.sys.Poller, slot: u64, mut p: Peer) -> b
     true
 }
 
-priv fn close_peer(mut r: Reactor, mut poll: std.sys.Poller, slot: u64) needs { std.sys.Poll, std.sys.Net } {
+priv fn close_peer(mut r: Reactor, mut poll: std.sys.Poller, slot: u64) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if slot >= r.peers.len() || !r.peers[slot].alive {
         return
     }
     let fd = r.peers[slot].fd
-    let tidx = r.peers[slot].torrent_idx
+    let tidx_opt = r.peers[slot].phase.torrent_idx_opt()
     let pid = r.peers[slot].id
-    // Release any in-flight block reservations held by this peer
-    if tidx < r.torrents.len() && r.torrents[tidx].alive {
-        for i in r.peers[slot].req_head..r.peers[slot].in_flight_reqs.len() {
-            let rq = r.peers[slot].in_flight_reqs[i]
-            let p_u64 = rq.piece.to_u64()
-            if p_u64 < r.torrents[tidx].in_flight_slot.len() {
-                let islot = r.torrents[tidx].in_flight_slot[p_u64]
-                if islot >= 0i32 {
-                    let iu = islot.to_u64()
-                    let blk = (rq.begin / torr.metainfo.BLOCK_LEN).to_u64()
-                    if blk < r.torrents[tidx].in_flight[iu].block_state.len() {
-                        if r.torrents[tidx].in_flight[iu].block_state[blk] == 1u8 {
-                            r.torrents[tidx].in_flight[iu].block_state[blk] = 0u8
-                            let b32 = blk.to_u32()
-                            if b32 < r.torrents[tidx].in_flight[iu].next_block {
-                                r.torrents[tidx].in_flight[iu].next_block = b32
+    // Release any in-flight block reservations held by this peer (never misattribute pre-handshake incoming peers!)
+    if tidx_opt is .Some(tidx) {
+        if tidx < r.torrents.len() && r.torrents[tidx].alive {
+            for i in r.peers[slot].req_head..r.peers[slot].in_flight_reqs.len() {
+                let rq = r.peers[slot].in_flight_reqs[i]
+                let p_u64 = rq.piece.to_u64()
+                if p_u64 < r.torrents[tidx].in_flight_slot.len() {
+                    let islot = r.torrents[tidx].in_flight_slot[p_u64]
+                    if islot >= 0i32 {
+                        let iu = islot.to_u64()
+                        let blk = (rq.begin / torr.metainfo.BLOCK_LEN).to_u64()
+                        if blk < r.torrents[tidx].in_flight[iu].block_state.len() {
+                            if r.torrents[tidx].in_flight[iu].block_state[blk] == BlockState.Requested {
+                                r.torrents[tidx].in_flight[iu].block_state[blk] = BlockState.Missing
+                                let b32 = blk.to_u32()
+                                if b32 < r.torrents[tidx].in_flight[iu].next_block {
+                                    r.torrents[tidx].in_flight[iu].next_block = b32
+                                }
                             }
                         }
-                    }
-                    if r.torrents[tidx].in_flight[iu].owner_peer == pid {
-                        r.torrents[tidx].in_flight[iu].owner_peer = 0u64
+                        if r.torrents[tidx].in_flight[iu].owner_peer == pid {
+                            r.torrents[tidx].in_flight[iu].owner_peer = 0u64
+                        }
                     }
                 }
             }
+            r.torrents[tidx].dead_peers += 1u32
         }
-        r.torrents[tidx].dead_peers += 1u32
     }
     if fd >= 0i32 {
         std.sys.Poll.deregister(mut poll, fd) ?? ()
@@ -597,6 +675,7 @@ priv fn close_peer(mut r: Reactor, mut poll: std.sys.Poller, slot: u64) needs { 
         std.sys.Net.close_quiet(move f)
     }
     r.peers[slot].alive = false
+    r.peers[slot].phase = PeerPhase.AwaitIncomingHandshake
     r.peers[slot].fd = -1i32
     r.peers[slot].in_flight_reqs.clear()
     r.peers[slot].req_head = 0u64
@@ -628,7 +707,7 @@ priv fn dial_peer(mut r: Reactor, mut poll: std.sys.Poller, tidx: u64, cp: torr.
     for i in 0u64..r.peers.len() {
         if r.peers[i].alive {
             active_total += 1u64
-            if r.peers[i].torrent_idx == tidx {
+            if r.peers[i].phase.belongs_to(tidx) {
                 active_for_t += 1u64
             }
         }
@@ -660,13 +739,10 @@ priv fn dial_peer(mut r: Reactor, mut poll: std.sys.Poller, tidx: u64, cp: torr.
     let p = Peer {
         alive: true,
         id: pid,
-        torrent_idx: tidx,
+        phase: if connecting { PeerPhase.Connecting { torrent_idx: tidx } } else { PeerPhase.AwaitOutgoingHandshake { torrent_idx: tidx } },
         fd,
         ip: cp.ip,
         port: cp.port,
-        incoming: false,
-        connecting,
-        handshake_done: false,
         ext_sent: false,
         supports_ext: false,
         supports_fast: false,
@@ -730,13 +806,10 @@ priv fn alloc_peer_slot(mut r: Reactor) -> u64 {
     r.peers.push(Peer {
         alive: false,
         id: 0u64,
-        torrent_idx: 0u64,
+        phase: PeerPhase.AwaitIncomingHandshake,
         fd: -1i32,
         ip: 0u32,
         port: 0u16,
-        incoming: false,
-        connecting: false,
-        handshake_done: false,
         ext_sent: false,
         supports_ext: false,
         supports_fast: false,
@@ -780,7 +853,7 @@ priv fn effective_window(r: Reactor, tidx: u64, slot: u64) -> u64 {
     // Count unchoked live peers for this torrent
     let unchoked: u64 = 0u64
     for i in 0u64..r.peers.len() {
-        if r.peers[i].alive && r.peers[i].torrent_idx == tidx && r.peers[i].handshake_done && !r.peers[i].peer_choking {
+        if r.peers[i].alive && r.peers[i].phase.is_active_for(tidx) && !r.peers[i].peer_choking {
             unchoked += 1u64
         }
     }
@@ -835,12 +908,12 @@ priv fn ensure_in_flight(mut r: Reactor, tidx: u64, piece: u32, owner_peer: u64)
             let nb = nblocks.to_u64()
             if r.torrents[tidx].in_flight[i].block_state.len() == nb {
                 for j in 0u64..nb {
-                    r.torrents[tidx].in_flight[i].block_state[j] = 0u8
+                    r.torrents[tidx].in_flight[i].block_state[j] = BlockState.Missing
                     r.torrents[tidx].in_flight[i].block_req_ns[j] = 0u64
                     r.torrents[tidx].in_flight[i].block_hedges[j] = 0u8
                 }
             } else {
-                r.torrents[tidx].in_flight[i].block_state = Vec.filled<u8>(nb, 0u8)
+                r.torrents[tidx].in_flight[i].block_state = Vec.filled<BlockState>(nb, BlockState.Missing)
                 r.torrents[tidx].in_flight[i].block_req_ns = Vec.filled<u64>(nb, 0u64)
                 r.torrents[tidx].in_flight[i].block_hedges = Vec.filled<u8>(nb, 0u8)
             }
@@ -860,7 +933,7 @@ priv fn ensure_in_flight(mut r: Reactor, tidx: u64, piece: u32, owner_peer: u64)
                 piece,
                 piece_len: plen,
                 num_blocks: nblocks,
-                block_state: Vec.filled<u8>(nblocks.to_u64(), 0u8),
+                block_state: Vec.filled<BlockState>(nblocks.to_u64(), BlockState.Missing),
                 block_req_ns: Vec.filled<u64>(nblocks.to_u64(), 0u64),
                 block_hedges: Vec.filled<u8>(nblocks.to_u64(), 0u8),
                 next_block: 0u32,
@@ -920,16 +993,16 @@ priv fn request_blocks_from_piece(
     let nblocks = r.torrents[tidx].in_flight[islot].num_blocks
     let issued: u64 = 0u64
 
-    // First pass: start from `next_block` cursor (O(1) amortized!) for unrequested blocks (state == 0)
+    // First pass: start from `next_block` cursor (O(1) amortized!) for unrequested blocks
     let start_b = r.torrents[tidx].in_flight[islot].next_block
     let b = start_b
     while b < nblocks && issued < budget {
         let bu = b.to_u64()
-        if r.torrents[tidx].in_flight[islot].block_state[bu] == 0u8 {
+        if r.torrents[tidx].in_flight[islot].block_state[bu] == BlockState.Missing {
             let begin = b * torr.metainfo.BLOCK_LEN
             let rem = piece_len - begin
             let blen = if rem < torr.metainfo.BLOCK_LEN { rem } else { torr.metainfo.BLOCK_LEN }
-            r.torrents[tidx].in_flight[islot].block_state[bu] = 1u8
+            r.torrents[tidx].in_flight[islot].block_state[bu] = BlockState.Requested
             r.torrents[tidx].in_flight[islot].block_req_ns[bu] = now_ns
             r.torrents[tidx].in_flight[islot].block_hedges[bu] = 0u8
             torr.wire.write_request(mut r.peers[slot].outbox, piece, begin, blen)
@@ -948,11 +1021,11 @@ priv fn request_blocks_from_piece(
                 break
             }
             let bu = wb.to_u64()
-            if r.torrents[tidx].in_flight[islot].block_state[bu] == 0u8 {
+            if r.torrents[tidx].in_flight[islot].block_state[bu] == BlockState.Missing {
                 let begin = wb * torr.metainfo.BLOCK_LEN
                 let rem = piece_len - begin
                 let blen = if rem < torr.metainfo.BLOCK_LEN { rem } else { torr.metainfo.BLOCK_LEN }
-                r.torrents[tidx].in_flight[islot].block_state[bu] = 1u8
+                r.torrents[tidx].in_flight[islot].block_state[bu] = BlockState.Requested
                 r.torrents[tidx].in_flight[islot].block_req_ns[bu] = now_ns
                 r.torrents[tidx].in_flight[islot].block_hedges[bu] = 0u8
                 torr.wire.write_request(mut r.peers[slot].outbox, piece, begin, blen)
@@ -969,7 +1042,7 @@ priv fn request_blocks_from_piece(
         for hb in 0u32..nblocks {
             if overdue_sent >= overdue_cap { break }
             let bu = hb.to_u64()
-            if r.torrents[tidx].in_flight[islot].block_state[bu] == 1u8 {
+            if r.torrents[tidx].in_flight[islot].block_state[bu] == BlockState.Requested {
                 let hedges = r.torrents[tidx].in_flight[islot].block_hedges[bu]
                 if hedges >= 3u8 { continue }
                 let wait_ns = 400_000_000u64 << hedges.to_u64()
@@ -1000,7 +1073,7 @@ priv fn request_blocks_from_piece(
                 break
             }
             let bu = hb.to_u64()
-            if r.torrents[tidx].in_flight[islot].block_state[bu] == 1u8 {
+            if r.torrents[tidx].in_flight[islot].block_state[bu] == BlockState.Requested {
                 let begin = hb * torr.metainfo.BLOCK_LEN
                 if !peer_has_in_flight(r.peers[slot], piece, begin) {
                     let rem = piece_len - begin
@@ -1019,7 +1092,7 @@ priv fn request_blocks_from_piece(
 
 /// Fill peer `slot`'s request pipeline up to `effective_window`.
 priv fn fill_peer_requests(mut r: Reactor, tidx: u64, slot: u64, now_ns: u64) {
-    if !r.peers[slot].alive || !r.peers[slot].handshake_done || r.peers[slot].peer_choking {
+    if !r.peers[slot].alive || !r.peers[slot].phase.is_active_for(tidx) || r.peers[slot].peer_choking {
         return
     }
     if tidx >= r.torrents.len() || !r.torrents[tidx].alive || r.torrents[tidx].paused || r.torrents[tidx].finished {
@@ -1192,12 +1265,12 @@ priv fn fill_peer_requests(mut r: Reactor, tidx: u64, slot: u64, now_ns: u64) {
 }
 
 /// Preempt non-urgent in-flight requests on all peers of torrent `tidx` with BitTorrent `Cancel`.
-priv fn preempt_for_urgent(mut r: Reactor, mut poll: std.sys.Poller, tidx: u64, now_ns: u64) needs { std.sys.Poll, std.sys.Net } {
+priv fn preempt_for_urgent(mut r: Reactor, mut poll: std.sys.Poller, tidx: u64, now_ns: u64) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if tidx >= r.torrents.len() || !r.torrents[tidx].alive || r.torrents[tidx].urgent_pieces.is_empty() {
         return
     }
     for s in 0u64..r.peers.len() {
-        if !r.peers[s].alive || r.peers[s].torrent_idx != tidx || !r.peers[s].handshake_done {
+        if !r.peers[s].alive || !r.peers[s].phase.is_active_for(tidx) {
             continue
         }
         let kept: Vec<InFlightReq> = Vec.with_capacity(peer_in_flight_len(r.peers[s]))
@@ -1215,8 +1288,8 @@ priv fn preempt_for_urgent(mut r: Reactor, mut poll: std.sys.Poller, tidx: u64, 
                         let iu = islot.to_u64()
                         let blk = (rq.begin / torr.metainfo.BLOCK_LEN).to_u64()
                         if blk < r.torrents[tidx].in_flight[iu].block_state.len() {
-                            if r.torrents[tidx].in_flight[iu].block_state[blk] == 1u8 {
-                                r.torrents[tidx].in_flight[iu].block_state[blk] = 0u8
+                            if r.torrents[tidx].in_flight[iu].block_state[blk] == BlockState.Requested {
+                                r.torrents[tidx].in_flight[iu].block_state[blk] = BlockState.Missing
                                 let b32 = blk.to_u32()
                                 if b32 < r.torrents[tidx].in_flight[iu].next_block {
                                     r.torrents[tidx].in_flight[iu].next_block = b32
@@ -1246,7 +1319,7 @@ priv fn submit_piece_for_verify(
 ) {
     let piece = r.torrents[tidx].in_flight[islot].piece
     let piece_len = r.torrents[tidx].in_flight[islot].piece_len
-    let (expected_hash, single_part, part0, extra_parts, has_padding) = match r.torrents[tidx].meta {
+    let (expected_hash, single_part, part0, extra_parts) = match r.torrents[tidx].meta {
         .Some(m) => {
             let base = piece.to_u64() * 20u64
             let h: [u8; 20] = [0u8; 20]
@@ -1265,7 +1338,7 @@ priv fn submit_piece_for_verify(
                     piece_offset: 0u32,
                     len: piece_len,
                 }
-                (h, true, p0, Vec.new<torr.storage.WritePart>(), false)
+                (h, true, p0, Vec.new<torr.storage.WritePart>())
             } else {
                 let pparts = m.piece_parts(piece)
                 let wparts: Vec<torr.storage.WritePart> = Vec.with_capacity(pparts.len())
@@ -1292,7 +1365,7 @@ priv fn submit_piece_for_verify(
                     m.zero_padding(piece, mut r.torrents[tidx].in_flight[islot].buf.slice_mut(0u64, piece_len.to_u64()))
                 }
                 let dummy = torr.storage.WritePart { raw_fd: -1i32, file_offset: 0u64, piece_offset: 0u32, len: 0u32 }
-                (h, false, dummy, move wparts, pad)
+                (h, false, dummy, move wparts)
             }
         },
         .None => return,
@@ -1319,9 +1392,53 @@ priv fn submit_piece_for_verify(
         first_contributor: fc,
         multi_contributor: mc,
         contributors: move contribs,
-        has_padding,
     }
-    let _ = verify_tx.send(move job)
+    match verify_tx.send(move job) {
+        .Ok(_) => {
+            r.torrents[tidx].verifying_count += 1u32
+        },
+        .Err(_) => {
+            r.torrents[tidx].in_flight[islot].verifying = false
+        },
+    }
+}
+
+priv fn finalize_removed_torrent_disk(mut r: Reactor, tidx: u64) needs { std.sys.Fs, std.os.Libc, torr.sys.OsExt } {
+    let taken_d = std.mem.replace(mut r.torrents[tidx].disk, .None)
+    let folder = match taken_d {
+        .Some(d) => {
+            let f = d.folder.clone()
+            torr.storage.close_torrent_disk(mut d)
+            f
+        },
+        .None => "",
+    }
+    let do_del = r.torrents[tidx].pending_delete_files
+    r.torrents[tidx].pending_delete_files = false
+    if do_del && !folder.is_empty() {
+        if !torr.sys.trash_path(folder) {
+            let _ = try { std.sys.Fs.remove_tree(folder)?; true } catch { _ => false }
+        }
+    }
+    r.torrents[tidx].meta = .None
+}
+
+priv fn wake_waiters_for_torrent(mut waiters: Vec<PieceWaiter>, info_hash: torr.sys.InfoHash) {
+    let keep = Vec.new_linear<PieceWaiter>()
+    while !waiters.is_empty() {
+        let w = try { waiters.pop_linear()? } catch { _ => break }
+        if w.info_hash == info_hash {
+            let PieceWaiter { info_hash: _, target: _, wake } = move w
+            let _ = wake.try_send(false)
+            std.sync.Sink.release(move wake)
+        } else {
+            keep.push_linear(move w)
+        }
+    }
+    let old = std.mem.replace(mut waiters, move keep)
+    Vec.drain_with(move old, { move item =>
+        release_waiter(move item)
+    })
 }
 
 priv fn persist_torrent(r: Reactor, tidx: u64, write_info: bool) needs { std.sys.Fs } {
@@ -1374,16 +1491,27 @@ priv fn on_verify_done(
     mut waiters: Vec<PieceWaiter>,
     shared: std.sync.Shared<std.sync.Mutex<SharedState>>,
     now_ns: u64,
-) needs { std.sys.Fs, std.sys.Poll, std.sys.Net, torr.sys.OsExt } {
+) needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc, torr.sys.OsExt } {
     recycle_piece_buf(mut r, move done.buf)
     let tidx_opt: Option<u64> = .None
     for i in 0u64..r.torrents.len() {
-        if r.torrents[i].alive && r.torrents[i].id == done.torrent_id {
+        if r.torrents[i].id == done.torrent_id {
             tidx_opt = .Some(i)
             break
         }
     }
     let .Some(tidx) = tidx_opt else { return }
+    if r.torrents[tidx].verifying_count > 0u32 {
+        r.torrents[tidx].verifying_count -= 1u32
+    }
+    // Deferred disk close for torrents removed while SHA-1/pwrite jobs were still in flight!
+    if !r.torrents[tidx].alive {
+        if r.torrents[tidx].verifying_count == 0u32 {
+            finalize_removed_torrent_disk(mut r, tidx)
+            trim_idle_piece_bufs(mut r)
+        }
+        return
+    }
     let pu = done.piece.to_u64()
     if pu >= r.torrents[tidx].have_pieces.len() {
         return
@@ -1440,11 +1568,11 @@ priv fn on_verify_done(
                 }
             }
             // Immediately wake any HTTP stream reader waiting on this piece!
-            notify_piece_waiters(r, mut waiters, shared, r.torrents[tidx].info_hash, done.piece)
+            notify_piece_waiters(r, mut waiters, shared, r.torrents[tidx].info_hash, WaitTarget.Piece { index: done.piece })
             // Refill any peer that paused due to the bounded in-flight piece budget
             if !r.torrents[tidx].finished {
                 for s in 0u64..r.peers.len() {
-                    if r.peers[s].alive && r.peers[s].torrent_idx == tidx && r.peers[s].handshake_done && !r.peers[s].peer_choking && peer_in_flight_len(r.peers[s]) < 32u64 {
+                    if r.peers[s].alive && r.peers[s].phase.is_active_for(tidx) && !r.peers[s].peer_choking && peer_in_flight_len(r.peers[s]) < 32u64 {
                         fill_peer_requests(mut r, tidx, s, now_ns)
                         if !flush_peer_outbox(mut poll, s, mut r.peers[s]) {
                             close_peer(mut r, mut poll, s)
@@ -1456,8 +1584,12 @@ priv fn on_verify_done(
     } else if !done.write_ok {
         r.torrents[tidx].paused = true
         r.torrents[tidx].error = .Some("disk write failed (check free space)")
+        wake_waiters_for_torrent(mut waiters, r.torrents[tidx].info_hash)
     } else {
-        // Corrupt piece SHA-1 mismatch -> parole-mode anti-poisoning!
+        // Corrupt piece SHA-1 mismatch -> parole-mode anti-poisoning & rewind bulk cursor!
+        if done.piece < r.torrents[tidx].next_bulk_piece {
+            r.torrents[tidx].next_bulk_piece = done.piece
+        }
         if !done.multi_contributor && done.first_contributor != 0u64 {
             let bad_pid = done.first_contributor
             for s in 0u64..r.peers.len() {
@@ -1482,7 +1614,7 @@ priv fn on_verify_done(
         }
         // Re-schedule immediately across live peers
         for s in 0u64..r.peers.len() {
-            if r.peers[s].alive && r.peers[s].torrent_idx == tidx && !r.peers[s].peer_choking {
+            if r.peers[s].alive && r.peers[s].phase.is_active_for(tidx) && !r.peers[s].peer_choking {
                 fill_peer_requests(mut r, tidx, s, now_ns)
                 if !flush_peer_outbox(mut poll, s, mut r.peers[s]) {
                     close_peer(mut r, mut poll, s)
@@ -1497,7 +1629,7 @@ priv fn notify_piece_waiters(
     mut waiters: Vec<PieceWaiter>,
     shared: std.sync.Shared<std.sync.Mutex<SharedState>>,
     info_hash: torr.sys.InfoHash,
-    piece: u32,
+    ready_target: WaitTarget,
 ) {
     let tidx_opt = find_torrent_by_hash(r, info_hash)
     let .Some(tidx) = tidx_opt else { return }
@@ -1527,8 +1659,9 @@ priv fn notify_piece_waiters(
     let keep = Vec.new_linear<PieceWaiter>()
     while !waiters.is_empty() {
         let w = try { waiters.pop_linear()? } catch { _ => break }
-        if w.info_hash == info_hash && (w.piece == piece || t_fin || (piece == std.u32.MAX && w.piece == std.u32.MAX)) {
-            let PieceWaiter { info_hash: _, piece: _, wake } = move w
+        let matched = w.info_hash == info_hash && (w.target == ready_target || (t_fin && !(w.target is .Metadata)))
+        if matched {
+            let PieceWaiter { info_hash: _, target: _, wake } = move w
             let _ = wake.try_send(true)
             std.sync.Sink.release(move wake)
         } else {
@@ -1636,11 +1769,11 @@ priv fn attach_metadata_ex(
     persist_torrent(r, tidx, true)
 
     publish_snapshot(mut r, shared, now_ns)
-    notify_piece_waiters(r, mut waiters, shared, r.torrents[tidx].info_hash, std.u32.MAX)
+    notify_piece_waiters(r, mut waiters, shared, r.torrents[tidx].info_hash, WaitTarget.Metadata)
 
     // Immediately kick every already-connected peer!
     for s in 0u64..r.peers.len() {
-        if !r.peers[s].alive || r.peers[s].torrent_idx != tidx || !r.peers[s].handshake_done {
+        if !r.peers[s].alive || !r.peers[s].phase.is_active_for(tidx) {
             continue
         }
         if !r.peers[s].am_interested && !r.torrents[tidx].finished && peer_has_any_needed(r.peers[s], r.torrents[tidx]) {
@@ -1654,6 +1787,49 @@ priv fn attach_metadata_ex(
     }
 }
 
+/// Validate that an incoming BEP 3 `MSG_PIECE` block is strictly aligned to a 16 KiB block
+/// boundary and matches the exact expected byte length for that block in the piece.
+pub fn is_valid_piece_block(piece_len: u64, begin: u32, block_len: u64) -> bool {
+    let bu = begin.to_u64()
+    if (begin % torr.metainfo.BLOCK_LEN) != 0u32 || bu >= piece_len {
+        return false
+    }
+    let expected = std.num.min(torr.metainfo.BLOCK_LEN.to_u64(), piece_len - bu)
+    block_len == expected
+}
+
+priv fn send_post_handshake(mut r: Reactor, tidx: u64, slot: u64, supports_ext: bool, supports_fast: bool) {
+    if supports_ext && !r.peers[slot].ext_sent {
+        let msz: Option<u64> = match r.torrents[tidx].meta {
+            .Some(m) => .Some(m.raw_info.len()),
+            .None => .None,
+        }
+        torr.wire.write_ext_handshake(mut r.peers[slot].outbox, msz, 512u32)
+        r.peers[slot].ext_sent = true
+    }
+    // Send Bitfield / HaveAll / HaveNone + Unchoke
+    if r.torrents[tidx].meta.is_some() {
+        let hc = r.torrents[tidx].have_count
+        let np = r.torrents[tidx].have_pieces.len().to_u32()
+        if supports_fast && hc == np && np > 0u32 {
+            torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_HAVE_ALL)
+        } else if supports_fast && hc == 0u32 {
+            torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_HAVE_NONE)
+        } else if hc > 0u32 {
+            let bf_len = ((np + 7u32) / 8u32).to_u64()
+            let bf = Vec.filled<u8>(bf_len, 0u8)
+            for p in 0u32..np {
+                if r.torrents[tidx].have_pieces[p.to_u64()] {
+                    bf[(p / 8u32).to_u64()] = bf[(p / 8u32).to_u64()] | (128u8 >> (p % 8u32).to_u8())
+                }
+            }
+            torr.wire.write_bitfield(mut r.peers[slot].outbox, bf)
+        }
+    }
+    torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_UNCHOKE)
+    r.peers[slot].am_choking = false
+}
+
 /// Process all complete wire frames sitting in `r.peers[slot].inbox` with zero per-message `consume`.
 priv fn process_peer_inbox(
     mut r: Reactor,
@@ -1664,68 +1840,57 @@ priv fn process_peer_inbox(
     shared: std.sync.Shared<std.sync.Mutex<SharedState>>,
     now_ns: u64,
 ) -> bool needs { std.sys.Fs, std.sys.Poll, std.sys.Net, std.os.Libc, torr.sys.OsExt } {
-    let tidx = r.peers[slot].torrent_idx
-    if tidx >= r.torrents.len() || !r.torrents[tidx].alive {
-        return false
-    }
     let pos: u64 = r.peers[slot].inbox_pos
     let n = r.peers[slot].inbox.len()
 
-    // 1. Parse 68-byte BitTorrent handshake if not yet completed
-    if !r.peers[slot].handshake_done {
-        if sat_sub(n, pos) < torr.wire.HANDSHAKE_LEN {
-            return true
-        }
-        let .Some(hs) = torr.wire.parse_handshake(r.peers[slot].inbox.view_range(pos, pos + torr.wire.HANDSHAKE_LEN)) else {
-            return false
-        }
-        if r.peers[slot].incoming {
-            // Match incoming connection to a live torrent by info_hash
+    // 1. Resolve peer phase and complete 68-byte BitTorrent handshake BEFORE checking `torrent_idx`!
+    //    This ensures incoming peers are matched by `hs.info_hash` even if torrent 0 was removed.
+    let tidx: u64 = match r.peers[slot].phase {
+        .Connecting { .. } => return true,
+        .AwaitIncomingHandshake => {
+            if sat_sub(n, pos) < torr.wire.HANDSHAKE_LEN {
+                return true
+            }
+            let .Some(hs) = torr.wire.parse_handshake(r.peers[slot].inbox.view_range(pos, pos + torr.wire.HANDSHAKE_LEN)) else {
+                return false
+            }
             let .Some(matched) = find_torrent_by_hash(r, hs.info_hash) else {
                 return false
             }
-            r.peers[slot].torrent_idx = matched
-            tidx = matched
             torr.wire.write_handshake(mut r.peers[slot].outbox, hs.info_hash, r.peer_id)
-        } else {
-            if hs.info_hash != r.torrents[tidx].info_hash {
+            r.peers[slot].phase = PeerPhase.Active { torrent_idx: matched }
+            r.peers[slot].supports_ext = hs.supports_ext
+            r.peers[slot].supports_fast = hs.supports_fast
+            pos += torr.wire.HANDSHAKE_LEN
+            send_post_handshake(mut r, matched, slot, hs.supports_ext, hs.supports_fast)
+            matched
+        },
+        .AwaitOutgoingHandshake { torrent_idx } => {
+            if torrent_idx >= r.torrents.len() || !r.torrents[torrent_idx].alive {
                 return false
             }
-        }
-        r.peers[slot].handshake_done = true
-        r.peers[slot].supports_ext = hs.supports_ext
-        r.peers[slot].supports_fast = hs.supports_fast
-        pos += torr.wire.HANDSHAKE_LEN
-
-        if hs.supports_ext && !r.peers[slot].ext_sent {
-            let msz: Option<u64> = match r.torrents[tidx].meta {
-                .Some(m) => .Some(m.raw_info.len()),
-                .None => .None,
+            if sat_sub(n, pos) < torr.wire.HANDSHAKE_LEN {
+                return true
             }
-            torr.wire.write_ext_handshake(mut r.peers[slot].outbox, msz, 512u32)
-            r.peers[slot].ext_sent = true
-        }
-        // Send Bitfield / HaveAll / HaveNone + Unchoke
-        if r.torrents[tidx].meta.is_some() {
-            let hc = r.torrents[tidx].have_count
-            let np = r.torrents[tidx].have_pieces.len().to_u32()
-            if hs.supports_fast && hc == np && np > 0u32 {
-                torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_HAVE_ALL)
-            } else if hs.supports_fast && hc == 0u32 {
-                torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_HAVE_NONE)
-            } else if hc > 0u32 {
-                let bf_len = ((np + 7u32) / 8u32).to_u64()
-                let bf = Vec.filled<u8>(bf_len, 0u8)
-                for p in 0u32..np {
-                    if r.torrents[tidx].have_pieces[p.to_u64()] {
-                        bf[(p / 8u32).to_u64()] = bf[(p / 8u32).to_u64()] | (128u8 >> (p % 8u32).to_u8())
-                    }
-                }
-                torr.wire.write_bitfield(mut r.peers[slot].outbox, bf)
+            let .Some(hs) = torr.wire.parse_handshake(r.peers[slot].inbox.view_range(pos, pos + torr.wire.HANDSHAKE_LEN)) else {
+                return false
             }
-        }
-        torr.wire.write_simple(mut r.peers[slot].outbox, torr.wire.MSG_UNCHOKE)
-        r.peers[slot].am_choking = false
+            if hs.info_hash != r.torrents[torrent_idx].info_hash {
+                return false
+            }
+            r.peers[slot].phase = PeerPhase.Active { torrent_idx }
+            r.peers[slot].supports_ext = hs.supports_ext
+            r.peers[slot].supports_fast = hs.supports_fast
+            pos += torr.wire.HANDSHAKE_LEN
+            send_post_handshake(mut r, torrent_idx, slot, hs.supports_ext, hs.supports_fast)
+            torrent_idx
+        },
+        .Active { torrent_idx } => {
+            if torrent_idx >= r.torrents.len() || !r.torrents[torrent_idx].alive {
+                return false
+            }
+            torrent_idx
+        },
     }
 
     // 2. Parse length-prefixed BEP 3 messages in one zero-copy pass
@@ -1793,17 +1958,17 @@ priv fn process_peer_inbox(
                     let iu = islot.to_u64()
                     let blk = (begin / torr.metainfo.BLOCK_LEN).to_u64()
                     if !r.torrents[tidx].in_flight[iu].verifying && blk < r.torrents[tidx].in_flight[iu].block_state.len() {
-                        if r.torrents[tidx].in_flight[iu].block_state[blk] != 2u8 {
+                        if r.torrents[tidx].in_flight[iu].block_state[blk] != BlockState.Received {
                             let bu = begin.to_u64()
                             let plen_u = r.torrents[tidx].in_flight[iu].piece_len.to_u64()
-                            if bu + block_len <= plen_u {
+                            if is_valid_piece_block(plen_u, begin, block_len) {
                                 r.torrents[tidx].in_flight[iu].buf.copy_from_slice(
                                     bu,
                                     r.peers[slot].inbox.view_range(block_off, block_off + block_len),
                                     0u64,
                                     block_len,
                                 )
-                                r.torrents[tidx].in_flight[iu].block_state[blk] = 2u8
+                                r.torrents[tidx].in_flight[iu].block_state[blk] = BlockState.Received
                                 let pid = r.peers[slot].id
                                 let fc = r.torrents[tidx].in_flight[iu].first_contributor
                                 if fc == 0u64 {
@@ -1841,8 +2006,8 @@ priv fn process_peer_inbox(
                     if islot >= 0i32 {
                         let iu = islot.to_u64()
                         let blk = (rq.begin / torr.metainfo.BLOCK_LEN).to_u64()
-                        if blk < r.torrents[tidx].in_flight[iu].block_state.len() && r.torrents[tidx].in_flight[iu].block_state[blk] == 1u8 {
-                            r.torrents[tidx].in_flight[iu].block_state[blk] = 0u8
+                        if blk < r.torrents[tidx].in_flight[iu].block_state.len() && r.torrents[tidx].in_flight[iu].block_state[blk] == BlockState.Requested {
+                            r.torrents[tidx].in_flight[iu].block_state[blk] = BlockState.Missing
                             let b32 = blk.to_u32()
                             if b32 < r.torrents[tidx].in_flight[iu].next_block {
                                 r.torrents[tidx].in_flight[iu].next_block = b32
@@ -1906,8 +2071,8 @@ priv fn process_peer_inbox(
                     if islot >= 0i32 {
                         let iu = islot.to_u64()
                         let blk = (begin / torr.metainfo.BLOCK_LEN).to_u64()
-                        if blk < r.torrents[tidx].in_flight[iu].block_state.len() && r.torrents[tidx].in_flight[iu].block_state[blk] == 1u8 {
-                            r.torrents[tidx].in_flight[iu].block_state[blk] = 0u8
+                        if blk < r.torrents[tidx].in_flight[iu].block_state.len() && r.torrents[tidx].in_flight[iu].block_state[blk] == BlockState.Requested {
+                            r.torrents[tidx].in_flight[iu].block_state[blk] = BlockState.Missing
                             let b32 = blk.to_u32()
                             if b32 < r.torrents[tidx].in_flight[iu].next_block {
                                 r.torrents[tidx].in_flight[iu].next_block = b32
@@ -1940,50 +2105,68 @@ priv fn process_peer_inbox(
                         }
                         // If we still need metadata for this magnet, immediately pipeline ALL metadata pieces!
                         if r.torrents[tidx].meta.is_none() && info.ut_metadata_id > 0u8 && info.metadata_size > 0u64 {
-                            start_or_request_metadata(mut r, tidx, slot, info.ut_metadata_id, info.metadata_size)
+                            start_or_request_metadata(mut r, tidx, slot, info.ut_metadata_id, info.metadata_size, now_ns)
                         }
                     }
                 } else if ext_id == torr.wire.OUR_UT_METADATA_ID {
                     if torr.wire.parse_ut_metadata(ext_payload) is .Some(um) {
-                        if um.msg_type == 0u8 {
-                            // Peer is requesting our metadata piece
-                            if r.torrents[tidx].meta is .Some(m) && r.peers[slot].peer_ut_meta_id > 0u8 {
-                                let off = um.piece.to_u64() * torr.wire.METADATA_PIECE_SIZE
-                                if off < m.raw_info.len() {
-                                    let end = std.num.min(off + torr.wire.METADATA_PIECE_SIZE, m.raw_info.len())
-                                    torr.wire.write_ut_metadata_data(
-                                        mut r.peers[slot].outbox,
-                                        r.peers[slot].peer_ut_meta_id,
-                                        um.piece,
-                                        m.raw_info.len(),
-                                        m.raw_info[off..end],
-                                    )
-                                } else {
-                                    torr.wire.write_ut_metadata_reject(mut r.peers[slot].outbox, r.peers[slot].peer_ut_meta_id, um.piece)
-                                }
-                            }
-                        } else if um.msg_type == 1u8 && r.torrents[tidx].meta.is_none() {
-                            // Metadata data piece received!
-                            let chunk = ext_payload[um.data_offset..ext_payload.len()]
-                            let completed_raw = accept_metadata_piece(mut r, tidx, um.piece, um.total_size, chunk)
-                            if completed_raw is .Some(raw_info) {
-                                let trackers = r.torrents[tidx].trackers.clone()
-                                let parsed: Option<torr.metainfo.Metainfo> = try {
-                                    Option<torr.metainfo.Metainfo>.Some(torr.metainfo.parse_info_dict(move raw_info, move trackers)?)
-                                } catch {
-                                    _ => Option<torr.metainfo.Metainfo>.None,
-                                }
-                                if parsed is .Some(meta) {
-                                    if meta.info_hash == r.torrents[tidx].info_hash {
-                                        attach_metadata(mut r, mut poll, tidx, move meta, mut waiters, shared, now_ns)
+                        match um.msg_type {
+                            .Request => {
+                                // Peer is requesting our metadata piece
+                                if r.torrents[tidx].meta is .Some(m) && r.peers[slot].peer_ut_meta_id > 0u8 {
+                                    let off = um.piece.to_u64() * torr.wire.METADATA_PIECE_SIZE
+                                    if off < m.raw_info.len() {
+                                        let end = std.num.min(off + torr.wire.METADATA_PIECE_SIZE, m.raw_info.len())
+                                        torr.wire.write_ut_metadata_data(
+                                            mut r.peers[slot].outbox,
+                                            r.peers[slot].peer_ut_meta_id,
+                                            um.piece,
+                                            m.raw_info.len(),
+                                            m.raw_info[off..end],
+                                        )
                                     } else {
-                                        // Bad metadata hash -> reset and retry
-                                        r.torrents[tidx].meta_dl = .None
+                                        torr.wire.write_ut_metadata_reject(mut r.peers[slot].outbox, r.peers[slot].peer_ut_meta_id, um.piece)
                                     }
-                                } else {
-                                    r.torrents[tidx].meta_dl = .None
                                 }
-                            }
+                            },
+                            .Data => {
+                                if r.torrents[tidx].meta.is_none() {
+                                    // Metadata data piece received!
+                                    let chunk = ext_payload[um.data_offset..ext_payload.len()]
+                                    let completed_raw = accept_metadata_piece(mut r, tidx, um.piece, um.total_size, chunk, now_ns)
+                                    if completed_raw is .Some(raw_info) {
+                                        let trackers = r.torrents[tidx].trackers.clone()
+                                        let parsed: Option<torr.metainfo.Metainfo> = try {
+                                            Option<torr.metainfo.Metainfo>.Some(torr.metainfo.parse_info_dict(move raw_info, move trackers)?)
+                                        } catch {
+                                            _ => Option<torr.metainfo.Metainfo>.None,
+                                        }
+                                        if parsed is .Some(meta) {
+                                            if meta.info_hash == r.torrents[tidx].info_hash {
+                                                attach_metadata(mut r, mut poll, tidx, move meta, mut waiters, shared, now_ns)
+                                            } else {
+                                                // Bad metadata hash -> reset and retry
+                                                r.torrents[tidx].meta_dl = .None
+                                            }
+                                        } else {
+                                            r.torrents[tidx].meta_dl = .None
+                                        }
+                                    }
+                                }
+                            },
+                            .Reject => {
+                                if r.torrents[tidx].meta.is_none() {
+                                    let taken = std.mem.replace(mut r.torrents[tidx].meta_dl, .None)
+                                    if taken is .Some(md) {
+                                        let pu = um.piece.to_u64()
+                                        if pu < md.requested.len() && !md.got[pu] {
+                                            md.requested[pu] = false
+                                            md.req_at_ns[pu] = 0u64
+                                        }
+                                        r.torrents[tidx].meta_dl = .Some(move md)
+                                    }
+                                }
+                            },
                         }
                     }
                 } else if ext_id == torr.wire.OUR_UT_PEX_ID && !r.torrents[tidx].private_flag && !r.loopback_only {
@@ -2065,9 +2248,18 @@ priv fn serve_upload_block(mut r: Reactor, tidx: u64, slot: u64, piece: u32, beg
     }
 }
 
-priv fn start_or_request_metadata(mut r: Reactor, tidx: u64, slot: u64, ut_id: u8, total_size: u64) {
+priv fn start_or_request_metadata(mut r: Reactor, tidx: u64, slot: u64, ut_id: u8, total_size: u64, now_ns: u64) {
     if total_size == 0u64 || total_size > torr.metainfo.MAX_TORRENT_FILE {
         return
+    }
+    // If an earlier peer advertised a bogus `metadata_size` and delivered 0 pieces for >= 5s,
+    // allow a new peer with a different `metadata_size` to replace the stalled download!
+    let replace_stalled = match r.torrents[tidx].meta_dl {
+        .Some(md) => md.total_size != total_size && md.got_count == 0u32 && sat_sub(now_ns, md.last_progress_ns) >= 5_000_000_000u64,
+        .None => false,
+    }
+    if replace_stalled {
+        r.torrents[tidx].meta_dl = .None
     }
     let np = ((total_size + torr.wire.METADATA_PIECE_SIZE - 1u64) / torr.wire.METADATA_PIECE_SIZE).to_u32()
     if r.torrents[tidx].meta_dl.is_none() {
@@ -2077,18 +2269,25 @@ priv fn start_or_request_metadata(mut r: Reactor, tidx: u64, slot: u64, ut_id: u
             got_count: 0u32,
             got: Vec.filled<bool>(np.to_u64(), false),
             requested: Vec.filled<bool>(np.to_u64(), false),
+            req_at_ns: Vec.filled<u64>(np.to_u64(), 0u64),
+            started_ns: now_ns,
+            last_progress_ns: now_ns,
             data: std.bytes.Bytes.zeroed(total_size),
         })
     }
     if !r.peers[slot].meta_requested {
-        r.peers[slot].meta_requested = true
-        // Burst-request every missing metadata piece immediately!
         let taken = std.mem.replace(mut r.torrents[tidx].meta_dl, .None)
         if taken is .Some(md) {
-            for p in 0u32..md.num_pieces {
-                if !md.got[p.to_u64()] {
-                    md.requested[p.to_u64()] = true
-                    torr.wire.write_ut_metadata_request(mut r.peers[slot].outbox, ut_id, p)
+            if md.total_size == total_size {
+                r.peers[slot].meta_requested = true
+                // Burst-request every missing metadata piece immediately!
+                for p in 0u32..md.num_pieces {
+                    let pu = p.to_u64()
+                    if !md.got[pu] {
+                        md.requested[pu] = true
+                        md.req_at_ns[pu] = now_ns
+                        torr.wire.write_ut_metadata_request(mut r.peers[slot].outbox, ut_id, p)
+                    }
                 }
             }
             r.torrents[tidx].meta_dl = .Some(move md)
@@ -2096,7 +2295,7 @@ priv fn start_or_request_metadata(mut r: Reactor, tidx: u64, slot: u64, ut_id: u
     }
 }
 
-priv fn accept_metadata_piece(mut r: Reactor, tidx: u64, piece: u32, total_size: u64, chunk: [u8]) -> Option<Vec<u8>> {
+priv fn accept_metadata_piece(mut r: Reactor, tidx: u64, piece: u32, total_size: u64, chunk: [u8], now_ns: u64) -> Option<Vec<u8>> {
     let taken = std.mem.replace(mut r.torrents[tidx].meta_dl, .None)
     let .Some(md) = taken else { return .None }
     if piece >= md.num_pieces || (total_size > 0u64 && total_size != md.total_size) {
@@ -2117,6 +2316,7 @@ priv fn accept_metadata_piece(mut r: Reactor, tidx: u64, piece: u32, total_size:
         md.data.copy_from_slice(off, chunk, 0u64, expected)
         md.got[piece.to_u64()] = true
         md.got_count += 1u32
+        md.last_progress_ns = now_ns
     }
     if md.got_count == md.num_pieces {
         .Some(std.bytes.Bytes.into_vec(move md.data))
@@ -2172,12 +2372,19 @@ pub struct DiscoveryReq {
     pub loopback_only: bool
 }
 
+@derive(Copy, Eq)
+priv enum UdpTrackerState {
+    SentConnect
+    SentAnnounce
+    Done
+}
+
 priv struct UdpPending {
     pub ip: u32
     pub port: u16
     pub tx1: u32
     pub tx2: u32
-    pub state: u8   // 0 = sent connect, 1 = sent announce, 2 = done
+    pub state: UdpTrackerState
 }
 
 /// Multiplex ALL `udp://` trackers on a single nonblocking UDP socket, streaming peers immediately
@@ -2219,7 +2426,7 @@ priv fn run_udp_trackers_streaming(
         let pkt = torr.tracker.build_udp_connect(tx1)
         let addr = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(ip), u.port)
         let _ = try { std.sys.Net.send_to(sock, addr, pkt)?; 0u64 } catch { _ => 0u64 }
-        pending.push(UdpPending { ip, port: u.port, tx1, tx2, state: 0u8 })
+        pending.push(UdpPending { ip, port: u.port, tx1, tx2, state: UdpTrackerState.SentConnect })
     }
     if pending.is_empty() {
         return
@@ -2245,8 +2452,8 @@ priv fn run_udp_trackers_streaming(
             if action == 0u32 && rx.len() >= 16u64 {
                 let conn_id = torr.sys.read_u64_be(rx, 8u64)
                 for j in 0u64..pending.len() {
-                    if pending[j].state == 0u8 && pending[j].tx1 == rtx {
-                        pending[j].state = 1u8
+                    if pending[j].state == UdpTrackerState.SentConnect && pending[j].tx1 == rtx {
+                        pending[j].state = UdpTrackerState.SentAnnounce
                         let apkt = torr.tracker.build_udp_announce(
                             conn_id, pending[j].tx2, info_hash, peer_id, 0u64, left, 0u64, 2u32, listen_port
                         )
@@ -2257,8 +2464,8 @@ priv fn run_udp_trackers_streaming(
                 }
             } else if action == 1u32 && rx.len() >= 20u64 {
                 for j in 0u64..pending.len() {
-                    if pending[j].state == 1u8 && pending[j].tx2 == rtx {
-                        pending[j].state = 2u8
+                    if pending[j].state == UdpTrackerState.SentAnnounce && pending[j].tx2 == rtx {
+                        pending[j].state = UdpTrackerState.Done
                         if remaining > 0u64 { remaining -= 1u64 }
                         let peers = torr.wire.parse_compact_peers_v4(rx.view_range(20u64, rx.len()))
                         if !peers.is_empty() {
@@ -2523,17 +2730,21 @@ pub fn publish_snapshot(
         let pconn: u32 = 0u32
         let pseed: u32 = 0u32
         for s in 0u64..r.peers.len() {
-            if r.peers[s].alive && r.peers[s].torrent_idx == i {
-                if r.peers[s].connecting {
-                    pconn += 1u32
-                } else if r.peers[s].handshake_done {
-                    plive += 1u32
-                    if r.peers[s].have_all {
-                        pseed += 1u32
+            if !r.peers[s].alive { continue }
+            match r.peers[s].phase {
+                .Active { torrent_idx } => {
+                    if torrent_idx == i {
+                        plive += 1u32
+                        if r.peers[s].have_all { pseed += 1u32 }
                     }
-                } else {
-                    pconn += 1u32
-                }
+                },
+                .Connecting { torrent_idx } => {
+                    if torrent_idx == i { pconn += 1u32 }
+                },
+                .AwaitOutgoingHandshake { torrent_idx } => {
+                    if torrent_idx == i { pconn += 1u32 }
+                },
+                .AwaitIncomingHandshake => (),
             }
         }
         let pseen = r.torrents[i].known_peers.len().to_u32()
@@ -2659,7 +2870,7 @@ pub fn publish_snapshot(
 }
 
 /// Lazily bind the incoming BitTorrent TCP listener on the first torrent added (0 open TCP ports at idle!).
-priv fn ensure_bt_listener(mut r: Reactor, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Net } {
+priv fn ensure_bt_listener(mut r: Reactor, mut poll: std.sys.Poller) needs { std.sys.Poll, std.sys.Net, std.os.Libc } {
     if r.listen_fd >= 0i32 {
         return
     }
@@ -2735,6 +2946,8 @@ priv fn handle_cmd(
                 in_flight: [],
                 next_bulk_piece: 0u32,
                 active_in_flight: 0u32,
+                verifying_count: 0u32,
+                pending_delete_files: false,
                 urgent_pieces: [],
                 stream_cursor_piece: 0u32,
                 stream_file_first: 0u32,
@@ -2817,6 +3030,8 @@ priv fn handle_cmd(
                 in_flight: [],
                 next_bulk_piece: 0u32,
                 active_in_flight: 0u32,
+                verifying_count: 0u32,
+                pending_delete_files: false,
                 urgent_pieces: [],
                 stream_cursor_piece: 0u32,
                 stream_file_first: 0u32,
@@ -2897,6 +3112,8 @@ priv fn handle_cmd(
                 in_flight: [],
                 next_bulk_piece: 0u32,
                 active_in_flight: 0u32,
+                verifying_count: 0u32,
+                pending_delete_files: false,
                 urgent_pieces: [],
                 stream_cursor_piece: 0u32,
                 stream_file_first: 0u32,
@@ -2992,10 +3209,11 @@ priv fn handle_cmd(
                 let keep_w = Vec.new_linear<PieceWaiter>()
                 while !waiters.is_empty() {
                     let w = try { waiters.pop_linear()? } catch { _ => break }
-                    if ups.len() < 16u64 && w.info_hash == info_hash && w.piece != std.u32.MAX {
-                        let wp = w.piece
-                        if wp.to_u64() < r.torrents[tidx].have_pieces.len() && !r.torrents[tidx].have_pieces[wp.to_u64()] && !ups.contains(wp) {
-                            ups.push(wp)
+                    if ups.len() < 16u64 && w.info_hash == info_hash {
+                        if w.target is .Piece { index: wp } {
+                            if wp.to_u64() < r.torrents[tidx].have_pieces.len() && !r.torrents[tidx].have_pieces[wp.to_u64()] && !ups.contains(wp) {
+                                ups.push(wp)
+                            }
                         }
                     }
                     keep_w.push_linear(move w)
@@ -3019,7 +3237,7 @@ priv fn handle_cmd(
             if find_torrent_by_hash(r, info_hash) is .Some(tidx) {
                 r.torrents[tidx].paused = true
                 for s in 0u64..r.peers.len() {
-                    if r.peers[s].alive && r.peers[s].torrent_idx == tidx {
+                    if r.peers[s].alive && r.peers[s].phase.belongs_to(tidx) {
                         close_peer(mut r, mut poll, s)
                     }
                 }
@@ -3043,6 +3261,34 @@ priv fn handle_cmd(
         },
         .Recheck { info_hash } => {
             if find_torrent_by_hash(r, info_hash) is .Some(tidx) {
+                // Cancel stale in-flight requests on peers and clear piece assembly slots before re-verifying disk.
+                for s in 0u64..r.peers.len() {
+                    if r.peers[s].alive && r.peers[s].phase.is_active_for(tidx) {
+                        for ri in r.peers[s].req_head..r.peers[s].in_flight_reqs.len() {
+                            let rq = r.peers[s].in_flight_reqs[ri]
+                            torr.wire.write_cancel(mut r.peers[s].outbox, rq.piece, rq.begin, rq.len)
+                        }
+                        r.peers[s].in_flight_reqs.clear()
+                        r.peers[s].req_head = 0u64
+                        r.peers[s].owned_piece = -1i32
+                    }
+                }
+                for ii in 0u64..r.torrents[tidx].in_flight.len() {
+                    if r.torrents[tidx].in_flight[ii].active && !r.torrents[tidx].in_flight[ii].verifying {
+                        let b = std.mem.replace(mut r.torrents[tidx].in_flight[ii].buf, std.bytes.Bytes.new())
+                        if b.cap() > 0u64 { recycle_piece_buf(mut r, move b) }
+                        r.torrents[tidx].in_flight[ii].active = false
+                    }
+                }
+                for si in 0u64..r.torrents[tidx].in_flight_slot.len() {
+                    let islot = r.torrents[tidx].in_flight_slot[si]
+                    if islot >= 0i32 && !r.torrents[tidx].in_flight[islot.to_u64()].verifying {
+                        r.torrents[tidx].in_flight_slot[si] = -1i32
+                    }
+                }
+                r.torrents[tidx].active_in_flight = r.torrents[tidx].verifying_count
+                r.torrents[tidx].next_bulk_piece = 0u32
+
                 let rechecked: Option<Vec<bool>> = match (r.torrents[tidx].meta, r.torrents[tidx].disk) {
                     (.Some(m), .Some(d)) => {
                         let d2 = torr.storage.TorrentDisk {
@@ -3066,6 +3312,7 @@ priv fn handle_cmd(
                             }
                         }
                     }
+                    let was_fin = r.torrents[tidx].finished
                     let is_fin = hc == have.len().to_u32() && hc > 0u32
                     r.torrents[tidx].have_count = hc
                     r.torrents[tidx].verified_bytes = vb
@@ -3083,37 +3330,45 @@ priv fn handle_cmd(
                     }
                     persist_torrent(r, tidx, false)
                     publish_snapshot(mut r, shared, now_ns)
+                    if !is_fin && !r.torrents[tidx].paused {
+                        if was_fin {
+                            r.torrents[tidx].dialed_peers.clear()
+                            spawn_discovery(r, tidx, disc_tx)
+                        }
+                        for s in 0u64..r.peers.len() {
+                            if r.peers[s].alive && r.peers[s].phase.is_active_for(tidx) {
+                                if !r.peers[s].am_interested && peer_has_any_needed(r.peers[s], r.torrents[tidx]) {
+                                    torr.wire.write_simple(mut r.peers[s].outbox, torr.wire.MSG_INTERESTED)
+                                    r.peers[s].am_interested = true
+                                }
+                                fill_peer_requests(mut r, tidx, s, now_ns)
+                                if !flush_peer_outbox(mut poll, s, mut r.peers[s]) {
+                                    close_peer(mut r, mut poll, s)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
         .Remove { info_hash, delete_files } => {
             if find_torrent_by_hash(r, info_hash) is .Some(tidx) {
                 for s in 0u64..r.peers.len() {
-                    if r.peers[s].alive && r.peers[s].torrent_idx == tidx {
+                    if r.peers[s].alive && r.peers[s].phase.belongs_to(tidx) {
                         close_peer(mut r, mut poll, s)
                     }
                 }
+                wake_waiters_for_torrent(mut waiters, info_hash)
                 let ih_hex = r.torrents[tidx].info_hash.to_hex()
-                let taken_d = std.mem.replace(mut r.torrents[tidx].disk, .None)
-                let folder = match taken_d {
-                    .Some(d) => {
-                        let f = d.folder.clone()
-                        torr.storage.close_torrent_disk(mut d)
-                        f
-                    },
-                    .None => "",
-                }
-                if delete_files && !folder.is_empty() {
-                    if !torr.sys.trash_path(folder) {
-                        let _ = try { std.sys.Fs.remove_tree(folder)?; true } catch { _ => false }
-                    }
-                }
                 if r.persist_session {
                     torr.catalog.delete_torrent_state(r.config.download_dir, ih_hex)
                 }
                 r.torrents[tidx].alive = false
-                r.torrents[tidx].disk = .None
-                r.torrents[tidx].meta = .None
+                r.torrents[tidx].pending_delete_files = delete_files
+                // Keep raw fds open until all in-flight SHA-1/pwrite worker jobs for this torrent finish!
+                if r.torrents[tidx].verifying_count == 0u32 {
+                    finalize_removed_torrent_disk(mut r, tidx)
+                }
                 trim_idle_piece_bufs(mut r)
                 publish_snapshot(mut r, shared, now_ns)
             }
@@ -3145,7 +3400,7 @@ pub fn run_reactor_loop(
     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let waiters = Vec.new_linear<PieceWaiter>()
     defer Vec.drain_with(move waiters, { move w =>
-        let PieceWaiter { info_hash: _, piece: _, wake } = move w
+        let PieceWaiter { info_hash: _, target: _, wake } = move w
         let _ = wake.try_send(false)
         std.sync.Sink.release(move wake)
     })
@@ -3174,18 +3429,21 @@ pub fn run_reactor_loop(
             match waiter_rx.try_recv() {
                 .Ok(w) => {
                     let ready = if find_torrent_by_hash(r, w.info_hash) is .Some(tidx) {
-                        if w.piece == std.u32.MAX {
-                            r.torrents[tidx].meta.is_some()
-                        } else if r.torrents[tidx].finished {
-                            true
-                        } else {
-                            w.piece.to_u64() < r.torrents[tidx].have_pieces.len() && r.torrents[tidx].have_pieces[w.piece.to_u64()]
+                        match w.target {
+                            .Metadata => r.torrents[tidx].meta.is_some(),
+                            .Piece { index } => {
+                                if r.torrents[tidx].finished {
+                                    true
+                                } else {
+                                    index.to_u64() < r.torrents[tidx].have_pieces.len() && r.torrents[tidx].have_pieces[index.to_u64()]
+                                }
+                            },
                         }
                     } else {
                         false
                     }
                     if ready {
-                        let PieceWaiter { info_hash: _, piece: _, wake } = move w
+                        let PieceWaiter { info_hash: _, target: _, wake } = move w
                         let _ = wake.try_send(true)
                         std.sync.Sink.release(move wake)
                     } else {
@@ -3221,7 +3479,7 @@ pub fn run_reactor_loop(
             } else {
                 publish_snapshot(mut r, shared, now_ns)
             }
-            // Timeout stale connecting or silent peers, and keep WAN swarms healthy!
+            // Timeout stale connecting, unhandshaked incoming/outgoing, or silent peers!
             let conn_to = std.num.min(r.config.peer_connect_timeout_ms, 3_600_000u64) * 1_000_000u64
             let rw_to = std.num.min(r.config.peer_read_write_timeout_ms, 3_600_000u64) * 1_000_000u64
             let closed_any = false
@@ -3229,18 +3487,61 @@ pub fn run_reactor_loop(
                 if !r.peers[s].alive {
                     continue
                 }
-                if r.peers[s].connecting && (sat_sub(now_ns, r.peers[s].connected_ns) > conn_to) {
+                if r.peers[s].phase.is_pre_handshake() && (sat_sub(now_ns, r.peers[s].connected_ns) > conn_to) {
                     close_peer(mut r, mut poll, s)
                     closed_any = true
-                } else if !r.peers[s].connecting && (sat_sub(now_ns, r.peers[s].last_recv_ns) > rw_to) && peer_in_flight_len(r.peers[s]) > 0u64 {
+                } else if r.peers[s].phase.is_active() && (sat_sub(now_ns, r.peers[s].last_recv_ns) > rw_to) && peer_in_flight_len(r.peers[s]) > 0u64 {
                     close_peer(mut r, mut poll, s)
                     closed_any = true
-                } else if !r.loopback_only && !r.peers[s].connecting && r.peers[s].handshake_done && (sat_sub(now_ns, r.peers[s].last_recv_ns) > 90_000_000_000u64) {
+                } else if !r.loopback_only && r.peers[s].phase.is_active() && (sat_sub(now_ns, r.peers[s].last_recv_ns) > 90_000_000_000u64) {
                     torr.wire.write_keepalive(mut r.peers[s].outbox)
                     r.peers[s].last_recv_ns = now_ns
                     if !flush_peer_outbox(mut poll, s, mut r.peers[s]) {
                         close_peer(mut r, mut poll, s)
                         closed_any = true
+                    }
+                }
+            }
+            // Retry stalled magnet metadata downloads (prevents permanent deadlock from dead/malicious metadata_size!)
+            for ti in 0u64..r.torrents.len() {
+                if !r.torrents[ti].alive || r.torrents[ti].paused || r.torrents[ti].meta.is_some() { continue }
+                let taken_md = std.mem.replace(mut r.torrents[ti].meta_dl, .None)
+                if taken_md is .Some(md) {
+                    if sat_sub(now_ns, md.last_progress_ns) >= 4_000_000_000u64 {
+                        // Re-request overdue missing pieces across any live peer supporting ut_metadata
+                        let helper_slot: Option<u64> = .None
+                        for s in 0u64..r.peers.len() {
+                            if r.peers[s].alive && r.peers[s].phase.is_active_for(ti) && r.peers[s].peer_ut_meta_id > 0u8 {
+                                helper_slot = .Some(s)
+                                break
+                            }
+                        }
+                        if helper_slot is .Some(hs) {
+                            let ut_id = r.peers[hs].peer_ut_meta_id
+                            let retried = false
+                            for p in 0u32..md.num_pieces {
+                                let pu = p.to_u64()
+                                if !md.got[pu] && sat_sub(now_ns, md.req_at_ns[pu]) >= 4_000_000_000u64 {
+                                    md.requested[pu] = true
+                                    md.req_at_ns[pu] = now_ns
+                                    torr.wire.write_ut_metadata_request(mut r.peers[hs].outbox, ut_id, p)
+                                    retried = true
+                                }
+                            }
+                            if retried {
+                                if !flush_peer_outbox(mut poll, hs, mut r.peers[hs]) {
+                                    close_peer(mut r, mut poll, hs)
+                                }
+                            }
+                            r.torrents[ti].meta_dl = .Some(move md)
+                        } else if md.got_count == 0u32 && sat_sub(now_ns, md.last_progress_ns) >= 8_000_000_000u64 {
+                            // Zero pieces received and no metadata peers remain -> drop stale meta_dl cleanly!
+                            r.torrents[ti].meta_dl = .None
+                        } else {
+                            r.torrents[ti].meta_dl = .Some(move md)
+                        }
+                    } else {
+                        r.torrents[ti].meta_dl = .Some(move md)
                     }
                 }
             }
@@ -3251,7 +3552,7 @@ pub fn run_reactor_loop(
                 if !r.torrents[ti].stream_mode && r.torrents[ti].urgent_pieces.is_empty() { continue }
                 if r.torrents[ti].active_in_flight == 0u32 { continue }
                 for s in 0u64..r.peers.len() {
-                    if r.peers[s].alive && r.peers[s].torrent_idx == ti && r.peers[s].handshake_done && !r.peers[s].peer_choking {
+                    if r.peers[s].alive && r.peers[s].phase.is_active_for(ti) && !r.peers[s].peer_choking {
                         fill_peer_requests(mut r, ti, s, now_ns)
                         if !flush_peer_outbox(mut poll, s, mut r.peers[s]) {
                             close_peer(mut r, mut poll, s)
@@ -3268,9 +3569,9 @@ pub fn run_reactor_loop(
                     let live_cnt: u64 = 0u64
                     let active_cnt: u64 = 0u64
                     for s in 0u64..r.peers.len() {
-                        if r.peers[s].alive && r.peers[s].torrent_idx == ti {
+                        if r.peers[s].alive && r.peers[s].phase.belongs_to(ti) {
                             active_cnt += 1u64
-                            if r.peers[s].handshake_done { live_cnt += 1u64 }
+                            if r.peers[s].phase.is_active() { live_cnt += 1u64 }
                         }
                     }
                     if (closed_any || active_cnt < r.config.max_peers_per_torrent) && r.torrents[ti].known_peers.len() > r.torrents[ti].dialed_peers.len() {
@@ -3318,7 +3619,7 @@ pub fn run_reactor_loop(
                     close_peer(mut r, mut poll, slot)
                     continue
                 }
-                if r.peers[slot].connecting && ev.writable {
+                if r.peers[slot].phase is .Connecting { torrent_idx } && ev.writable {
                     let f = std.os.from_raw(r.peers[slot].fd)
                     let ok = try { std.sys.Net.connect_finish(f)?; true } catch { _ => false }
                     let _ = std.os.into_raw(move f)
@@ -3326,14 +3627,14 @@ pub fn run_reactor_loop(
                         close_peer(mut r, mut poll, slot)
                         continue
                     }
-                    r.peers[slot].connecting = false
+                    r.peers[slot].phase = PeerPhase.AwaitOutgoingHandshake { torrent_idx }
                     r.peers[slot].last_recv_ns = ev_now
                     if !flush_peer_outbox(mut poll, slot, mut r.peers[slot]) {
                         close_peer(mut r, mut poll, slot)
                         continue
                     }
                 }
-                if ev.readable && r.peers[slot].alive && !r.peers[slot].connecting {
+                if ev.readable && r.peers[slot].alive && !r.peers[slot].phase.is_connecting() {
                     let alive = read_peer_socket(mut r, slot, ev_now)
                     if !alive {
                         close_peer(mut r, mut poll, slot)
@@ -3344,7 +3645,7 @@ pub fn run_reactor_loop(
                         continue
                     }
                 }
-                if ev.writable && r.peers[slot].alive && !r.peers[slot].connecting {
+                if ev.writable && r.peers[slot].alive && !r.peers[slot].phase.is_connecting() {
                     if !flush_peer_outbox(mut poll, slot, mut r.peers[slot]) {
                         close_peer(mut r, mut poll, slot)
                         continue
@@ -3357,7 +3658,8 @@ pub fn run_reactor_loop(
         }
     }
 
-    // Final cleanup of sockets and file descriptors
+    // Final cleanup: close network sockets FIRST so no new VerifyJobs are created, then drain
+    // every in-flight VerifyJob before closing any TorrentDisk file descriptors!
     for s in 0u64..r.peers.len() {
         if r.peers[s].alive {
             close_peer(mut r, mut poll, s)
@@ -3369,16 +3671,37 @@ pub fn run_reactor_loop(
         std.sys.Net.close_quiet(move f)
         r.listen_fd = -1i32
     }
+    loop {
+        let pending_v: u32 = 0u32
+        for i in 0u64..r.torrents.len() {
+            pending_v += r.torrents[i].verifying_count
+        }
+        if pending_v == 0u32 {
+            break
+        }
+        let done = try { done_rx.recv()? } catch { _ => break }
+        recycle_piece_buf(mut r, move done.buf)
+        for i in 0u64..r.torrents.len() {
+            if r.torrents[i].id == done.torrent_id && r.torrents[i].verifying_count > 0u32 {
+                r.torrents[i].verifying_count -= 1u32
+                break
+            }
+        }
+    }
     for i in 0u64..r.torrents.len() {
-        let taken_d = std.mem.replace(mut r.torrents[i].disk, .None)
-        if taken_d is .Some(d) {
-            torr.storage.close_torrent_disk(mut d)
+        if !r.torrents[i].alive && r.torrents[i].pending_delete_files {
+            finalize_removed_torrent_disk(mut r, i)
+        } else {
+            let taken_d = std.mem.replace(mut r.torrents[i].disk, .None)
+            if taken_d is .Some(d) {
+                torr.storage.close_torrent_disk(mut d)
+            }
         }
     }
     publish_snapshot(mut r, shared, std.perf.now_ns())
 }
 
-priv fn read_peer_socket(mut r: Reactor, slot: u64, now_ns: u64) -> bool needs { std.sys.Net } {
+priv fn read_peer_socket(mut r: Reactor, slot: u64, now_ns: u64) -> bool needs { std.sys.Net, std.os.Libc } {
     let fd = r.peers[slot].fd
     if fd < 0i32 {
         return false
@@ -3449,13 +3772,10 @@ priv fn accept_incoming(mut r: Reactor, mut poll: std.sys.Poller, now_ns: u64) n
         r.peers[slot] = Peer {
             alive: true,
             id: pid,
-            torrent_idx: 0u64,
+            phase: PeerPhase.AwaitIncomingHandshake,
             fd: cfd,
             ip: 0u32,
             port: 0u16,
-            incoming: true,
-            connecting: false,
-            handshake_done: false,
             ext_sent: false,
             supports_ext: false,
             supports_fast: false,

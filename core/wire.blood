@@ -252,9 +252,16 @@ pub fn parse_ext_handshake(payload: [u8]) -> Option<PeerExtInfo> {
     .Some(PeerExtInfo { ut_metadata_id: ut_meta, ut_pex_id: ut_pex, metadata_size: meta_sz, reqq })
 }
 
+@derive(Copy, Eq)
+pub enum UtMetaType {
+    Request
+    Data
+    Reject
+}
+
 @derive(Copy)
 pub struct UtMetaMsg {
-    pub msg_type: u8
+    pub msg_type: UtMetaType
     pub piece: u32
     pub total_size: u64
     pub data_offset: u64
@@ -266,18 +273,28 @@ pub fn parse_ut_metadata(payload: [u8]) -> Option<UtMetaMsg> {
     let .Some(mt) = mt_node.as_int() else { return .None }
     let .Some(p_node) = node.dict_get("piece") else { return .None }
     let .Some(p) = p_node.as_int() else { return .None }
-    if mt < 0i64 || mt > 2i64 || p < 0i64 {
+    if p < 0i64 || p > 4294967295i64 {
+        return .None
+    }
+    let msg_type = if mt == 0i64 {
+        UtMetaType.Request
+    } else if mt == 1i64 {
+        UtMetaType.Data
+    } else if mt == 2i64 {
+        UtMetaType.Reject
+    } else {
         return .None
     }
     let total_size: u64 = 0u64
     if node.dict_get("total_size") is .Some(ts) {
-        let v = ts.as_int() ?? 0i64
-        if v > 0i64 {
-            total_size = v.to_u64()
+        let v = ts.as_int() ?? -1i64
+        if v < 0i64 || v.to_u64() > torr.metainfo.MAX_TORRENT_FILE {
+            return .None
         }
+        total_size = v.to_u64()
     }
     .Some(UtMetaMsg {
-        msg_type: mt.to_u8(),
+        msg_type,
         piece: p.to_u32(),
         total_size,
         data_offset: after,

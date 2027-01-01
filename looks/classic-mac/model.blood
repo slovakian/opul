@@ -45,10 +45,9 @@ pub enum DeskPattern {
     Dots        // Clean 25% retro dot grid
 }
 
-/// Active pull-down menu in the classic top Menu Bar.
+/// Pull-down menus in the classic top Menu Bar.
 @derive(Copy, Eq)
 pub enum OpenMenu {
-    None
     Apple
     File
     Transfers
@@ -56,21 +55,55 @@ pub enum OpenMenu {
     Settings
 }
 
+/// Mutually exclusive modal / dropdown / dialog overlay state.
+/// Prevents overlapping pull-down menus, About, Add, Quick Jump, and CC dialogs.
+@derive(Copy, Eq)
+pub enum ActiveModal {
+    None
+    Menu { menu: OpenMenu }
+    AddDialog
+    AboutDialog
+    CmdK
+    CcMenu
+}
+
+/// Explicit playback scrubber pointer state machine.
+@derive(Copy)
+pub enum ScrubState {
+    Idle
+    Hovering
+    Dragging { pre_drag_secs: f64 }
+}
+
+pub fn ScrubState.is_active(s: ScrubState) -> bool {
+    !(s is .Idle)
+}
+
+pub fn ScrubState.is_dragging(s: ScrubState) -> bool {
+    s is .Dragging { .. }
+}
+
 pub struct ThumbCacheEntry {
     pub bucket: u64
     pub rgba: Vec<u8>
+}
+
+/// Strongly typed Quick Jump (Cmd+K) action.
+pub enum CmdKAction {
+    SwitchLook { id: str }
+    PlayTransfer { hash: str, content_kind: str }
+    PlayLibrary { hash: str, file_path: str, content_kind: str }
+    OpenAppearance
+    Paste
+    OpenFile
+    ScanTvs
 }
 
 pub struct CmdKEntry {
     pub title: str
     pub subtitle: str
     pub tag: str
-    pub kind: str
-    pub arg1: str
-    pub arg2: str
-    pub arg3: str
-    pub port: u64
-    pub busy: bool
+    pub action: CmdKAction
     pub score: u64
 }
 
@@ -140,10 +173,8 @@ pub struct AppState {
     pub prev_nav: NavView
     pub settings_section: SettingsSection
     pub kind_filter: KindFilter
-    pub open_menu: OpenMenu
-    pub show_about: bool
+    pub modal: ActiveModal
     pub window_zoomed: bool
-    pub show_add_bar: bool
     pub search_field: ui.TextField
     pub art: ArtBank
 
@@ -159,15 +190,13 @@ pub struct AppState {
     pub perm_denied_polls: u64
     pub drop_hovering: bool
     pub reduce_motion: bool
-    pub login_status: u64
+    pub login_status: opul_sdk.shell.LoginItemStatus
     pub want_quit: bool
 
-    pub cmdk_open: bool
     pub cmdk_field: ui.TextField
     pub cmdk_selected: u64
     pub download_dir: str
     pub input_field: ui.TextField
-    pub show_cc_menu: bool
     pub scanning_tvs: bool
     pub user_picked_output: bool
     pub target_ip: str
@@ -215,9 +244,7 @@ pub struct AppState {
     pub pending_seek_secs: Option<f64>
     pub seek_settle_ticks: u64
 
-    pub scrub_hovering: bool
-    pub scrub_dragging: bool
-    pub scrub_pre_drag_secs: f64
+    pub scrub: ScrubState
     pub scrub_hover_secs: f64
     pub scrub_hover_ratio: f32
     pub scrub_track_x: f32

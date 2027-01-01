@@ -12,6 +12,10 @@ Package {
             "opul_sdk_wake_pipe_close",
             "opul_sdk_file_mtime_ns",
             "opul_sdk_chmod_0600",
+            "opul_sdk_fd_write_all",
+            "opul_sdk_fd_read",
+            "opul_sdk_fd_close",
+            "opul_sdk_flock_try",
         ]
         common: Link {
             c_sources: ["unix_ipc.c"]

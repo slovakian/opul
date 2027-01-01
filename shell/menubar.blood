@@ -3,32 +3,91 @@
 /// Looks switcher and "Reset to Default Look" escape hatch.
 namespace opul_shell
 
-// Menu Bar Action Tags:
-// 1 = Show Opul
-// 2 = Paste Magnet & Watch
-// 3 = Open File or Torrent...
-// 4 = Open Downloads Folder
-// 5 = Scan Wi-Fi for TVs
-// 6 = Open Local Network Settings
-// 7 = Relaunch Opul
-// 10 = Cast Play/Pause
-// 11 = Stop Casting
-// 12 = Cast Back 30s
-// 13 = Cast Forward 30s
-// 20 = Toggle Launch at Login
-// 21 = Toggle Theme (forwards to active Look)
-// 30 = Output: This Mac
-// 31 = Output: AirPlay
-// 40 = Reload Current Look
-// 41 = Reset to Default Look
-// 42 = Reveal Looks Folder...
-// 43 = View Crash / Build Log...
-// 44 = Dismiss Crash Notice
-// 45 = Open Appearance Settings...
-// 46 = Open Settings...
-// 99 = Quit Opul
-// 100..119 = Select TV index (tag - 100)
-// 200..249 = Select Look index (tag - 200)
+pub const TAG_SHOW: u64 = 1u64
+pub const TAG_PASTE: u64 = 2u64
+pub const TAG_OPEN_FILE: u64 = 3u64
+pub const TAG_OPEN_DOWNLOADS: u64 = 4u64
+pub const TAG_SCAN_TVS: u64 = 5u64
+pub const TAG_LOCAL_NET_SETTINGS: u64 = 6u64
+pub const TAG_RELAUNCH: u64 = 7u64
+pub const TAG_CAST_TOGGLE: u64 = 10u64
+pub const TAG_CAST_STOP: u64 = 11u64
+pub const TAG_CAST_BACK_30: u64 = 12u64
+pub const TAG_CAST_FWD_30: u64 = 13u64
+pub const TAG_TOGGLE_LOGIN: u64 = 20u64
+pub const TAG_TOGGLE_THEME: u64 = 21u64
+pub const TAG_OUT_MAC: u64 = 30u64
+pub const TAG_OUT_AIRPLAY: u64 = 31u64
+pub const TAG_RELOAD_LOOK: u64 = 40u64
+pub const TAG_RESET_LOOK: u64 = 41u64
+pub const TAG_REVEAL_LOOKS: u64 = 42u64
+pub const TAG_VIEW_CRASH_LOG: u64 = 43u64
+pub const TAG_DISMISS_CRASH: u64 = 44u64
+pub const TAG_OPEN_APPEARANCE: u64 = 45u64
+pub const TAG_OPEN_SETTINGS: u64 = 46u64
+pub const TAG_QUIT: u64 = 99u64
+pub const TAG_TV_BASE: u64 = 100u64
+pub const TAG_TV_MAX: u64 = 20u64
+pub const TAG_LOOK_BASE: u64 = 200u64
+pub const TAG_LOOK_MAX: u64 = 50u64
+
+@derive(Copy, Eq)
+pub enum MenuAction {
+    Show
+    Paste
+    OpenFile
+    OpenDownloads
+    ScanTvs
+    LocalNetSettings
+    Relaunch
+    CastToggle
+    CastStop
+    CastBack30
+    CastFwd30
+    ToggleLogin
+    ToggleTheme
+    OutputMac
+    OutputAirPlay
+    SelectTv { index: u64 }
+    ReloadLook
+    ResetLook
+    RevealLooks
+    ViewCrashLog
+    DismissCrash
+    OpenAppearance
+    OpenSettings
+    SelectLook { index: u64 }
+    Quit
+}
+
+pub fn decode_menu_action(tag: u64) -> Option<MenuAction> {
+    if tag == TAG_SHOW { .Some(MenuAction.Show) }
+    else if tag == TAG_PASTE { .Some(MenuAction.Paste) }
+    else if tag == TAG_OPEN_FILE { .Some(MenuAction.OpenFile) }
+    else if tag == TAG_OPEN_DOWNLOADS { .Some(MenuAction.OpenDownloads) }
+    else if tag == TAG_SCAN_TVS { .Some(MenuAction.ScanTvs) }
+    else if tag == TAG_LOCAL_NET_SETTINGS { .Some(MenuAction.LocalNetSettings) }
+    else if tag == TAG_RELAUNCH { .Some(MenuAction.Relaunch) }
+    else if tag == TAG_CAST_TOGGLE { .Some(MenuAction.CastToggle) }
+    else if tag == TAG_CAST_STOP { .Some(MenuAction.CastStop) }
+    else if tag == TAG_CAST_BACK_30 { .Some(MenuAction.CastBack30) }
+    else if tag == TAG_CAST_FWD_30 { .Some(MenuAction.CastFwd30) }
+    else if tag == TAG_TOGGLE_LOGIN { .Some(MenuAction.ToggleLogin) }
+    else if tag == TAG_TOGGLE_THEME { .Some(MenuAction.ToggleTheme) }
+    else if tag == TAG_OUT_MAC { .Some(MenuAction.OutputMac) }
+    else if tag == TAG_OUT_AIRPLAY { .Some(MenuAction.OutputAirPlay) }
+    else if tag == TAG_RELOAD_LOOK { .Some(MenuAction.ReloadLook) }
+    else if tag == TAG_RESET_LOOK { .Some(MenuAction.ResetLook) }
+    else if tag == TAG_REVEAL_LOOKS { .Some(MenuAction.RevealLooks) }
+    else if tag == TAG_VIEW_CRASH_LOG { .Some(MenuAction.ViewCrashLog) }
+    else if tag == TAG_DISMISS_CRASH { .Some(MenuAction.DismissCrash) }
+    else if tag == TAG_OPEN_APPEARANCE { .Some(MenuAction.OpenAppearance) }
+    else if tag == TAG_OPEN_SETTINGS { .Some(MenuAction.OpenSettings) }
+    else if tag == TAG_QUIT { .Some(MenuAction.Quit) }
+    else if tag >= TAG_TV_BASE && tag < TAG_TV_BASE + TAG_TV_MAX { .Some(MenuAction.SelectTv { index: tag - TAG_TV_BASE }) }
+    else if tag >= TAG_LOOK_BASE && tag < TAG_LOOK_BASE + TAG_LOOK_MAX { .Some(MenuAction.SelectLook { index: tag - TAG_LOOK_BASE }) }
+    else { .None }
+}
 
 pub fn build_menubar_tsv(st: ShellState) -> str {
     let out = std.bytes.Bytes.with_capacity(1536u64)
@@ -127,8 +186,8 @@ pub fn build_menubar_tsv(st: ShellState) -> str {
     out.push_str("I\t4\t0\t1\t\t\tOpen Downloads Folder\tfolder.fill\n")
     out.push_str("S\n")
     out.push_str("I\t46\t0\t1\t,\tc\tSettings...\tgearshape\n")
-    if st.login_status != 3u64 {
-        let ck = if st.login_status == 1u64 { "1" } else { "0" }
+    if st.login_status != opul_sdk.shell.LoginItemStatus.Unavailable {
+        let ck = if st.login_status == opul_sdk.shell.LoginItemStatus.Enabled { "1" } else { "0" }
         out.push_str("I\t20\t$ck\t1\t\t\tLaunch at Login\tpower\n")
     }
     out.push_str("S\n")

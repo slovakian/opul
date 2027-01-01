@@ -14,6 +14,10 @@ pub shareable extern service IpcBridge {
     fn opul_sdk_wake_pipe_close(fd: i32) = "opul_sdk_wake_pipe_close"
     fn opul_sdk_file_mtime_ns(path_bytes: [u8]) -> u64 = "opul_sdk_file_mtime_ns"
     fn opul_sdk_chmod_0600(path_bytes: [u8]) -> i32 = "opul_sdk_chmod_0600"
+    fn opul_sdk_fd_write_all(fd: i32, buf: [u8]) -> i32 = "opul_sdk_fd_write_all"
+    fn opul_sdk_fd_read(fd: i32, mut buf: [u8]) -> i32 = "opul_sdk_fd_read"
+    fn opul_sdk_fd_close(fd: i32) = "opul_sdk_fd_close"
+    fn opul_sdk_flock_try(path_bytes: [u8]) -> i32 = "opul_sdk_flock_try"
 }
 
 pub struct HttpRequest {
@@ -65,6 +69,17 @@ pub fn chmod_0600(path: str) -> bool needs { IpcBridge } {
     if path.is_empty() { return false }
     let raw: [u8] = path
     IpcBridge.opul_sdk_chmod_0600(raw) == 0i32
+}
+
+pub fn close_fd(fd: i32) needs { IpcBridge } {
+    if fd >= 0i32 { IpcBridge.opul_sdk_fd_close(fd) }
+}
+
+/// Acquire a non-blocking exclusive advisory flock on `path` (returns lock fd >= 0, or -1 if already held).
+pub fn try_flock(path: str) -> i32 needs { IpcBridge } {
+    if path.is_empty() { return -1i32 }
+    let raw: [u8] = path
+    IpcBridge.opul_sdk_flock_try(raw)
 }
 
 pub fn home_dir() -> str needs { std.sys.Env } {
@@ -161,6 +176,92 @@ priv fn parse_content_length(hdr: str) -> Option<u64> {
     .None
 }
 
+/// Strictly validate and parse an HTTP/1.1 response buffer.
+/// Rejects malformed status lines, oversized `Content-Length`, and truncated bodies.
+pub fn parse_http_response_bytes(raw: [u8], max_body: u64) -> Option<(u16, Vec<u8>)> {
+    let .Some(he) = find_header_end(raw) else { return .None }
+    let hstr = slice_to_str(raw[0..he])
+    let lines = hstr.split("\r\n")
+    if lines.is_empty() { return .None }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2u64 { return .None }
+    let code_u64 = try { std.num.parse_u64(parts[1])? } catch { _ => return .None }
+    if code_u64 < 100u64 || code_u64 > 599u64 { return .None }
+    let avail = raw.len() - he
+    let cl_opt = parse_content_length(hstr)
+    let body_len = match cl_opt {
+        .Some(cl) => {
+            if cl > max_body || cl > avail { return .None }
+            cl
+        },
+        .None => {
+            if avail > max_body { return .None }
+            avail
+        },
+    }
+    let out = Vec.with_capacity<u8>(body_len)
+    for i in he..(he + body_len) { out.push(raw[i]) }
+    .Some((code_u64.to_u16(), move out))
+}
+
+/// Strictly validate and parse an HTTP/1.1 request buffer.
+/// Rejects oversized `Content-Length` and truncated bodies.
+pub fn parse_http_request_bytes(raw: [u8], max_body: u64) -> Option<HttpRequest> {
+    let .Some(he) = find_header_end(raw) else { return .None }
+    let hstr = slice_to_str(raw[0..he])
+    let lines = hstr.split("\r\n")
+    if lines.is_empty() { return .None }
+    let parts = lines[0].split(" ")
+    if parts.len() < 2u64 { return .None }
+    let method = parts[0].clone()
+    let target = parts[1].clone()
+    let q_idx = try { target.find("?")? } catch { _ => target.len() }
+    let path = target[0..q_idx].clone()
+    let query = if q_idx + 1u64 < target.len() { target[(q_idx + 1u64)..target.len()].clone() } else { "" }
+    let avail = raw.len() - he
+    let cl = parse_content_length(hstr) ?? 0u64
+    if cl > max_body || cl > avail { return .None }
+    let body = if cl > 0u64 { slice_to_str(raw[he..(he + cl)]) } else { "" }
+    .Some(HttpRequest { method: move method, path: move path, query: move query, body: move body })
+}
+
+priv fn read_http_response_raw(raw_fd: i32, init_cap: u64, chunk_sz: u64, max_body: u64) -> Option<(u16, Vec<u8>)> needs { IpcBridge } {
+    let resp = std.bytes.Bytes.with_capacity(init_cap)
+    let tmp = Vec.filled<u8>(chunk_sz, 0u8)
+    let hdr_end_opt: Option<u64> = .None
+    let cl_opt: Option<u64> = .None
+    let reads: u64 = 0u64
+    while reads < 2048u64 {
+        reads += 1u64
+        let n = IpcBridge.opul_sdk_fd_read(raw_fd, mut tmp)
+        if n < 0i32 { return .None }
+        if n == 0i32 { break }
+        let nu = n.to_u64()
+        let tr: [u8] = tmp
+        resp.push_bytes(tr[0..nu])
+        if hdr_end_opt.is_none() {
+            if find_header_end(resp) is .Some(he) {
+                hdr_end_opt = .Some(he)
+                let rr: [u8] = resp
+                cl_opt = parse_content_length(slice_to_str(rr[0..he]))
+                if cl_opt is .Some(cl) {
+                    if cl > max_body { return .None }
+                }
+            }
+        }
+        if hdr_end_opt is .Some(he) {
+            let avail = resp.len() - he
+            if cl_opt is .Some(cl) {
+                if avail >= cl { break }
+            }
+            if avail > max_body { return .None }
+        } else if resp.len() > 65536u64 {
+            return .None
+        }
+    }
+    parse_http_response_bytes(resp, max_body)
+}
+
 /// Send an HTTP/1.1 request over a private Unix domain socket with a custom timeout.
 pub fn call_timeout(
     sock_path: str,
@@ -168,13 +269,12 @@ pub fn call_timeout(
     path: str,
     body: Option<str>,
     timeout_ms: i32,
-) -> Option<(u16, str)> needs { std.sys.Net, IpcBridge } {
+) -> Option<(u16, str)> needs { IpcBridge } {
     if sock_path.is_empty() { return .None }
     let pbytes: [u8] = sock_path
     let raw_fd = IpcBridge.opul_sdk_unix_connect_timeout(pbytes, timeout_ms)
     if raw_fd < 0i32 { return .None }
-    let fd = std.os.from_raw(raw_fd)
-    defer std.sys.Net.close_quiet(move fd)
+    defer IpcBridge.opul_sdk_fd_close(raw_fd)
 
     let req = std.bytes.Bytes.with_capacity(512u64)
     req.push_str(method)
@@ -192,52 +292,24 @@ pub fn call_timeout(
         .None => req.push_str("\r\n"),
     }
     let req_raw: [u8] = req
-    let _ = try { std.sys.Net.send(fd, req_raw)?; true } catch { _ => return .None }
+    if IpcBridge.opul_sdk_fd_write_all(raw_fd, req_raw) != 0i32 { return .None }
 
-    let resp = std.bytes.Bytes.with_capacity(8192u64)
-    let hdr_end_opt: Option<u64> = .None
-    let cl_opt: Option<u64> = .None
-    let reads: u64 = 0u64
-    while reads < 1024u64 {
-        reads += 1u64
-        let n = try { std.sys.Net.recv_upto(fd, mut resp, 16384u64)? } catch { _ => 0u64 }
-        if n == 0u64 { break }
-        if hdr_end_opt.is_none() {
-            if find_header_end(resp) is .Some(he) {
-                hdr_end_opt = .Some(he)
-                let rr: [u8] = resp
-                cl_opt = parse_content_length(slice_to_str(rr[0..he]))
-            }
-        }
-        if hdr_end_opt is .Some(he) && cl_opt is .Some(cl) {
-            if resp.len() >= he + cl { break }
-        }
-        if resp.len() > 2_097_152u64 { break }
-    }
-    let .Some(he) = hdr_end_opt else { return .None }
-    let rr2: [u8] = resp
-    let hstr = slice_to_str(rr2[0..he])
-    let parts = hstr.split("\r\n")[0].split(" ")
-    let code: u16 = if parts.len() >= 2u64 {
-        (try { std.num.parse_u64(parts[1])? } catch { _ => 0u64 }).to_u16()
-    } else { 0u16 }
-    let bend = if cl_opt is .Some(cl) && he + cl <= rr2.len() { he + cl } else { rr2.len() }
-    .Some((code, slice_to_str(rr2[he..bend])))
+    let .Some((code, body_bytes)) = read_http_response_raw(raw_fd, 8192u64, 16384u64, 2_097_152u64) else { return .None }
+    .Some((code, slice_to_str(body_bytes)))
 }
 
 /// Send an HTTP/1.1 request over a Unix socket (default 35s timeout to cover stream/cast waits).
-pub fn call(sock_path: str, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { std.sys.Net, IpcBridge } {
+pub fn call(sock_path: str, method: str, path: str, body: Option<str>) -> Option<(u16, str)> needs { IpcBridge } {
     call_timeout(sock_path, method, path, body, 35000i32)
 }
 
 /// Binary-safe HTTP/1.1 GET over a Unix socket (e.g. 240x135 RGBA8 preview thumbnails).
-pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { std.sys.Net, IpcBridge } {
+pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8>)> needs { IpcBridge } {
     if sock_path.is_empty() { return .None }
     let pbytes: [u8] = sock_path
     let raw_fd = IpcBridge.opul_sdk_unix_connect_timeout(pbytes, 10000i32)
     if raw_fd < 0i32 { return .None }
-    let fd = std.os.from_raw(raw_fd)
-    defer std.sys.Net.close_quiet(move fd)
+    defer IpcBridge.opul_sdk_fd_close(raw_fd)
 
     let req = std.bytes.Bytes.with_capacity(256u64)
     req.push_str(method)
@@ -245,84 +317,56 @@ pub fn call_bytes(sock_path: str, method: str, path: str) -> Option<(u16, Vec<u8
     req.push_str(path)
     req.push_str(" HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
     let req_raw: [u8] = req
-    let _ = try { std.sys.Net.send(fd, req_raw)?; true } catch { _ => return .None }
+    if IpcBridge.opul_sdk_fd_write_all(raw_fd, req_raw) != 0i32 { return .None }
 
-    let resp = std.bytes.Bytes.with_capacity(140000u64)
-    let hdr_end_opt: Option<u64> = .None
-    let cl_opt: Option<u64> = .None
-    let reads: u64 = 0u64
-    while reads < 1024u64 {
-        reads += 1u64
-        let n = try { std.sys.Net.recv_upto(fd, mut resp, 65536u64)? } catch { _ => 0u64 }
-        if n == 0u64 { break }
-        if hdr_end_opt.is_none() {
-            if find_header_end(resp) is .Some(he) {
-                hdr_end_opt = .Some(he)
-                let rr: [u8] = resp
-                cl_opt = parse_content_length(slice_to_str(rr[0..he]))
-            }
-        }
-        if hdr_end_opt is .Some(he) && cl_opt is .Some(cl) {
-            if resp.len() >= he + cl { break }
-        }
-        if resp.len() > 2_097_152u64 { break }
-    }
-    let .Some(he) = hdr_end_opt else { return .None }
-    let rr2: [u8] = resp
-    let hstr = slice_to_str(rr2[0..he])
-    let parts = hstr.split("\r\n")[0].split(" ")
-    let code: u16 = if parts.len() >= 2u64 {
-        (try { std.num.parse_u64(parts[1])? } catch { _ => 0u64 }).to_u16()
-    } else { 0u16 }
-    let bend = if cl_opt is .Some(cl) && he + cl <= rr2.len() { he + cl } else { rr2.len() }
-    let out = Vec.with_capacity<u8>(bend - he)
-    for i in he..bend { out.push(rr2[i]) }
-    .Some((code, move out))
+    read_http_response_raw(raw_fd, 140000u64, 65536u64, 2_097_152u64)
 }
 
-/// Read one HTTP/1.1 request from an accepted Unix socket connection.
-pub fn read_http_request(fd: std.os.Fd) -> Option<HttpRequest> needs { std.sys.Net } {
+/// Read one HTTP/1.1 request from an accepted raw Unix socket fd (does not require `std.os.Libc`).
+pub fn read_http_request_fd(raw_fd: i32) -> Option<HttpRequest> needs { IpcBridge } {
+    if raw_fd < 0i32 { return .None }
     let buf = std.bytes.Bytes.with_capacity(4096u64)
+    let tmp = Vec.filled<u8>(8192u64, 0u8)
     let hdr_end_opt: Option<u64> = .None
     let cl_opt: Option<u64> = .None
+    let max_body: u64 = 262_144u64
     let reads: u64 = 0u64
     while reads < 256u64 {
         reads += 1u64
-        let n = try { std.sys.Net.recv_upto(fd, mut buf, 8192u64)? } catch { _ => 0u64 }
-        if n == 0u64 { break }
+        let n = IpcBridge.opul_sdk_fd_read(raw_fd, mut tmp)
+        if n < 0i32 { return .None }
+        if n == 0i32 { break }
+        let nu = n.to_u64()
+        let tr: [u8] = tmp
+        buf.push_bytes(tr[0..nu])
         if hdr_end_opt.is_none() {
             if find_header_end(buf) is .Some(he) {
                 hdr_end_opt = .Some(he)
                 let rr: [u8] = buf
                 cl_opt = parse_content_length(slice_to_str(rr[0..he]))
-                if cl_opt.is_none() { break }
+                if cl_opt is .Some(cl) {
+                    if cl > max_body { return .None }
+                } else {
+                    break
+                }
             }
         }
-        if hdr_end_opt is .Some(he) && cl_opt is .Some(cl) {
-            if buf.len() >= he + cl { break }
+        if hdr_end_opt is .Some(he) {
+            let avail = buf.len() - he
+            if cl_opt is .Some(cl) {
+                if avail >= cl { break }
+            }
+            if avail > max_body { return .None }
+        } else if buf.len() > 32768u64 {
+            return .None
         }
-        if buf.len() > 262_144u64 { break }
     }
-    let .Some(he) = hdr_end_opt else { return .None }
-    let raw: [u8] = buf
-    let hstr = slice_to_str(raw[0..he])
-    let lines = hstr.split("\r\n")
-    if lines.is_empty() { return .None }
-    let parts = lines[0].split(" ")
-    if parts.len() < 2u64 { return .None }
-    let method = parts[0].clone()
-    let target = parts[1].clone()
-    let q_idx = try { target.find("?")? } catch { _ => target.len() }
-    let path = target[0..q_idx].clone()
-    let query = if q_idx + 1u64 < target.len() { target[(q_idx + 1u64)..target.len()].clone() } else { "" }
-    let cl = cl_opt ?? 0u64
-    let bend = if he + cl <= raw.len() { he + cl } else { raw.len() }
-    let body = if bend > he { slice_to_str(raw[he..bend]) } else { "" }
-    .Some(HttpRequest { method: move method, path: move path, query: move query, body: move body })
+    parse_http_request_bytes(buf, max_body)
 }
 
-/// Write a JSON HTTP/1.1 response over an accepted Unix socket connection.
-pub fn write_http_json(fd: std.os.Fd, status: u16, status_text: str, json_body: str) -> bool needs { std.sys.Net } {
+/// Write a JSON HTTP/1.1 response over an accepted raw Unix socket fd (handles partial writes and `EINTR`).
+pub fn write_http_json_fd(raw_fd: i32, status: u16, status_text: str, json_body: str) -> bool needs { IpcBridge } {
+    if raw_fd < 0i32 { return false }
     let bbytes: [u8] = json_body
     let out = std.bytes.Bytes.with_capacity(160u64 + bbytes.len())
     out.push_str("HTTP/1.1 ")
@@ -334,5 +378,5 @@ pub fn write_http_json(fd: std.os.Fd, status: u16, status_text: str, json_body: 
     out.push_str("\r\nConnection: close\r\n\r\n")
     out.push_str(json_body)
     let raw: [u8] = out
-    try { std.sys.Net.send(fd, raw)?; true } catch { _ => false }
+    IpcBridge.opul_sdk_fd_write_all(raw_fd, raw) == 0i32
 }

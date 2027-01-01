@@ -1244,8 +1244,8 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                                 })
                                 v.rect("g-s2", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
 
-                                let login_avail = st.login_status != 3u64
-                                let enabled = st.login_status == 1u64
+                                let login_avail = st.login_status != opul_sdk.shell.LoginItemStatus.Unavailable
+                                let enabled = st.login_status == opul_sdk.shell.LoginItemStatus.Enabled
                                 let login_lbl = if !st.shell_synced {
                                     "Checking..."
                                 } else if !login_avail {
@@ -1318,13 +1318,15 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
             let raw_w = vp_w - side_w - 168.0
             let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
             let dur_f = st.cast_duration
-            let disp_time = if st.scrub_dragging { st.scrub_hover_secs } else { st.cast_time }
+            let is_dragging = st.scrub.is_dragging()
+            let is_scrub_active = st.scrub.is_active()
+            let disp_time = if is_dragging { st.scrub_hover_secs } else { st.cast_time }
             let disp_ratio = ui.clamp01((disp_time / dur_f).to_f32())
             let buf_r0 = ui.clamp01((st.cast_hls_base / dur_f).to_f32())
             let buf_r1 = ui.clamp01((if st.cast_hls_end > st.cast_hls_base { st.cast_hls_end / dur_f } else { disp_time / dur_f }).to_f32())
             let max_thumb: f32 = 14.0
-            let thumb_sz: f32 = if st.scrub_dragging { 14.0 } else if st.scrub_hovering { 13.0 } else { 11.0 }
-            let track_h: f32 = if st.scrub_hovering || st.scrub_dragging { 6.0 } else { 4.0 }
+            let thumb_sz: f32 = if is_dragging { 14.0 } else if is_scrub_active { 13.0 } else { 11.0 }
+            let track_h: f32 = if is_scrub_active { 6.0 } else { 4.0 }
             let travel = if scrub_w > max_thumb { scrub_w - max_thumb } else { 1.0 }
             let center_x = travel * disp_ratio + max_thumb * 0.5
             let thumb_x = center_x - thumb_sz * 0.5
@@ -1361,7 +1363,7 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
                                 }
                             })
                         })
-                        if st.scrub_hovering && !st.scrub_dragging {
+                        if st.scrub.is_hovering_only() {
                             let hx = if hover_x_local > 1.0 { hover_x_local - 1.0 } else { 0.0 }
                             v.row("scrub-tick-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: hx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
                                 v.rect("scrub-tick", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 11.0 }, style: s.scrub_tick })
@@ -1471,7 +1473,7 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
 // ============================================================================
 
 priv fn draw_output_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
-    if !st.show_output_menu { return }
+    if st.overlay != ActiveOverlay.OutputMenu { return }
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     let dy_pop: f32 = if anim { -5.0 } else { 0.0 }
     let quick_t = ui.Transition.Curve(motion.SWIFT.enter)
@@ -1586,7 +1588,7 @@ priv fn draw_output_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, m
 }
 
 priv fn draw_cmdk_palette(st: AppState, rows: Vec<CmdKEntry>, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
-    if !st.cmdk_open { return }
+    if st.overlay != ActiveOverlay.CmdK { return }
     let dy_pop: f32 = if anim { -6.0 } else { 0.0 }
     let quick_t = ui.Transition.Curve(motion.SWIFT.enter)
     let scrim_k = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim) })
@@ -1652,7 +1654,7 @@ priv fn draw_cmdk_palette(st: AppState, rows: Vec<CmdKEntry>, p: Palette, s: UiS
 }
 
 priv fn draw_thumb_preview(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
-    if !(st.cast_active && st.cast_duration > 1.0 && (st.scrub_hovering || st.scrub_dragging) && !st.cmdk_open && !st.show_output_menu && !st.show_cc_menu) { return }
+    if !(st.cast_active && st.cast_duration > 1.0 && st.scrub.is_active() && st.overlay == ActiveOverlay.None) { return }
     let vp = v.vp()
     let has_chapters = !st.cast_chapters.is_empty()
     let card_w: f32 = 168.0
@@ -1714,7 +1716,7 @@ priv fn draw_thumb_preview(st: AppState, p: Palette, s: UiStyles, mut v: ui.View
 }
 
 priv fn draw_cc_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, mut v: ui.View<Msg>) {
-    if !(st.show_cc_menu && st.cast_active) { return }
+    if !(st.overlay == ActiveOverlay.CcMenu && st.cast_active) { return }
     let dy_sm: f32 = if anim { 5.0 } else { 0.0 }
     let scrim_cc = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.scrim) })
     let pop_cc = v.style(ui.Style {
@@ -1877,7 +1879,7 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
 
-    if st.cast_active && !st.cmdk_open {
+    if st.cast_active && st.overlay != ActiveOverlay.CmdK {
         v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })

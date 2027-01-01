@@ -320,7 +320,10 @@ int32_t opul_sh_spawn_look(
         (void)posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
     }
     if (cwd) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
         (void)posix_spawn_file_actions_addchdir_np(&fa, cwd);
+#pragma clang diagnostic pop
     }
 
     char *argv[] = { bin, NULL };
@@ -1025,7 +1028,10 @@ uint64_t opul_sh_read_clipboard(uint8_t *out_buf, uint64_t out_cap) {
         if (!cstr) return 0u;
         size_t len = strlen(cstr);
         if (len == 0) return 0u;
-        if (len >= (size_t)out_cap) len = (size_t)out_cap - 1;
+        if (len >= (size_t)out_cap) {
+            len = (size_t)out_cap - 1;
+            while (len > 0 && (((unsigned char)cstr[len]) & 0xC0) == 0x80) len--;
+        }
         memcpy(out_buf, cstr, len);
         return (uint64_t)len;
     }

@@ -52,6 +52,63 @@ pub struct AirPlayState {
     pub volume: f64
 }
 
+/// Explicit macOS Launch-at-Login registration status (replaces magic `0..3` codes).
+@derive(Copy, Eq)
+pub enum LoginItemStatus {
+    Disabled
+    Enabled
+    RequiresApproval
+    Unavailable
+}
+
+pub fn LoginItemStatus.from_raw(raw: u64) -> LoginItemStatus {
+    if raw == 0u64 { LoginItemStatus.Disabled }
+    else if raw == 1u64 { LoginItemStatus.Enabled }
+    else if raw == 2u64 { LoginItemStatus.RequiresApproval }
+    else { LoginItemStatus.Unavailable }
+}
+
+pub fn LoginItemStatus.to_raw(s: LoginItemStatus) -> u64 {
+    match s {
+        .Disabled => 0u64,
+        .Enabled => 1u64,
+        .RequiresApproval => 2u64,
+        .Unavailable => 3u64,
+    }
+}
+
+/// Explicit Shell-hosted AirPlay 2 transport command (replaces magic `1..6` integers).
+@derive(Copy, Eq)
+pub enum AirPlayCmd {
+    Pause
+    Resume
+    Seek
+    Volume
+    Mute
+    Stop
+}
+
+pub fn AirPlayCmd.to_raw(c: AirPlayCmd) -> u64 {
+    match c {
+        .Pause => 1u64,
+        .Resume => 2u64,
+        .Seek => 3u64,
+        .Volume => 4u64,
+        .Mute => 5u64,
+        .Stop => 6u64,
+    }
+}
+
+pub fn AirPlayCmd.from_raw(raw: u64) -> Option<AirPlayCmd> {
+    if raw == 1u64 { .Some(AirPlayCmd.Pause) }
+    else if raw == 2u64 { .Some(AirPlayCmd.Resume) }
+    else if raw == 3u64 { .Some(AirPlayCmd.Seek) }
+    else if raw == 4u64 { .Some(AirPlayCmd.Volume) }
+    else if raw == 5u64 { .Some(AirPlayCmd.Mute) }
+    else if raw == 6u64 { .Some(AirPlayCmd.Stop) }
+    else { .None }
+}
+
 pub struct ShellStatus {
     pub online: bool
     pub active_look_id: str
@@ -62,7 +119,7 @@ pub struct ShellStatus {
     pub last_crash: Option<opul_sdk.looks.CrashReport>
     pub target: PlaybackTarget
     pub airplay: AirPlayState
-    pub login_status: u64
+    pub login_status: LoginItemStatus
     pub local_net_denied: bool
 }
 
@@ -99,7 +156,7 @@ pub fn empty_shell_status() -> ShellStatus {
         last_crash: .None,
         target: default_target(),
         airplay: empty_airplay(),
-        login_status: 3u64,
+        login_status: LoginItemStatus.Unavailable,
         local_net_denied: false,
     }
 }
@@ -205,7 +262,7 @@ pub fn parse_shell_status(body: str) -> ShellStatus {
         last_crash: move crash_opt,
         target: move target,
         airplay: move ap,
-        login_status: try { c.field("login_status")?.as_u64()? } catch { _ => 3u64 },
+        login_status: LoginItemStatus.from_raw(try { c.field("login_status")?.as_u64()? } catch { _ => 3u64 }),
         local_net_denied: try { c.field("local_net_denied")?.as_bool()? } catch { _ => false },
     }
 }
@@ -347,9 +404,9 @@ pub fn ShellClient.airplay_play(c: ShellClient, url: str, start_secs: f64) -> bo
     }
 }
 
-/// Durable AirPlay control hosted by Shell (`cmd`: 1=pause, 2=resume, 3=seek, 4=volume, 5=mute, 6=stop).
-pub fn ShellClient.airplay_control(c: ShellClient, cmd: u64, val: f64) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
-    let body = "{\"cmd\":$cmd,\"val\":${opul_sdk.fmt.format_f64_2(val)}}"
+/// Durable AirPlay control hosted by Shell.
+pub fn ShellClient.airplay_control(c: ShellClient, cmd: AirPlayCmd, val: f64) -> bool needs { std.sys.Net, opul_sdk.ipc.IpcBridge } {
+    let body = "{\"cmd\":${cmd.to_raw()},\"val\":${opul_sdk.fmt.format_f64_2(val)}}"
     match opul_sdk.ipc.call_timeout(c.sock_path, "POST", "/shell/v1/airplay/control", .Some(move body), 3000i32) {
         .Some((code, _)) => code == 200u16,
         .None => false,

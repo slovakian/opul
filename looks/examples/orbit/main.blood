@@ -6,6 +6,9 @@
 /// - Clicking directly in space selects/targets planets or beacons; HUD controls stream, cast, pause, or switch back to Default.
 namespace opul_look_orbit
 
+const MAX_ORBIT_PLANETS: u64 = 6u64
+const MAX_TV_BEACONS: u64 = 6u64
+
 pub struct State {
     pub env: opul_sdk.shell.ShellEnv
     pub online: bool
@@ -204,7 +207,7 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
             }
 
             // Orbiting BitTorrent Transfers as interactive planets + progress rings + peer arcs
-            let max_tr = if transfers.len() > 6u64 { 6u64 } else { transfers.len() }
+            let max_tr = if transfers.len() > MAX_ORBIT_PLANETS { MAX_ORBIT_PLANETS } else { transfers.len() }
             for i in 0u64..max_tr {
                 let t = transfers[i]
                 let (px, py, _or) = orbit_pos(cx, cy, min_dim, i, phase, t.download_bps)
@@ -236,7 +239,7 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
             }
 
             // Outer-ring Cast TV constellation beacons
-            let max_dev = if devices.len() > 6u64 { 6u64 } else { devices.len() }
+            let max_dev = if devices.len() > MAX_TV_BEACONS { MAX_TV_BEACONS } else { devices.len() }
             for di in 0u64..max_dev {
                 let d = devices[di]
                 let (bx, by) = beacon_pos(cx, cy, min_dim, di, max_dev)
@@ -434,8 +437,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                     clean = false
                     let spec = ui.app.WindowSpec {
                         kind: ui.app.WindowKind.Standard {
-                            initial_size: ui.app.Size { w: 1120.0, h: 700.0 },
-                            min: .Some(ui.app.Size { w: 800.0, h: 520.0 }),
+                            initial_size: ui.Size { w: 1120.0, h: 700.0 },
+                            min: .Some(ui.Size { w: 800.0, h: 520.0 }),
                             toolbar: ui.app.Toolbar.Unified { sidebar_w: 0.0 },
                         },
                         theme: ui.tokens.Theme.Dark,
@@ -525,7 +528,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                         let cy = h * 0.52
                                         let min_dim = if w < h { w } else { h }
                                         let hit = false
-                                        let max_tr = if st.transfers.len() > 8u64 { 8u64 } else { st.transfers.len() }
+                                        let max_tr = if st.transfers.len() > MAX_ORBIT_PLANETS { MAX_ORBIT_PLANETS } else { st.transfers.len() }
                                         for i in 0u64..max_tr {
                                             let (px, py, _) = orbit_pos(cx, cy, min_dim, i, st.phase, st.transfers[i].download_bps)
                                             let dx = x - px
@@ -537,7 +540,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                             }
                                         }
                                         if !hit {
-                                            let max_d = if st.devices.len() > 6u64 { 6u64 } else { st.devices.len() }
+                                            let max_d = if st.devices.len() > MAX_TV_BEACONS { MAX_TV_BEACONS } else { st.devices.len() }
                                             for di in 0u64..max_d {
                                                 let (bx, by) = beacon_pos(cx, cy, min_dim, di, max_d)
                                                 let dx = x - bx

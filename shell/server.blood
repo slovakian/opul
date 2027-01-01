@@ -65,7 +65,7 @@ pub fn render_shell_status_json(st: ShellState) -> str needs { std.sys.Fs } {
     out.push_str(",\"volume\":")
     out.push_str(opul_sdk.fmt.format_f64_2(st.airplay.volume))
     out.push_str("},\"login_status\":")
-    out.push_u64(st.login_status)
+    out.push_u64(st.login_status.to_raw())
     out.push_str(",\"local_net_denied\":")
     out.push_str(if st.local_net_denied { "true" } else { "false" })
     out.push_byte('}')
@@ -178,10 +178,13 @@ pub fn handle_rpc(
     if m == "POST" && p == "/shell/v1/airplay/control" {
         let raw: [u8] = req.body
         let c = std.json.Cursor.new(raw)
-        let cmd = try { c.field("cmd")?.as_u64()? } catch { _ => 0u64 }
+        let cmd_raw = try { c.field("cmd")?.as_u64()? } catch { _ => 0u64 }
+        let .Some(cmd) = opul_sdk.shell.AirPlayCmd.from_raw(cmd_raw) else {
+            return (400u16, json_err("Invalid AirPlay command"))
+        }
         let val = try { c.field("val")?.as_f64()? } catch { _ => 0.0 }
-        if cmd == 6u64 { st.airplay_url = "" }
-        let ok = ShellBridge.opul_sh_airplay_control(cmd, val) == 1u64
+        if cmd == opul_sdk.shell.AirPlayCmd.Stop { st.airplay_url = "" }
+        let ok = ShellBridge.opul_sh_airplay_control(cmd.to_raw(), val) == 1u64
         return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
     }
 
@@ -210,7 +213,9 @@ pub fn handle_rpc(
         let raw: [u8] = req.body
         let en = try { std.json.Cursor.new(raw).field("enable")?.as_bool()? } catch { _ => false }
         let ok = ShellBridge.opul_sh_login_item_set(if en { 1u64 } else { 0u64 }) == 1u64
-        if ok { st.login_status = if en { 1u64 } else { 0u64 } }
+        if ok {
+            st.login_status = if en { opul_sdk.shell.LoginItemStatus.Enabled } else { opul_sdk.shell.LoginItemStatus.Disabled }
+        }
         return (200u16, if ok { "{\"ok\":true}" } else { "{\"ok\":false}" })
     }
 
@@ -244,13 +249,13 @@ pub fn handle_rpc(
 }
 
 /// Dedicated background accept loop for `shell.sock`.
-/// Posts each parsed HTTP request into `mailbox`, wakes the Shell main thread, and replies.
+/// Posts each parsed HTTP request into `mailbox` with a unique monotonic ID, wakes the Shell main thread, and replies.
 pub fn run_rpc_server(
     listen_fd: i32,
     mailbox: std.sync.Shared<std.sync.Mutex<RpcMailbox>>,
     stop_flag: std.sync.Shared<std.sync.Atomic<bool>>,
     wake_w: i32,
-) needs { std.sys.Net, std.sys.Clock, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Clock, opul_sdk.ipc.IpcBridge } {
     loop {
         if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
         let cfd_raw = opul_sdk.ipc.accept_unix_nb(listen_fd)
@@ -258,13 +263,11 @@ pub fn run_rpc_server(
             std.time.sleep(std.time.millis(15i64))
             continue
         }
-        let cfd = std.os.from_raw(cfd_raw)
-        defer std.sys.Net.close_quiet(move cfd)
+        defer opul_sdk.ipc.close_fd(cfd_raw)
 
-        if opul_sdk.ipc.read_http_request(cfd) is .Some(req) {
-            std.sync.Shared.with_mutex(mailbox, { mut mb =>
-                mb.req = .Some(move req)
-                mb.reply = .None
+        if opul_sdk.ipc.read_http_request_fd(cfd_raw) is .Some(req) {
+            let my_id = std.sync.Shared.with_mutex(mailbox, { mut mb =>
+                mb.submit(move req)
             })
             opul_sdk.ipc.signal_wake(wake_w)
 
@@ -273,13 +276,7 @@ pub fn run_rpc_server(
             for _ in 0u64..25000u64 {
                 if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
                 let got = std.sync.Shared.with_mutex(mailbox, { mut mb =>
-                    match mb.reply.clone() {
-                        .Some(r) => {
-                            mb.reply = .None
-                            Option<(u16, str)>.Some(move r)
-                        },
-                        .None => Option<(u16, str)>.None,
-                    }
+                    mb.take_reply(my_id)
                 })
                 if move got is .Some(r) {
                     reply_opt = .Some(move r)
@@ -290,10 +287,10 @@ pub fn run_rpc_server(
             match move reply_opt {
                 .Some((code, body)) => {
                     let txt = if code == 200u16 { "OK" } else if code == 400u16 { "Bad Request" } else if code == 422u16 { "Unprocessable Entity" } else if code == 404u16 { "Not Found" } else { "Error" }
-                    let _ = opul_sdk.ipc.write_http_json(cfd, code, txt, body)
+                    let _ = opul_sdk.ipc.write_http_json_fd(cfd_raw, code, txt, body)
                 },
                 .None => {
-                    let _ = opul_sdk.ipc.write_http_json(cfd, 504u16, "Timeout", "{\"ok\":false,\"error\":\"Shell timed out\"}")
+                    let _ = opul_sdk.ipc.write_http_json_fd(cfd_raw, 504u16, "Timeout", "{\"ok\":false,\"error\":\"Shell timed out\"}")
                 },
             }
         }

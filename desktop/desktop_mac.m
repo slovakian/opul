@@ -58,7 +58,10 @@ uint64_t opul_desk_read_clipboard(uint8_t *out_buf, uint64_t out_cap) {
         if (!cstr) return 0;
         size_t len = strlen(cstr);
         if (len == 0) return 0;
-        if (len >= (size_t)out_cap) len = (size_t)out_cap - 1;
+        if (len >= (size_t)out_cap) {
+            len = (size_t)out_cap - 1;
+            while (len > 0 && (((unsigned char)cstr[len]) & 0xC0) == 0x80) len--;
+        }
         memcpy(out_buf, cstr, len);
         return (uint64_t)len;
     }

@@ -39,7 +39,7 @@ pub enum LiveJob {
     DismissCrash
     SetShellTarget { target: opul_sdk.shell.PlaybackTarget }
     AirPlayPlay { url: str, start_secs: f64 }
-    AirPlayControl { cmd: u64, val: f64 }
+    AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd, val: f64 }
     AirPlayPicker { x: f64, y: f64 }
     SetLoginItem { enable: bool }
     OpenLocalNetSettings
@@ -85,10 +85,17 @@ pub fn drain_events(events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>) -> 
     })
 }
 
-priv fn open_local_path_detached(path: str) needs { std.sys.Process } {
+priv fn open_local_path_detached(path: str) needs { std.sys.Fs, std.sys.Process } {
     if path.is_empty() { return }
+    let prog = if std.sys.Fs.exists("/usr/bin/open") ?? false {
+        "/usr/bin/open"
+    } else if std.sys.Fs.exists("/usr/bin/xdg-open") ?? false {
+        "/usr/bin/xdg-open"
+    } else {
+        return
+    }
     let cmd = std.sys.Command {
-        program: "/usr/bin/open",
+        program: prog,
         args: [path.clone()],
         cwd: "",
         stdout: std.sys.Stream.Null,
@@ -120,7 +127,7 @@ priv fn exec_play_target(
     target_proto: str,
     events: std.sync.Shared<std.sync.Mutex<Vec<LiveEvent>>>,
     wake_w: i32,
-) needs { std.sys.Net, std.sys.Process, opul_sdk.ipc.IpcBridge } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Process, opul_sdk.ipc.IpcBridge } {
     let want_cast = (!target_ip.is_empty() || target_proto == "airplay") && opul_sdk.fmt.is_castable_kind(content_kind)
     if !want_cast {
         if hash_opt is .Some(ih) {
@@ -204,7 +211,7 @@ priv fn build_standalone_shell_status(builtin_dir: str, user_dir: str, look_id: 
         last_crash: move crash,
         target: opul_sdk.shell.default_target(),
         airplay: opul_sdk.shell.empty_airplay(),
-        login_status: 3u64,
+        login_status: opul_sdk.shell.LoginItemStatus.Unavailable,
         local_net_denied: false,
     }
 }
@@ -329,7 +336,7 @@ pub fn run_action_worker(
             .LaunchSource { source, target_ip, target_name, target_port, target_proto } => {
                 let (online, _, _, _) = core.fetch_fast()
                 if !online { let _ = opul_sdk.core.spawn_daemon(home_dir) }
-                let is_torrent = source.starts_with("magnet:") || source.ends_with(".torrent") || source.len() == 40u64
+                let is_torrent = opul_sdk.fmt.is_torrent_source(source)
                 if is_torrent {
                     let res = core.add_source(source, true, false, false, 8000u64)
                     if res.ok {
@@ -434,7 +441,7 @@ pub fn run_action_worker(
                         emit(events, wake_w, LiveEvent.CastSync { snap: move snap, from_action: true })
                     }
                     if action == "stop" {
-                        let _ = shell.airplay_control(6u64, 0.0)
+                        let _ = shell.airplay_control(opul_sdk.shell.AirPlayCmd.Stop, 0.0)
                         emit(events, wake_w, LiveEvent.ActionDone { msg: "Stopped casting", is_err: false })
                     }
                 } else {
@@ -586,12 +593,28 @@ pub fn run_live_poller(
             }
         }
 
-        // 2. Poll Core transfers & stats
-        let (online, stats, transfers, fast_sig) = core.fetch_fast()
-        let has_active = !transfers.is_empty() || last_cast_active
-        if fast_sig != last_fast_sig {
-            last_fast_sig = move fast_sig
-            emit(events, wake_w, LiveEvent.FastSync { online, stats: move stats, transfers: move transfers })
+        // 2. Poll Core transfers & stats (never wipe transfer list on transient partial errors!)
+        let online = false
+        let has_active = last_cast_active
+        match core.fetch_fast_checked() {
+            .Ok { stats, transfers, sig: fast_sig } => {
+                online = true
+                has_active = !transfers.is_empty() || last_cast_active
+                if fast_sig != last_fast_sig {
+                    last_fast_sig = move fast_sig
+                    emit(events, wake_w, LiveEvent.FastSync { online: true, stats: move stats, transfers: move transfers })
+                }
+            },
+            .Offline => {
+                if !last_fast_sig.is_empty() {
+                    last_fast_sig = ""
+                    emit(events, wake_w, LiveEvent.FastSync { online: false, stats: opul_sdk.core.empty_stats(), transfers: [] })
+                }
+            },
+            .PartialError => {
+                // Core stats responded, `/torrents` transiently failed -> keep previous UI list intact
+                online = true
+            },
         }
 
         if online {

@@ -58,6 +58,7 @@ Every layer is written in [Blood](https://blood-lang.org) (with thin POSIX/AppKi
 
 ### 3. Looks (`looks/` and `~/.config/opul/looks/`)
 - **Built-in Default Look** (`looks/default/`, entry `opul_look_default.main`): Provides Opul's calm, native macOS interface (Downloads, Library, TV casting, scrubber thumbnails, `⌘K` palette, Look switcher, crash recovery banner). Built strictly on `opul_sdk` + `opul_desktop`—on the exact same footing as any custom Look, with zero hardcoded privileges.
+- **Built-in Classic Mac Look** (`looks/classic-mac/`, entry `opul_look_classic_mac.main`): Early retro Macintosh System 6/7 desktop Look with stippled canvas, striped title bars, pixel icons, and Control Panels—also built strictly on `opul_sdk` + `opul_desktop`.
 - **Templates & Reference Examples**:
   - `looks/starter/` — Minimal ~250-line Look used by `opul look new`.
   - `looks/examples/orbit/` — Live GPU-canvas star system (`ui.canvas.Ctx`) where transfers orbit a central star as interactive planets and nearby TVs act as clickable Cast beacons.
@@ -95,7 +96,7 @@ HTTP/1.1 + JSON over owner-only Unix socket. Key endpoints (all wrapped in `opul
 ### Shell Unix Socket (`~/.local/state/opul/shell.sock`)
 HTTP/1.1 + JSON over owner-only Unix socket (all wrapped in `opul_sdk.shell.ShellClient`):
 - `GET /shell/v1/status` — active Look, installed Looks, `last_crash`, synced playback target, durable AirPlay state, login-item & local-network status
-- `POST /shell/v1/events/poll` — drain queued Shell -> Look commands (`show`, `shutdown`, `toggle_theme`, `open_source`, `target_changed`)
+- `POST /shell/v1/events/poll` — drain queued Shell -> Look commands (`show`, `shutdown`, `toggle_theme`, `open_settings`, `open_source`, `target_changed`)
 - `POST /shell/v1/looks/switch` (`{"id": "..."}`), `POST /shell/v1/looks/reload`, `POST /shell/v1/looks/reset`
 - `POST /shell/v1/target` — synchronize active playback target across Shell menu bar and Looks
 - `POST /shell/v1/airplay/play|control|picker` — durable AirPlay 2 playback hosted in Shell
@@ -109,6 +110,7 @@ HTTP/1.1 + JSON over owner-only Unix socket (all wrapped in `opul_sdk.shell.Shel
 | `/Applications/Opul.app/Contents/MacOS/Opul` | Thin macOS Shell host |
 | `/Applications/Opul.app/Contents/MacOS/opul-cli` | Bundled headless Core engine + CLI |
 | `/Applications/Opul.app/Contents/Resources/looks/default/` | Built-in Default Look (`look.toml` + `build/look`) |
+| `/Applications/Opul.app/Contents/Resources/looks/classic-mac/` | Built-in Classic Mac Look (`look.toml` + `build/look`) |
 | `/Applications/Opul.app/Contents/Resources/look-template/` | Offline SDK + starter/orbit templates for `opul look new` |
 | `~/.local/bin/opul` (`bt`, `torr`) | Headless Core engine + CLI + `opul look` |
 | `~/.local/bin/opul-shell` | Standalone Shell binary |
@@ -117,6 +119,6 @@ HTTP/1.1 + JSON over owner-only Unix socket (all wrapped in `opul_sdk.shell.Shel
 | `~/.local/state/opul/active-look` | Persisted active Look ID |
 | `~/.local/state/opul/last-crash.json` | Most recent Look crash/recovery report |
 | `~/.local/state/opul/logs/<id>.log` | Per-Look runtime & build logs |
-| `~/.local/state/opul/look-data/<id>/` | Per-Look persistent preferences & custom state (`OPUL_LOOK_DATA_DIR`) |
+| `~/.local/state/opul/looks/<id>/` | Per-Look persistent preferences & custom state (`OPUL_LOOK_DATA_DIR`) |
 | `~/.local/state/torr/torr.sock` | Core Unix control socket (`0600`) |
 | `~/.config/torr/config.toml` | Core BitTorrent & streaming configuration |

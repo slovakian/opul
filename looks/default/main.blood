@@ -102,7 +102,10 @@ priv fn dispatch_cast_seek(
         target
     }
     if record_undo {
-        let prev_t = if st.scrub_dragging { st.scrub_pre_drag_secs } else { st.cast_time }
+        let prev_t = match st.scrub {
+            .Dragging { pre_drag_secs } => pre_drag_secs,
+            _ => st.cast_time,
+        }
         let dt = if prev_t >= clamped { prev_t - clamped } else { clamped - prev_t }
         if dt >= 2.0 { st.last_pre_seek_secs = .Some(prev_t) }
     }
@@ -111,7 +114,7 @@ priv fn dispatch_cast_seek(
     st.pending_seek_secs = .None
     if st.cast_airplay && clamped >= st.cast_hls_base && st.cast_hls_end > st.cast_hls_base + 2.0 && clamped <= st.cast_hls_end - 2.0 {
         let rel = clamped - st.cast_hls_base
-        dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 3u64, val: rel })
+        dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd.Seek, val: rel })
         st.cast_optimistic_until_ns = std.perf.now_ns() + 2_000_000_000u64
         return
     }
@@ -149,7 +152,7 @@ priv fn start_playback_request(
     let already_our_cast = is_our_cast_target(st)
     if want_cast && st.target_proto != "airplay" && st.target_busy && !st.allow_busy_tv && !already_our_cast {
         set_toast(mut st, "${st.target_name} is in use. Click 'Play anyway' in the TV menu.", true)
-        st.show_output_menu = true
+        st.overlay = ActiveOverlay.OutputMenu
         return
     }
     st.busy_action = if want_cast {
@@ -188,14 +191,14 @@ priv fn launch_source_async(mut st: AppState, tx: std.sync.Sink<opul_sdk.live.Li
     let already_our_cast = is_our_cast_target(st)
     if is_tv && st.target_proto != "airplay" && st.target_busy && !st.allow_busy_tv && !already_our_cast {
         set_toast(mut st, "${st.target_name} is in use. Click 'Play anyway' in the TV menu.", true)
-        st.show_output_menu = true
+        st.overlay = ActiveOverlay.OutputMenu
         return
     }
     st.input_field.set("")
     st.nav = NavView.Downloads
     st.prev_nav = NavView.Downloads
     st.kind_filter = KindFilter.All
-    st.show_output_menu = false
+    st.overlay = ActiveOverlay.None
     st.busy_action = if is_tv { "Adding..." } else { "Adding torrent..." }
     dispatch_job(tx, opul_sdk.live.LiveJob.LaunchSource {
         source: move src,
@@ -238,13 +241,13 @@ priv fn apply_live_events(
                 st.login_status = status.login_status
                 if status.airplay.active && st.cast_active && st.cast_airplay {
                     st.cast_airplay_ext = status.airplay.external_active
-                    if !st.scrub_dragging && st.pending_seek_secs.is_none() {
+                    if now_ns >= st.cast_optimistic_until_ns && !st.scrub.is_dragging() && st.pending_seek_secs.is_none() {
                         st.cast_time = status.airplay.current_time
                     }
                     if status.airplay.duration > st.cast_duration {
                         st.cast_duration = status.airplay.duration
                     }
-                    if !status.airplay.state.is_empty() && status.airplay.state != "IDLE" {
+                    if now_ns >= st.cast_optimistic_until_ns && !status.airplay.state.is_empty() && status.airplay.state != "IDLE" {
                         st.cast_state = status.airplay.state.clone()
                     }
                 }
@@ -266,8 +269,7 @@ priv fn apply_live_events(
                             opul_desktop.activate_window()
                             if st.nav != NavView.Settings { st.prev_nav = st.nav }
                             st.nav = NavView.Settings
-                            st.show_output_menu = false
-                            st.show_cc_menu = false
+                            st.overlay = ActiveOverlay.None
                             st.confirm_remove = ""
                             st.settings_section = if section == "general" {
                                 SettingsSection.General
@@ -328,7 +330,7 @@ priv fn apply_live_events(
                         st.perm_denied_polls = 0u64
                         perm_denied.with { a => a.store(false, std.sync.Ordering.Release) }
                     }
-                    if !st.scrub_dragging && st.pending_seek_secs.is_none() {
+                    if !st.scrub.is_dragging() && st.pending_seek_secs.is_none() {
                         st.cast_time = snap.current_time
                     }
                     if snap.duration > 0.0 { st.cast_duration = snap.duration }
@@ -359,7 +361,7 @@ priv fn apply_live_events(
                         st.thumb_unbuffered = false
                         st.thumb_req_bucket = std.u64.MAX
                         st.thumb_shown_bucket = std.u64.MAX
-                        st.show_cc_menu = false
+                        if st.overlay == ActiveOverlay.CcMenu { st.overlay = ActiveOverlay.None }
                         st.last_pre_seek_secs = .None
                     }
                     if !st.user_picked_output && st.target_ip.is_empty() && (!snap.device_ip.is_empty() || snap.airplay) {
@@ -394,9 +396,8 @@ priv fn apply_live_events(
                     st.cast_next_torrent = ""
                     st.cast_next_file_idx = .None
                     st.last_pre_seek_secs = .None
-                    st.show_cc_menu = false
-                    st.scrub_hovering = false
-                    st.scrub_dragging = false
+                    if st.overlay == ActiveOverlay.CcMenu { st.overlay = ActiveOverlay.None }
+                    st.scrub = ScrubState.Idle
                     st.pending_seek_secs = .None
                     st.thumb_cache.clear()
                     st.thumb_rgba.clear()
@@ -527,14 +528,15 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
                 icon: if paused { "play.fill" } else { "pause.fill" },
                 title: if paused { "Resume Casting" } else { "Pause Casting" },
                 subtitle: "${st.cast_device} · ${st.cast_title}",
-                kind: "action", arg1: "cast_toggle", arg2: "", arg3: "", port: 0u64, busy: false, score: s1 + 80u64,
+                action: CmdKAction.CastToggle,
+                score: s1 + 80u64,
             })
         }
         let s2 = score_cmdk_match(ql, "Stop Casting", "Disconnect from ${st.cast_device}", "cast tv stop disconnect")
         if s2 > 0u64 {
             raw.push(CmdKEntry {
                 icon: "stop.fill", title: "Stop Casting", subtitle: "Disconnect from ${st.cast_device}",
-                kind: "action", arg1: "cast_stop", arg2: "", arg3: "", port: 0u64, busy: false, score: s2 + 75u64,
+                action: CmdKAction.CastStop, score: s2 + 75u64,
             })
         }
         if !st.cast_next_title.is_empty() {
@@ -542,7 +544,7 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
             if sn > 0u64 {
                 raw.push(CmdKEntry {
                     icon: "forward.end.fill", title: "Play Next Episode", subtitle: st.cast_next_title.clone(),
-                    kind: "action", arg1: "cast_next", arg2: "", arg3: "", port: 0u64, busy: false, score: sn + 72u64,
+                    action: CmdKAction.CastNext, score: sn + 72u64,
                 })
             }
         }
@@ -552,7 +554,7 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
             raw.push(CmdKEntry {
                 icon: "play.circle.fill", title: "Continue Watching",
                 subtitle: "${opul_sdk.fmt.trunc_label(st.last_cast.title, 34u64)} · ${opul_sdk.fmt.fmt_clock(st.last_cast.current_time)}",
-                kind: "action", arg1: "resume_last", arg2: "", arg3: "", port: 0u64, busy: false, score: sr + 78u64,
+                action: CmdKAction.ResumeLastCast, score: sr + 78u64,
             })
         }
     }
@@ -564,8 +566,8 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         if sc > 0u64 {
             raw.push(CmdKEntry {
                 icon: opul_sdk.fmt.kind_icon_name(t.content_kind), title: t.name.clone(), subtitle: move sub,
-                kind: "transfer", arg1: t.info_hash.clone(), arg2: t.content_kind.clone(), arg3: t.output_folder.clone(),
-                port: 0u64, busy: false, score: sc + 50u64,
+                action: CmdKAction.PlayTransfer { hash: t.info_hash.clone(), content_kind: t.content_kind.clone() },
+                score: sc + 50u64,
             })
         }
     }
@@ -577,8 +579,13 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         if sc > 0u64 {
             raw.push(CmdKEntry {
                 icon: opul_sdk.fmt.kind_icon_name(item.content_kind), title: item.name.clone(), subtitle: move verb,
-                kind: "library", arg1: item.info_hash.clone(), arg2: item.main_file.clone(), arg3: "${item.content_kind}|${item.dir}",
-                port: 0u64, busy: false, score: sc + 40u64,
+                action: CmdKAction.PlayLibrary {
+                    hash: item.info_hash.clone(),
+                    file_path: item.main_file.clone(),
+                    dir_path: item.dir.clone(),
+                    content_kind: item.content_kind.clone(),
+                },
+                score: sc + 40u64,
             })
         }
     }
@@ -593,7 +600,8 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         if sc > 0u64 {
             raw.push(CmdKEntry {
                 icon: "sparkles", title: move title, subtitle: move sub,
-                kind: "look", arg1: lk.id.clone(), arg2: lk.name.clone(), arg3: "", port: 0u64, busy: false, score: sc + 26u64,
+                action: CmdKAction.SwitchLook { id: lk.id.clone() },
+                score: sc + 26u64,
             })
         }
     }
@@ -603,7 +611,7 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         raw.push(CmdKEntry {
             icon: "laptopcomputer", title: "Play on This Mac",
             subtitle: if !is_tv { "Selected · Local player" } else { "Switch output to this Mac" },
-            kind: "mac", arg1: "", arg2: "", arg3: "", port: 0u64, busy: false, score: smac + 20u64,
+            action: CmdKAction.SelectMac, score: smac + 20u64,
         })
     }
     for i in 0u64..st.devices.len() {
@@ -614,58 +622,65 @@ priv fn build_cmdk_entries(st: AppState) -> Vec<CmdKEntry> {
         if sc > 0u64 {
             raw.push(CmdKEntry {
                 icon: if d.protocol == "airplay" { "airplayvideo" } else { "tv" }, title: d.name.clone(), subtitle: move sub,
-                kind: "tv", arg1: d.ip.clone(), arg2: d.name.clone(), arg3: "${d.protocol}|${d.status}",
-                port: d.port, busy: d.busy, score: sc + 30u64,
+                action: CmdKAction.SelectTv {
+                    ip: d.ip.clone(),
+                    name: d.name.clone(),
+                    port: d.port,
+                    proto: d.protocol.clone(),
+                    busy: d.busy,
+                    status: d.status.clone(),
+                },
+                score: sc + 30u64,
             })
         }
     }
 
     if !st.transfers.is_empty() {
         let apa = score_cmdk_match(ql, "Pause All Downloads", "Pause every active torrent", "pause all stop transfers")
-        if apa > 0u64 { raw.push(CmdKEntry { icon: "pause.circle", title: "Pause All Downloads", subtitle: "Pause every active transfer", kind: "action", arg1: "pause_all", arg2: "", arg3: "", port: 0u64, busy: false, score: apa + 18u64 }) }
+        if apa > 0u64 { raw.push(CmdKEntry { icon: "pause.circle", title: "Pause All Downloads", subtitle: "Pause every active transfer", action: CmdKAction.PauseAll, score: apa + 18u64 }) }
         let ara = score_cmdk_match(ql, "Resume All Downloads", "Resume every paused torrent", "resume all start transfers")
-        if ara > 0u64 { raw.push(CmdKEntry { icon: "play.circle", title: "Resume All Downloads", subtitle: "Resume every paused transfer", kind: "action", arg1: "resume_all", arg2: "", arg3: "", port: 0u64, busy: false, score: ara + 18u64 }) }
+        if ara > 0u64 { raw.push(CmdKEntry { icon: "play.circle", title: "Resume All Downloads", subtitle: "Resume every paused transfer", action: CmdKAction.ResumeAll, score: ara + 18u64 }) }
     }
 
     let a_app = score_cmdk_match(ql, "Settings: Appearance", "Change Looks and color scheme (Cmd+,)", "settings preferences appearance looks theme")
     if a_app > 0u64 {
-        raw.push(CmdKEntry { icon: "paintbrush.fill", title: "Settings: Appearance", subtitle: "Looks & color scheme (Cmd+,)", kind: "action", arg1: "settings_appearance", arg2: "", arg3: "", port: 0u64, busy: false, score: a_app + 22u64 })
+        raw.push(CmdKEntry { icon: "paintbrush.fill", title: "Settings: Appearance", subtitle: "Looks & color scheme (Cmd+,)", action: CmdKAction.OpenSettings { section: SettingsSection.Appearance }, score: a_app + 22u64 })
     }
     let a_gen = score_cmdk_match(ql, "Settings: General", "Launch at Login, Downloads folder, Core status", "settings preferences general startup downloads")
     if a_gen > 0u64 {
-        raw.push(CmdKEntry { icon: "gearshape", title: "Settings: General", subtitle: "Startup & Core engine", kind: "action", arg1: "settings_general", arg2: "", arg3: "", port: 0u64, busy: false, score: a_gen + 18u64 })
+        raw.push(CmdKEntry { icon: "gearshape", title: "Settings: General", subtitle: "Startup & Core engine", action: CmdKAction.OpenSettings { section: SettingsSection.General }, score: a_gen + 18u64 })
     }
     let theme_lbl = if st.is_light { "Switch to Dark Theme" } else { "Switch to Light Theme" }
     let a_theme = score_cmdk_match(ql, theme_lbl, "Toggle Dark / Light appearance (Cmd+Shift+L)", "theme dark light appearance mode color")
     if a_theme > 0u64 {
-        raw.push(CmdKEntry { icon: if st.is_light { "moon.fill" } else { "sun.max.fill" }, title: theme_lbl, subtitle: "Cmd+Shift+L", kind: "action", arg1: "toggle_theme", arg2: "", arg3: "", port: 0u64, busy: false, score: a_theme + 17u64 })
+        raw.push(CmdKEntry { icon: if st.is_light { "moon.fill" } else { "sun.max.fill" }, title: theme_lbl, subtitle: "Cmd+Shift+L", action: CmdKAction.ToggleTheme, score: a_theme + 17u64 })
     }
     let a_lks = score_cmdk_match(ql, "Open Looks Folder", "Browse or add custom Blood Looks", "looks folder custom blood interface")
     if a_lks > 0u64 {
-        raw.push(CmdKEntry { icon: "sparkles", title: "Open Looks Folder", subtitle: "~/.config/opul/looks", kind: "action", arg1: "reveal_looks", arg2: "", arg3: "", port: 0u64, busy: false, score: a_lks + 16u64 })
+        raw.push(CmdKEntry { icon: "sparkles", title: "Open Looks Folder", subtitle: "~/.config/opul/looks", action: CmdKAction.RevealLooks, score: a_lks + 16u64 })
     }
     let a_paste = score_cmdk_match(ql, "Paste Magnet from Clipboard", "Add or watch link in clipboard (Cmd+Shift+V)", "paste clipboard magnet link")
     if a_paste > 0u64 {
-        raw.push(CmdKEntry { icon: "doc.on.clipboard", title: "Paste Magnet from Clipboard", subtitle: "Cmd+Shift+V", kind: "action", arg1: "paste", arg2: "", arg3: "", port: 0u64, busy: false, score: a_paste + 15u64 })
+        raw.push(CmdKEntry { icon: "doc.on.clipboard", title: "Paste Magnet from Clipboard", subtitle: "Cmd+Shift+V", action: CmdKAction.Paste, score: a_paste + 15u64 })
     }
     let a_file = score_cmdk_match(ql, "Open File or Torrent...", "Choose a local movie, book, or .torrent (Cmd+O)", "open file picker torrent movie")
     if a_file > 0u64 {
-        raw.push(CmdKEntry { icon: "folder", title: "Open File or Torrent...", subtitle: "Cmd+O", kind: "action", arg1: "open_file", arg2: "", arg3: "", port: 0u64, busy: false, score: a_file + 14u64 })
+        raw.push(CmdKEntry { icon: "folder", title: "Open File or Torrent...", subtitle: "Cmd+O", action: CmdKAction.OpenFile, score: a_file + 14u64 })
     }
     let a_scan = score_cmdk_match(ql, "Scan Wi-Fi for TVs", "Refresh Chromecast / Google TV list", "scan refresh wifi tv chromecast")
     if a_scan > 0u64 {
-        raw.push(CmdKEntry { icon: "arrow.clockwise", title: "Scan Wi-Fi for TVs", subtitle: "Discover TVs on local network", kind: "action", arg1: "scan", arg2: "", arg3: "", port: 0u64, busy: false, score: a_scan + 12u64 })
+        raw.push(CmdKEntry { icon: "arrow.clockwise", title: "Scan Wi-Fi for TVs", subtitle: "Discover TVs on local network", action: CmdKAction.ScanTvs, score: a_scan + 12u64 })
     }
     let a_dir = score_cmdk_match(ql, "Open Downloads Folder", "Reveal downloads folder in Finder", "downloads folder finder reveal")
     if a_dir > 0u64 {
-        raw.push(CmdKEntry { icon: "folder.fill", title: "Open Downloads Folder", subtitle: "Open in Finder", kind: "action", arg1: "open_dir", arg2: "", arg3: "", port: 0u64, busy: false, score: a_dir + 11u64 })
+        raw.push(CmdKEntry { icon: "folder.fill", title: "Open Downloads Folder", subtitle: "Open in Finder", action: CmdKAction.OpenDownloadsDir, score: a_dir + 11u64 })
     }
-    if st.login_status != 3u64 {
-        let on = st.login_status == 1u64
+    if st.login_status != opul_sdk.shell.LoginItemStatus.Unavailable {
+        let on = st.login_status == opul_sdk.shell.LoginItemStatus.Enabled
         let ltitle = if on { "Disable Launch at Login" } else { "Enable Launch at Login" }
         let a_login = score_cmdk_match(ql, ltitle, "Start Opul when you sign in to macOS", "login startup boot autostart")
         if a_login > 0u64 {
-            raw.push(CmdKEntry { icon: "power", title: ltitle, subtitle: if on { "Currently enabled" } else { "Currently off" }, kind: "action", arg1: "login", arg2: "", arg3: "", port: 0u64, busy: false, score: a_login + 9u64 })
+            raw.push(CmdKEntry { icon: "power", title: ltitle, subtitle: if on { "Currently enabled" } else { "Currently off" }, action: CmdKAction.ToggleLogin, score: a_login + 9u64 })
         }
     }
 
@@ -690,115 +705,135 @@ priv fn exec_cmdk_entry(
     entry: CmdKEntry,
     tx: std.sync.Sink<opul_sdk.live.LiveJob>,
 ) needs { std.sys.Env, std.sys.Fs, opul_desktop.DesktopBridge } {
-    st.cmdk_open = false
+    st.overlay = ActiveOverlay.None
     st.cmdk_field.set("")
     st.cmdk_selected = 0u64
 
-    if entry.kind == "look" {
-        st.switching_look = true
-        dispatch_job(tx, opul_sdk.live.LiveJob.SwitchLook { id: entry.arg1.clone() })
-    } else if entry.kind == "transfer" {
-        st.nav = NavView.Downloads
-        st.prev_nav = NavView.Downloads
-        start_playback_request(mut st, tx, .Some(entry.arg1.clone()), .None, entry.arg2)
-    } else if entry.kind == "library" {
-        let sep = try { entry.arg3.find("|")? } catch { _ => entry.arg3.len() }
-        let ckind = entry.arg3[0..sep].clone()
-        let dir_path = if sep + 1u64 < entry.arg3.len() { entry.arg3[(sep + 1u64)..entry.arg3.len()].clone() } else { "" }
-        if ckind == "files" || (ckind == "comic" && entry.arg2.is_empty()) {
-            let target = if !dir_path.is_empty() { dir_path } else { entry.arg2.clone() }
-            if !target.is_empty() { let _ = opul_desktop.reveal_in_finder(target, false) }
-        } else if !entry.arg2.is_empty() {
-            start_playback_request(mut st, tx, .None, .Some(entry.arg2.clone()), ckind)
-        } else {
-            start_playback_request(mut st, tx, .Some(entry.arg1.clone()), .None, ckind)
-        }
-    } else if entry.kind == "mac" {
-        st.user_picked_output = true
-        st.target_ip = ""
-        st.target_name = "This Mac"
-        st.target_port = 0u64
-        st.target_proto = ""
-        st.target_busy = false
-        st.target_status = ""
-        st.allow_busy_tv = false
-        sync_target_to_shell(st, tx)
-        set_toast(mut st, "Output set to This Mac", false)
-    } else if entry.kind == "tv" {
-        let psep = try { entry.arg3.find("|")? } catch { _ => entry.arg3.len() }
-        let proto = if psep < entry.arg3.len() { entry.arg3[0..psep].clone() } else { "chromecast" }
-        let tstatus = if psep + 1u64 < entry.arg3.len() { entry.arg3[(psep + 1u64)..entry.arg3.len()].clone() } else { "" }
-        st.user_picked_output = true
-        st.target_ip = entry.arg1.clone()
-        st.target_name = entry.arg2.clone()
-        st.target_port = entry.port
-        st.target_proto = move proto
-        st.target_busy = entry.busy
-        st.target_status = move tstatus
-        st.allow_busy_tv = false
-        sync_target_to_shell(st, tx)
-        set_toast(mut st, "Output set to ${entry.arg2}", false)
-    } else if entry.kind == "action" {
-        if entry.arg1 == "settings_appearance" {
+    match entry.action.clone() {
+        .SwitchLook { id } => {
+            st.switching_look = true
+            dispatch_job(tx, opul_sdk.live.LiveJob.SwitchLook { id: move id })
+        },
+        .PlayTransfer { hash, content_kind } => {
+            st.nav = NavView.Downloads
+            st.prev_nav = NavView.Downloads
+            start_playback_request(mut st, tx, .Some(move hash), .None, content_kind)
+        },
+        .PlayLibrary { hash, file_path, dir_path, content_kind } => {
+            if content_kind == "files" || (content_kind == "comic" && file_path.is_empty()) {
+                let target = if !dir_path.is_empty() { dir_path } else { file_path }
+                if !target.is_empty() { let _ = opul_desktop.reveal_in_finder(target, false) }
+            } else if !file_path.is_empty() {
+                start_playback_request(mut st, tx, .None, .Some(move file_path), content_kind)
+            } else {
+                start_playback_request(mut st, tx, .Some(move hash), .None, content_kind)
+            }
+        },
+        .SelectMac => {
+            st.user_picked_output = true
+            st.target_ip = ""
+            st.target_name = "This Mac"
+            st.target_port = 0u64
+            st.target_proto = ""
+            st.target_busy = false
+            st.target_status = ""
+            st.allow_busy_tv = false
+            sync_target_to_shell(st, tx)
+            set_toast(mut st, "Output set to This Mac", false)
+        },
+        .SelectTv { ip, name, port, proto, busy, status } => {
+            st.user_picked_output = true
+            st.target_ip = move ip
+            st.target_name = name.clone()
+            st.target_port = port
+            st.target_proto = move proto
+            st.target_busy = busy
+            st.target_status = move status
+            st.allow_busy_tv = false
+            sync_target_to_shell(st, tx)
+            set_toast(mut st, "Output set to $name", false)
+        },
+        .OpenSettings { section } => {
             if st.nav != NavView.Settings { st.prev_nav = st.nav }
             st.nav = NavView.Settings
-            st.settings_section = SettingsSection.Appearance
+            st.settings_section = section
             dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
-        } else if entry.arg1 == "settings_general" {
-            if st.nav != NavView.Settings { st.prev_nav = st.nav }
-            st.nav = NavView.Settings
-            st.settings_section = SettingsSection.General
-            dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
-        } else if entry.arg1 == "toggle_theme" {
+        },
+        .ToggleTheme => {
             st.is_light = !st.is_light
             save_theme_pref(st)
-        } else if entry.arg1 == "reveal_looks" {
+        },
+        .RevealLooks => {
             dispatch_job(tx, opul_sdk.live.LiveJob.RevealLooksDir)
-        } else if entry.arg1 == "pause_all" {
+        },
+        .PauseAll => {
             dispatch_job(tx, opul_sdk.live.LiveJob.PauseAll)
-        } else if entry.arg1 == "resume_all" {
+        },
+        .ResumeAll => {
             dispatch_job(tx, opul_sdk.live.LiveJob.ResumeAll)
-        } else if entry.arg1 == "paste" {
+        },
+        .Paste => {
             let clip = opul_desktop.read_clipboard()
             if clip.is_empty() { set_toast(mut st, "Your clipboard is empty", true) }
-            else if clip.starts_with("magnet:") || clip.ends_with(".torrent") || clip.starts_with("/") { launch_source_async(mut st, tx, clip) }
+            else if opul_sdk.fmt.is_torrent_source(clip) || clip.starts_with("/") { launch_source_async(mut st, tx, clip) }
             else { st.input_field.set(clip); st.show_add_bar = true; set_toast(mut st, "Pasted from clipboard", false) }
-        } else if entry.arg1 == "open_file" {
+        },
+        .OpenFile => {
             let chosen = opul_desktop.pick_file()
             if !chosen.is_empty() { launch_source_async(mut st, tx, chosen) }
-        } else if entry.arg1 == "scan" {
+        },
+        .ScanTvs => {
             if !st.scanning_tvs {
                 st.scanning_tvs = true
                 dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
             }
-        } else if entry.arg1 == "open_dir" {
+        },
+        .OpenDownloadsDir => {
             let dir = if st.download_dir.is_empty() { "${opul_sdk.ipc.home_dir()}/Downloads/torr" } else { st.download_dir.clone() }
             let _ = opul_desktop.reveal_in_finder(dir, false)
-        } else if entry.arg1 == "cast_toggle" && st.cast_active {
-            let is_paused = st.cast_state == "PAUSED"
-            st.cast_state = if is_paused { "PLAYING" } else { "PAUSED" }
-            st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
-            if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: if is_paused { 2u64 } else { 1u64 }, val: 0.0 }) }
-            dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0, seek_seq: 0u64 })
-        } else if entry.arg1 == "cast_stop" && st.cast_active {
-            if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 6u64, val: 0.0 }) }
-            st.cast_active = false
-            st.cast_airplay = false
-            st.cast_airplay_url = ""
-            st.cast_state = "IDLE"
-            st.pending_seek_secs = .None
-            st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
-            dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: "stop", val: 0.0, seek_seq: 0u64 })
-        } else if entry.arg1 == "cast_next" && st.cast_active {
-            dispatch_play_next_episode(mut st, tx)
-        } else if entry.arg1 == "resume_last" {
+        },
+        .CastToggle => {
+            if st.cast_active {
+                let is_paused = st.cast_state == "PAUSED"
+                st.cast_state = if is_paused { "PLAYING" } else { "PAUSED" }
+                st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
+                if st.cast_airplay {
+                    dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl {
+                        cmd: if is_paused { opul_sdk.shell.AirPlayCmd.Resume } else { opul_sdk.shell.AirPlayCmd.Pause },
+                        val: 0.0,
+                    })
+                }
+                dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0, seek_seq: 0u64 })
+            }
+        },
+        .CastStop => {
+            if st.cast_active {
+                if st.cast_airplay {
+                    dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd.Stop, val: 0.0 })
+                }
+                st.cast_active = false
+                st.cast_airplay = false
+                st.cast_airplay_url = ""
+                st.cast_state = "IDLE"
+                st.pending_seek_secs = .None
+                st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
+                dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: "stop", val: 0.0, seek_seq: 0u64 })
+            }
+        },
+        .CastNext => {
+            if st.cast_active { dispatch_play_next_episode(mut st, tx) }
+        },
+        .ResumeLastCast => {
             st.busy_action = "Resuming..."
             dispatch_job(tx, opul_sdk.live.LiveJob.ResumeLastCast)
-        } else if entry.arg1 == "login" && st.login_status != 3u64 {
-            let want = st.login_status != 1u64
-            st.login_status = if want { 1u64 } else { 0u64 }
-            dispatch_job(tx, opul_sdk.live.LiveJob.SetLoginItem { enable: want })
-        }
+        },
+        .ToggleLogin => {
+            if st.login_status != opul_sdk.shell.LoginItemStatus.Unavailable {
+                let want = st.login_status != opul_sdk.shell.LoginItemStatus.Enabled
+                st.login_status = if want { opul_sdk.shell.LoginItemStatus.Enabled } else { opul_sdk.shell.LoginItemStatus.Disabled }
+                dispatch_job(tx, opul_sdk.live.LiveJob.SetLoginItem { enable: want })
+            }
+        },
     }
 }
 
@@ -842,7 +877,7 @@ priv fn handle_msg(
                 st.toast_ticks -= 1u64
                 if st.toast_ticks == 0u64 { st.toast_msg = "" }
             }
-            if st.cast_active && st.cast_state == "PLAYING" && !st.scrub_dragging && st.pending_seek_secs.is_none() && st.busy_action != "Seeking..." {
+            if st.cast_active && st.cast_state == "PLAYING" && !st.scrub.is_dragging() && st.pending_seek_secs.is_none() && st.busy_action != "Seeking..." {
                 st.cast_time += 1.0
                 if st.cast_duration > 0.0 && st.cast_time > st.cast_duration {
                     st.cast_time = st.cast_duration
@@ -862,7 +897,7 @@ priv fn handle_msg(
                 st.prev_nav = nav
             }
             st.nav = nav
-            st.show_output_menu = false
+            st.overlay = ActiveOverlay.None
             st.confirm_remove = ""
             if nav == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
             if nav == NavView.Settings { dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell) }
@@ -871,16 +906,14 @@ priv fn handle_msg(
             if st.nav != NavView.Settings { st.prev_nav = st.nav }
             st.nav = NavView.Settings
             st.settings_section = section
-            st.show_output_menu = false
-            st.show_cc_menu = false
+            st.overlay = ActiveOverlay.None
             st.confirm_remove = ""
             dispatch_job(tx, opul_sdk.live.LiveJob.SyncShell)
         },
         .CloseSettings => {
             let back = if st.prev_nav == NavView.Settings { NavView.Downloads } else { st.prev_nav }
             st.nav = back
-            st.show_output_menu = false
-            st.show_cc_menu = false
+            st.overlay = ActiveOverlay.None
             st.confirm_remove = ""
             if back == NavView.Library { dispatch_job(tx, opul_sdk.live.LiveJob.SyncLibrary) }
         },
@@ -926,20 +959,24 @@ priv fn handle_msg(
             st.kind_filter = KindFilter.All
         },
         .ToggleOutputMenu => {
-            st.show_output_menu = !st.show_output_menu
-            if st.show_output_menu {
-                st.show_cc_menu = false
+            if st.overlay == ActiveOverlay.OutputMenu {
+                st.overlay = ActiveOverlay.None
+            } else {
+                st.overlay = ActiveOverlay.OutputMenu
                 if !st.scanning_tvs {
                     dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: false })
                 }
             }
         },
-        .CloseOutputMenu => { st.show_output_menu = false },
-        .ToggleCcMenu => {
-            st.show_cc_menu = !st.show_cc_menu
-            if st.show_cc_menu { st.show_output_menu = false }
+        .CloseOutputMenu => {
+            if st.overlay == ActiveOverlay.OutputMenu { st.overlay = ActiveOverlay.None }
         },
-        .CloseCcMenu => { st.show_cc_menu = false },
+        .ToggleCcMenu => {
+            st.overlay = if st.overlay == ActiveOverlay.CcMenu { ActiveOverlay.None } else { ActiveOverlay.CcMenu }
+        },
+        .CloseCcMenu => {
+            if st.overlay == ActiveOverlay.CcMenu { st.overlay = ActiveOverlay.None }
+        },
         .SelectMac => {
             st.user_picked_output = true
             st.target_ip = ""
@@ -949,7 +986,7 @@ priv fn handle_msg(
             st.target_busy = false
             st.target_status = ""
             st.allow_busy_tv = false
-            st.show_output_menu = false
+            st.overlay = ActiveOverlay.None
             sync_target_to_shell(st, tx)
         },
         .SelectAirPlay => {
@@ -961,7 +998,7 @@ priv fn handle_msg(
             st.target_busy = false
             st.target_status = ""
             st.allow_busy_tv = false
-            st.show_output_menu = false
+            st.overlay = ActiveOverlay.None
             sync_target_to_shell(st, tx)
             if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayPicker { x: 880.0, y: 48.0 }) }
         },
@@ -974,7 +1011,7 @@ priv fn handle_msg(
             st.target_busy = busy
             st.target_status = move status
             st.allow_busy_tv = false
-            st.show_output_menu = false
+            st.overlay = ActiveOverlay.None
             sync_target_to_shell(st, tx)
         },
         .OpenAirPlayPicker => { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayPicker { x: 860.0, y: 560.0 }) },
@@ -989,7 +1026,7 @@ priv fn handle_msg(
         .PasteAndWatch => {
             let clip = opul_desktop.read_clipboard()
             if clip.is_empty() { set_toast(mut st, "Your clipboard is empty", true) }
-            else if clip.starts_with("magnet:") || clip.ends_with(".torrent") || clip.starts_with("/") { launch_source_async(mut st, tx, clip) }
+            else if opul_sdk.fmt.is_torrent_source(clip) || clip.starts_with("/") { launch_source_async(mut st, tx, clip) }
             else { st.input_field.set(clip); st.show_add_bar = true; set_toast(mut st, "Pasted from clipboard", false) }
         },
         .OpenFilePicker => {
@@ -1058,12 +1095,12 @@ priv fn handle_msg(
                 st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
                 if action == "pause" {
                     st.cast_state = "PAUSED"
-                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 1u64, val: 0.0 }) }
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd.Pause, val: 0.0 }) }
                 } else if action == "resume" {
                     st.cast_state = "PLAYING"
-                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 2u64, val: 0.0 }) }
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd.Resume, val: 0.0 }) }
                 } else if action == "stop" {
-                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: 6u64, val: 0.0 }) }
+                    if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: opul_sdk.shell.AirPlayCmd.Stop, val: 0.0 }) }
                     st.cast_active = false
                     st.cast_airplay = false
                     st.cast_airplay_url = ""
@@ -1083,23 +1120,26 @@ priv fn handle_msg(
             request_thumb_for(mut st, clamped, thumb_req, thumb_tx)
         },
         .ScrubMove { secs, ratio, tx: track_x, ty: track_y, tw: track_w } => {
-            st.scrub_hovering = true
             st.scrub_hover_secs = secs
             st.scrub_hover_ratio = ratio
             st.scrub_track_x = track_x
             st.scrub_track_y = track_y
             st.scrub_track_w = track_w
-            if st.scrub_dragging {
-                st.cast_time = secs
-                st.cast_optimistic_until_ns = std.perf.now_ns() + 6_000_000_000u64
+            match st.scrub {
+                .Dragging { pre_drag_secs } => {
+                    st.scrub = ScrubState.Dragging { pre_drag_secs }
+                    st.cast_time = secs
+                    st.cast_optimistic_until_ns = std.perf.now_ns() + 6_000_000_000u64
+                },
+                _ => {
+                    st.scrub = ScrubState.Hovering
+                },
             }
             request_thumb_for(mut st, secs, thumb_req, thumb_tx)
         },
-        .ScrubLeave => { if !st.scrub_dragging { st.scrub_hovering = false } },
+        .ScrubLeave => { if !st.scrub.is_dragging() { st.scrub = ScrubState.Idle } },
         .ScrubDown { secs, ratio, tx: track_x, ty: track_y, tw: track_w } => {
-            st.scrub_pre_drag_secs = st.cast_time
-            st.scrub_dragging = true
-            st.scrub_hovering = true
+            st.scrub = ScrubState.Dragging { pre_drag_secs: st.cast_time }
             st.scrub_hover_secs = secs
             st.scrub_hover_ratio = ratio
             st.scrub_track_x = track_x
@@ -1111,18 +1151,20 @@ priv fn handle_msg(
             request_thumb_for(mut st, secs, thumb_req, thumb_tx)
         },
         .ScrubUp { secs, ratio } => {
-            let pre_s = st.scrub_pre_drag_secs
-            st.scrub_dragging = false
+            let pre_s = match st.scrub {
+                .Dragging { pre_drag_secs } => pre_drag_secs,
+                _ => st.cast_time,
+            }
+            st.scrub = ScrubState.Hovering
             st.scrub_hover_secs = secs
             st.scrub_hover_ratio = ratio
             st.last_pre_seek_secs = .Some(pre_s)
             dispatch_cast_seek(mut st, tx, seek_gen, secs, false)
         },
         .ScrubCancel => {
-            if st.scrub_dragging {
-                st.scrub_dragging = false
-                st.scrub_hovering = false
-                st.cast_time = st.scrub_pre_drag_secs
+            if st.scrub is .Dragging { pre_drag_secs } {
+                st.scrub = ScrubState.Idle
+                st.cast_time = pre_drag_secs
             }
         },
         .CastTogglePlayPause => {
@@ -1130,7 +1172,12 @@ priv fn handle_msg(
                 let is_paused = st.cast_state == "PAUSED"
                 st.cast_state = if is_paused { "PLAYING" } else { "PAUSED" }
                 st.cast_optimistic_until_ns = std.perf.now_ns() + 2_500_000_000u64
-                if st.cast_airplay { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl { cmd: if is_paused { 2u64 } else { 1u64 }, val: 0.0 }) }
+                if st.cast_airplay {
+                    dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayControl {
+                        cmd: if is_paused { opul_sdk.shell.AirPlayCmd.Resume } else { opul_sdk.shell.AirPlayCmd.Pause },
+                        val: 0.0,
+                    })
+                }
                 dispatch_job(tx, opul_sdk.live.LiveJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0, seek_seq: 0u64 })
             }
         },
@@ -1213,7 +1260,7 @@ priv fn handle_msg(
             if st.cast_active {
                 st.cast_active_audio = ord
                 st.busy_action = "Switching audio..."
-                st.show_cc_menu = false
+                if st.overlay == ActiveOverlay.CcMenu { st.overlay = ActiveOverlay.None }
                 st.cast_optimistic_until_ns = std.perf.now_ns() + 10_000_000_000u64
                 dispatch_job(tx, opul_sdk.live.LiveJob.CastAudio { ord, passthrough: st.cast_audio_passthrough })
             }
@@ -1223,7 +1270,7 @@ priv fn handle_msg(
                 let next_pt = !st.cast_audio_passthrough
                 st.cast_audio_passthrough = next_pt
                 st.busy_action = "Switching audio..."
-                st.show_cc_menu = false
+                if st.overlay == ActiveOverlay.CcMenu { st.overlay = ActiveOverlay.None }
                 st.cast_optimistic_until_ns = std.perf.now_ns() + 10_000_000_000u64
                 dispatch_job(tx, opul_sdk.live.LiveJob.CastAudio { ord: st.cast_active_audio, passthrough: next_pt })
             }
@@ -1240,9 +1287,9 @@ priv fn handle_msg(
             dispatch_job(tx, opul_sdk.live.LiveJob.StopDaemonForRelaunch)
         },
         .ToggleLoginItem => {
-            if st.login_status != 3u64 {
-                let want = st.login_status != 1u64
-                st.login_status = if want { 1u64 } else { 0u64 }
+            if st.login_status != opul_sdk.shell.LoginItemStatus.Unavailable {
+                let want = st.login_status != opul_sdk.shell.LoginItemStatus.Enabled
+                st.login_status = if want { opul_sdk.shell.LoginItemStatus.Enabled } else { opul_sdk.shell.LoginItemStatus.Disabled }
                 dispatch_job(tx, opul_sdk.live.LiveJob.SetLoginItem { enable: want })
             }
         },
@@ -1273,16 +1320,17 @@ priv fn handle_msg(
             dispatch_job(tx, opul_sdk.live.LiveJob.DismissCrash)
         },
         .ToggleCmdK => {
-            st.cmdk_open = !st.cmdk_open
-            if st.cmdk_open {
-                st.show_output_menu = false
+            if st.overlay == ActiveOverlay.CmdK {
+                st.overlay = ActiveOverlay.None
+            } else {
+                st.overlay = ActiveOverlay.CmdK
                 st.cmdk_field.set("")
                 st.cmdk_selected = 0u64
                 cmds.focus(ui.key("window-stack").child("cmdk-layer").child("cmdk-pos").child("cmdk-card").child("cmdk-in-row").child("cmdk-in"))
             }
         },
         .CloseCmdK => {
-            st.cmdk_open = false
+            if st.overlay == ActiveOverlay.CmdK { st.overlay = ActiveOverlay.None }
             st.cmdk_field.set("")
             st.cmdk_selected = 0u64
         },
@@ -1311,10 +1359,13 @@ priv fn handle_msg(
             if idx < rows.len() { exec_cmdk_entry(mut st, rows[idx].clone(), tx) }
         },
         .DismissAll => {
-            if st.cmdk_open { st.cmdk_open = false; st.cmdk_field.set(""); st.cmdk_selected = 0u64 }
-            else if st.show_cc_menu { st.show_cc_menu = false }
-            else if st.show_output_menu { st.show_output_menu = false }
-            else if !st.confirm_remove.is_empty() { st.confirm_remove = "" }
+            if st.overlay == ActiveOverlay.CmdK {
+                st.overlay = ActiveOverlay.None
+                st.cmdk_field.set("")
+                st.cmdk_selected = 0u64
+            } else if st.overlay != ActiveOverlay.None {
+                st.overlay = ActiveOverlay.None
+            } else if !st.confirm_remove.is_empty() { st.confirm_remove = "" }
             else if !st.toast_msg.is_empty() { st.toast_msg = ""; st.toast_ticks = 0u64 }
             else if st.nav == NavView.Settings {
                 let back = if st.prev_nav == NavView.Settings { NavView.Downloads } else { st.prev_nav }
@@ -1418,16 +1469,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             perm_denied_polls: 0u64,
             drop_hovering: false,
             reduce_motion: opul_desktop.reduce_motion(),
-            login_status: 3u64,
+            login_status: opul_sdk.shell.LoginItemStatus.Unavailable,
             want_quit: false,
 
-            cmdk_open: false,
+            overlay: ActiveOverlay.None,
             cmdk_field: ui.TextField {},
             cmdk_selected: 0u64,
             download_dir: "",
             input_field: ui.TextField {},
-            show_output_menu: false,
-            show_cc_menu: false,
             scanning_tvs: false,
             user_picked_output: false,
             target_ip: "",
@@ -1475,9 +1524,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             pending_seek_secs: .None,
             seek_settle_ticks: 0u64,
 
-            scrub_hovering: false,
-            scrub_dragging: false,
-            scrub_pre_drag_secs: 0.0,
+            scrub: ScrubState.Idle,
             scrub_hover_secs: 0.0,
             scrub_hover_ratio: 0.0,
             scrub_track_x: 0.0,
@@ -1551,8 +1598,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                         clean = false
                         let spec = ui.app.WindowSpec {
                             kind: ui.app.WindowKind.Standard {
-                                initial_size: ui.app.Size { w: 1080.0, h: 680.0 },
-                                min: .Some(ui.app.Size { w: 820.0, h: 520.0 }),
+                                initial_size: ui.Size { w: 1080.0, h: 680.0 },
+                                min: .Some(ui.Size { w: 820.0, h: 520.0 }),
                                 toolbar: ui.app.Toolbar.Unified {
                                     sidebar_w: if st.nav == NavView.Settings || st.sidebar_open { SIDEBAR_WIDTH } else { 0.0 },
                                 },
@@ -1608,7 +1655,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                             st.thumb_dirty = false
                                         }
                                         st.chrome_insets = opul_desktop.window_chrome_insets("Opul", true)
-                                        let cmdk_rows = if st.cmdk_open { build_cmdk_entries(st) } else { [] }
+                                        let cmdk_rows = if st.overlay == ActiveOverlay.CmdK { build_cmdk_entries(st) } else { [] }
                                         draw_app(st, cmdk_rows, mut lw.session.scene.draft)
                                     }
                                     pump = r.after_draw()

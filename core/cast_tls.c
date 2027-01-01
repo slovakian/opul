@@ -11,6 +11,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/un.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -492,6 +494,35 @@ uint64_t cast_file_allocated_bytes(const uint8_t *path_bytes, uint64_t path_len)
     if (lstat(path, &st) != 0) return 0;
     if (st.st_blocks <= 0) return 0;
     return (uint64_t)st.st_blocks * 512ULL;
+}
+
+int32_t cast_flock_try(const uint8_t *path_bytes, uint64_t path_len) {
+    if (!path_bytes || path_len == 0 || path_len >= 4095 || memchr(path_bytes, 0, (size_t)path_len)) return -1;
+    char path[4096];
+    memcpy(path, path_bytes, (size_t)path_len);
+    path[path_len] = '\0';
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
+}
+
+void cast_flock_release(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+uint64_t cast_peak_rss_bytes(void) {
+    struct rusage ru;
+    memset(&ru, 0, sizeof(ru));
+    if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_maxrss <= 0) return 0;
+#ifdef __APPLE__
+    return (uint64_t)ru.ru_maxrss;
+#else
+    return (uint64_t)ru.ru_maxrss * 1024ULL;
+#endif
 }
 
 // --- Owner-only Unix domain socket IPC (0600, zero open localhost TCP ports!) ---

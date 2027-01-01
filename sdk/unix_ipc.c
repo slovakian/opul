@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -138,4 +139,53 @@ int32_t opul_sdk_chmod_0600(const uint8_t *path_bytes, uint64_t path_len) {
     memcpy(buf, path_bytes, (size_t)path_len);
     buf[path_len] = '\0';
     return chmod(buf, 0600) == 0 ? 0 : -1;
+}
+
+int32_t opul_sdk_fd_write_all(int32_t fd, const uint8_t *buf, uint64_t len) {
+    if (fd < 0) return -1;
+    if (!buf && len > 0) return -1;
+    uint64_t off = 0;
+    while (off < len) {
+        size_t chunk = (len - off) > 65536ULL ? 65536 : (size_t)(len - off);
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, buf + off, chunk, MSG_NOSIGNAL);
+#else
+        ssize_t n = write(fd, buf + off, chunk);
+#endif
+        if (n > 0) {
+            off += (uint64_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+int32_t opul_sdk_fd_read(int32_t fd, uint8_t *buf, uint64_t cap) {
+    if (fd < 0 || !buf || cap == 0) return -1;
+    size_t want = cap > 65536ULL ? 65536 : (size_t)cap;
+    for (;;) {
+        ssize_t n = read(fd, buf, want);
+        if (n < 0 && errno == EINTR) continue;
+        return n < 0 ? -1 : (int32_t)n;
+    }
+}
+
+void opul_sdk_fd_close(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+int32_t opul_sdk_flock_try(const uint8_t *path_bytes, uint64_t path_len) {
+    char buf[4096];
+    if (!path_bytes || path_len == 0 || path_len >= sizeof(buf) || memchr(path_bytes, 0, (size_t)path_len)) return -1;
+    memcpy(buf, path_bytes, (size_t)path_len);
+    buf[path_len] = '\0';
+    int fd = open(buf, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
 }

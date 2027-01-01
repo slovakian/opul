@@ -108,12 +108,11 @@ pub fn ensure_look_built(
     }
 }
 
-/// Cleanly stops the active Look process group (`Shutdown` command -> `SIGTERM` -> `SIGKILL` fallback).
+/// Cleanly stops the active Look process group (`SIGTERM` -> `SIGKILL` fallback).
 pub fn stop_active_look(mut st: ShellState) needs { std.sys.Clock, ShellBridge } {
     if st.active_pid <= 0i32 { return }
     let pid = st.active_pid
     st.intentional_stop_pid = pid
-    push_look_cmd(mut st, opul_sdk.shell.ShellCommand.Shutdown)
     let _ = ShellBridge.opul_sh_signal_pgroup(pid, SIGTERM_NUM)
 
     let info: Vec<i64> = [0i64, 0i64, 0i64]
@@ -156,9 +155,24 @@ priv fn build_look_env_block(st: ShellState, m: opul_sdk.looks.LookManifest) -> 
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
-/// Switches to (or starts) the Look identified by `id`.
+/// Switches to (or starts) the Look identified by `id` (explicit user action).
 /// Non-destructive: validates and builds the target Look BEFORE stopping the currently running Look.
 pub fn switch_to_look(mut st: ShellState, id: str, force_build: bool) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    switch_to_look_inner(mut st, id, force_build, false)
+}
+
+/// Automatic crash-recovery launch: preserves `default_crash_streak` so a repeatedly crashing
+/// Default Look cannot trigger an infinite restart loop.
+pub fn switch_to_look_recovery(mut st: ShellState, id: str) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
+    switch_to_look_inner(mut st, id, false, true)
+}
+
+priv fn switch_to_look_inner(
+    mut st: ShellState,
+    id: str,
+    force_build: bool,
+    is_recovery: bool,
+) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, opul_sdk.ipc.IpcBridge, ShellBridge } {
     refresh_looks(mut st)
     let .Some(m) = opul_sdk.looks.find_look(st.looks, id) else {
         return (false, "Look '$id' was not found.")
@@ -194,6 +208,10 @@ pub fn switch_to_look(mut st: ShellState, id: str, force_build: bool) -> (bool, 
     if pid <= 0i32 {
         let msg = "Could not launch Look '${m.name}' ($bin_path)."
         st.last_build_error = msg.clone()
+        // Never strand the user windowless if a custom Look failed to spawn after stopping the old one!
+        if m.id != opul_sdk.looks.DEFAULT_LOOK_ID {
+            let _ = switch_to_look_inner(mut st, opul_sdk.looks.DEFAULT_LOOK_ID, false, true)
+        }
         return (false, move msg)
     }
 
@@ -204,7 +222,7 @@ pub fn switch_to_look(mut st: ShellState, id: str, force_build: bool) -> (bool, 
     st.active_started_ns = std.perf.now_ns()
     st.intentional_stop_pid = 0i32
     st.last_build_error = ""
-    if m.id == opul_sdk.looks.DEFAULT_LOOK_ID {
+    if !is_recovery && m.id == opul_sdk.looks.DEFAULT_LOOK_ID {
         st.default_crash_streak = 0u64
     }
     let _ = opul_sdk.looks.save_active_look_id(st.state_dir, m.id)
@@ -267,8 +285,12 @@ pub fn decide_child_exit(
         return .Some(opul_sdk.looks.DEFAULT_LOOK_ID)
     }
 
-    // Built-in Default Look crashed: avoid infinite crash-restart loops
+    // Built-in Default Look crashed: reset streak only after >= 60s of stable uptime,
+    // and allow at most 1 automatic restart to prevent crash-restart loops (e.g. crashing every 3.1s).
     let ran_ms = if now_ns >= st.active_started_ns { (now_ns - st.active_started_ns) / 1_000_000u64 } else { 0u64 }
+    if ran_ms >= 60_000u64 {
+        st.default_crash_streak = 0u64
+    }
     st.default_crash_streak += 1u64
     if ran_ms >= 3000u64 && st.default_crash_streak <= 1u64 {
         return .Some(opul_sdk.looks.DEFAULT_LOOK_ID)
@@ -288,7 +310,7 @@ pub fn poll_active_look(mut st: ShellState) needs { std.sys.Env, std.sys.Fs, std
     let sig = if rc == 1u64 { info[2] } else { 0i64 }
     let tail = if clean { "" } else { read_log_tail(st.active_log_path, 900u64) }
     if decide_child_exit(mut st, pid, clean, exit_code, sig, tail, std.perf.now_ns()) is .Some(fallback_id) {
-        let _ = switch_to_look(mut st, fallback_id, false)
+        let _ = switch_to_look_recovery(mut st, fallback_id)
     }
 }
 

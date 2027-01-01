@@ -1,0 +1,320 @@
+/// Core invariant and counterexample test suite (`core/core_tests.blood`).
+/// Covers protocol parsing (bencode, wire, metainfo, HTTP chunked tracker, Cast protobuf, WebVTT),
+/// config hardening, episode matching, piece block validation, and explicit PeerPhase invariants.
+namespace torr
+
+// ============================================================================
+// 1. Bencode Integer Boundaries, Canonical Form, and Byte-Length Overflow
+// ============================================================================
+
+test "bencode parses i64::MAX and i64::MIN without overflowing" {
+    let max_raw: [u8] = "i9223372036854775807e"
+    let n_max = try { torr.bencode.parse(max_raw)? } catch { _ => { assert false; return } }
+    assert n_max.as_int() == .Some(9223372036854775807i64)
+
+    let min_raw: [u8] = "i-9223372036854775808e"
+    let n_min = try { torr.bencode.parse(min_raw)? } catch { _ => { assert false; return } }
+    assert n_min.as_int() == .Some(-9223372036854775807i64 - 1i64)
+
+    let zero_raw: [u8] = "i0e"
+    let n_zero = try { torr.bencode.parse(zero_raw)? } catch { _ => { assert false; return } }
+    assert n_zero.as_int() == .Some(0i64)
+}
+
+test "bencode rejects integer overflow, negative zero, leading zeros, and byte-length overflow" {
+    let bad_inputs: [str] = [
+        "i9223372036854775808e",
+        "i-9223372036854775809e",
+        "i99999999999999999999999e",
+        "i-0e",
+        "i00e",
+        "i01e",
+        "i-01e",
+        "9999999999999999999:abc",
+        "18446744073709551615:a",
+    ]
+    for s in bad_inputs {
+        let raw: [u8] = s
+        let ok = try { let _ = torr.bencode.parse(raw)?; true } catch { _ => false }
+        assert !ok
+    }
+}
+
+// ============================================================================
+// 2. Wire Protocol (`ut_metadata` enum + bounds validation)
+// ============================================================================
+
+test "ut_metadata roundtrips Request, Data, Reject and rejects truncated piece or huge total_size" {
+    // Request roundtrip (payload starts after 6-byte message framing: len(4) + id(1) + ext_id(1))
+    let req_buf = std.bytes.Bytes.new()
+    torr.wire.write_ut_metadata_request(mut req_buf, 1u8, 3u32)
+    let req_payload = req_buf.view_range(6u64, req_buf.len())
+    let parsed_req = torr.wire.parse_ut_metadata(req_payload)
+    assert parsed_req.is_some()
+    if parsed_req is .Some(m) {
+        assert m.msg_type == torr.wire.UtMetaType.Request
+        assert m.piece == 3u32
+    }
+
+    // Data roundtrip
+    let data_buf = std.bytes.Bytes.new()
+    let chunk: [u8] = "hello-meta"
+    torr.wire.write_ut_metadata_data(mut data_buf, 1u8, 0u32, 10u64, chunk)
+    let data_payload = data_buf.view_range(6u64, data_buf.len())
+    let parsed_data = torr.wire.parse_ut_metadata(data_payload)
+    assert parsed_data.is_some()
+    if parsed_data is .Some(m) {
+        assert m.msg_type == torr.wire.UtMetaType.Data
+        assert m.piece == 0u32
+        assert m.total_size == 10u64
+        assert data_payload.len() - m.data_offset == 10u64
+        assert std.text.from_utf8_lossy(data_payload[m.data_offset..data_payload.len()]) == "hello-meta"
+    }
+
+    // Reject roundtrip
+    let rej_buf = std.bytes.Bytes.new()
+    torr.wire.write_ut_metadata_reject(mut rej_buf, 1u8, 2u32)
+    let rej_payload = rej_buf.view_range(6u64, rej_buf.len())
+    let parsed_rej = torr.wire.parse_ut_metadata(rej_payload)
+    assert parsed_rej.is_some()
+    if parsed_rej is .Some(m) {
+        assert m.msg_type == torr.wire.UtMetaType.Reject
+        assert m.piece == 2u32
+    }
+
+    // Counterexample: piece = 2^32 (must NOT silently truncate to piece 0!)
+    let overflow_piece: [u8] = "d8:msg_typei0e5:piecei4294967296ee"
+    assert torr.wire.parse_ut_metadata(overflow_piece).is_none()
+
+    // Negative piece and unknown msg_type
+    let neg_piece: [u8] = "d8:msg_typei0e5:piecei-1ee"
+    assert torr.wire.parse_ut_metadata(neg_piece).is_none()
+    let bad_type: [u8] = "d8:msg_typei3e5:piecei0ee"
+    assert torr.wire.parse_ut_metadata(bad_type).is_none()
+
+    // Oversized total_size (> MAX_TORRENT_FILE)
+    let huge_total: [u8] = "d8:msg_typei1e5:piecei0e10:total_sizei100000000eeabc"
+    assert torr.wire.parse_ut_metadata(huge_total).is_none()
+}
+
+// ============================================================================
+// 3. Metainfo Case-Insensitive Magnet Parsing
+// ============================================================================
+
+test "parse_magnet accepts uppercase MAGNET prefix and query keys" {
+    let m = try {
+        torr.metainfo.parse_magnet("MAGNET:?XT=URN:BTIH:0123456789abcdef0123456789abcdef01234567&DN=Big%20Movie&TR=http%3A%2F%2Ftracker.example%2Fannounce")?
+    } catch { _ => { assert false; return } }
+    assert m.name == .Some("Big Movie")
+    assert m.trackers.len() == 1u64
+    assert m.trackers[0] == "http://tracker.example/announce"
+}
+
+// ============================================================================
+// 4. Tracker HTTP Chunked Transfer Decoding & Overflow Guards
+// ============================================================================
+
+test "extract_http_body decodes valid chunked response and guards overflow/truncation" {
+    let valid: [u8] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+    let decoded = torr.tracker.extract_http_body(valid)
+    assert std.text.from_utf8_lossy(decoded) == "hello world"
+
+    // Counterexample: huge hex chunk size must not trap on arithmetic overflow
+    let overflow_chunk: [u8] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFF\r\nabc\r\n"
+    let d1 = torr.tracker.extract_http_body(overflow_chunk)
+    assert d1.is_empty()
+
+    // Counterexample: truncated chunk body must return safely without OOB
+    let trunc_chunk: [u8] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n50\r\nshort"
+    let d2 = torr.tracker.extract_http_body(trunc_chunk)
+    assert d2.is_empty()
+}
+
+// ============================================================================
+// 5. Config Parsing Hardening & Schema Consistency
+// ============================================================================
+
+test "config apply_kv_with_home ignores malformed numeric/bool values and schema default matches" {
+    let cfg = torr.config.Config {
+        download_dir: "/home/u/Downloads/torr",
+        api_bind: "127.0.0.1:7878",
+        api_allowed_hosts: [],
+        listen_port: 51413u16,
+        enable_tcp: true,
+        enable_utp: false,
+        enable_dht: true,
+        enable_lsd: true,
+        enable_upnp: true,
+        bind_interface: .None,
+        peer_connect_timeout_ms: 3000u64,
+        peer_read_write_timeout_ms: 10000u64,
+        peer_request_window: 128u64,
+        max_peers_per_torrent: 80u64,
+        max_peers_total: 250u64,
+        download_limit_bps: .None,
+        upload_limit_bps: .None,
+        concurrent_init_limit: 8u64,
+        worker_threads: 1u64,
+        auto_inject_trackers: true,
+        extra_trackers: [],
+        stream_head_mib: 2u64,
+        stream_tail_mib: 4u64,
+        stream_readahead_mib: 32u64,
+        stream_chunk_kib: 256u64,
+        stream_request_window: 256u64,
+        default_player: "auto",
+        watch_dir: .None,
+        catalog_max_gb: .None,
+    }
+
+    // Counterexample: malformed values previously clobbered listen_port=0, enable_dht=false, download_limit_bps=Some(0)
+    torr.config.apply_kv_with_home(mut cfg, "listen_port", "not-a-port", "/home/u")
+    torr.config.apply_kv_with_home(mut cfg, "enable_dht", "maybe", "/home/u")
+    torr.config.apply_kv_with_home(mut cfg, "download_limit_bps", "fast", "/home/u")
+    torr.config.apply_kv_with_home(mut cfg, "max_peers_total", "99999999999999999999999", "/home/u")
+
+    assert cfg.listen_port == 51413u16
+    assert cfg.enable_dht
+    assert cfg.download_limit_bps.is_none()
+    assert cfg.max_peers_total == 250u64
+
+    // Valid values still apply cleanly
+    torr.config.apply_kv_with_home(mut cfg, "listen_port", "60000", "/home/u")
+    torr.config.apply_kv_with_home(mut cfg, "enable_dht", "false", "/home/u")
+    torr.config.apply_kv_with_home(mut cfg, "download_limit_bps", "5000000", "/home/u")
+    assert cfg.listen_port == 60000u16
+    assert !cfg.enable_dht
+    assert cfg.download_limit_bps == .Some(5000000u64)
+
+    // Schema default for stream_request_window matches Config.defaults() (256)
+    let schema = torr.config.fields_json("/home/u")
+    assert schema.contains("\"default\":256,\"key\":\"stream_request_window\"")
+}
+
+// ============================================================================
+// 6. Cast Protobuf Bounds, WebVTT Shifting, and Next-Episode Show Matching
+// ============================================================================
+
+test "decode_cast_message roundtrips valid message and rejects huge varint length without trapping" {
+    let enc = torr.cast.encode_cast_message("sender-0", "receiver-0", "urn:x-cast:com.google.cast.tp.heartbeat", "{\"type\":\"PING\"}")
+    let dec = torr.cast.decode_cast_message(enc.view_range(0u64, enc.len()))
+    assert dec.is_some()
+    if dec is .Some(m) {
+        assert m.source_id == "sender-0"
+        assert m.destination_id == "receiver-0"
+        assert m.ns == "urn:x-cast:com.google.cast.tp.heartbeat"
+        assert m.payload == "{\"type\":\"PING\"}"
+    }
+
+    // Counterexample: field 2 (wire type 2 = length-delimited) with varint = 2^63-1
+    let hostile_len: Vec<u8> = [0x12u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8]
+    assert torr.cast.decode_cast_message(hostile_len).is_none()
+
+    // Truncated wire type 1 (64-bit) and wire type 5 (32-bit)
+    let trunc64: Vec<u8> = [0x09u8, 0x01u8, 0x02u8]
+    assert torr.cast.decode_cast_message(trunc64).is_none()
+    let trunc32: Vec<u8> = [0x0du8, 0x01u8]
+    assert torr.cast.decode_cast_message(trunc32).is_none()
+}
+
+test "shift_vtt_bytes drops cue IDs of skipped cues instead of emitting orphans" {
+    let vtt: [u8] = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\nToo early\n\n2\n00:00:10.000 --> 00:00:12.500\nKeep me\n"
+    let shifted = torr.cast.shift_vtt_bytes(vtt, 5.0)
+    let txt = std.text.from_utf8_lossy(shifted)
+    assert txt.starts_with("WEBVTT\n")
+    assert !txt.contains("Too early")
+    assert !txt.contains("\n1\n")
+    assert txt.contains("2\n00:00:05.000 --> 00:00:07.500\nKeep me")
+}
+
+test "next-episode matching requires matching show name across sibling files and directories" {
+    let files: [str] = [
+        "Show.Alpha.S01E01.1080p.mkv",
+        "Show.Beta.S01E02.1080p.mkv",
+        "Show.Alpha.S01E02.1080p.mkv",
+    ]
+    let nxt = torr.cast.find_next_episode_from_list(files, 0u64)
+    assert nxt.is_some()
+    if nxt is .Some((name, idx)) {
+        assert name == "Show.Alpha.S01E02.1080p.mkv"
+        assert idx == 2u64
+    }
+
+    // Different show with S01E02 must NOT match when Alpha S01E02 is absent
+    let unrelated: [str] = [
+        "Show.Alpha.S01E01.mkv",
+        "Show.Beta.S01E02.mkv",
+    ]
+    assert torr.cast.find_next_episode_from_list(unrelated, 0u64).is_none()
+
+    // Directory scan using MemFs: sibling folder from another show must NOT match
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/dl/Show.Alpha.S01E01")?
+        std.sys.Fs.write_atomic("/dl/Show.Alpha.S01E01/Show.Alpha.S01E01.mkv", "x")?
+        std.sys.Fs.make_dir_all("/dl/Show.Beta.S01E02")?
+        std.sys.Fs.write_atomic("/dl/Show.Beta.S01E02/Show.Beta.S01E02.mkv", "x")?
+        assert torr.cast.find_next_episode_in_dir("/dl/Show.Alpha.S01E01/Show.Alpha.S01E01.mkv", "/dl").is_none()
+
+        std.sys.Fs.make_dir_all("/dl/Show.Alpha.S01E02")?
+        std.sys.Fs.write_atomic("/dl/Show.Alpha.S01E02/Show.Alpha.S01E02.mkv", "x")?
+        let dir_nxt = torr.cast.find_next_episode_in_dir("/dl/Show.Alpha.S01E01/Show.Alpha.S01E01.mkv", "/dl")
+        assert dir_nxt.is_some()
+        if dir_nxt is .Some((title, p)) {
+            assert title == "Show.Alpha.S01E02.mkv"
+            assert p == "/dl/Show.Alpha.S01E02/Show.Alpha.S01E02.mkv"
+        }
+    }
+}
+
+// ============================================================================
+// 7. Engine Piece Block Alignment & Explicit PeerPhase Lifecycle Invariants
+// ============================================================================
+
+test "is_valid_piece_block enforces 16 KiB alignment and exact block length" {
+    // 64 KiB piece: four 16 KiB blocks
+    assert torr.engine.is_valid_piece_block(65536u64, 0u32, 16384u64)
+    assert torr.engine.is_valid_piece_block(65536u64, 16384u32, 16384u64)
+    assert torr.engine.is_valid_piece_block(65536u64, 49152u32, 16384u64)
+
+    // Counterexamples: unaligned begin, short non-final block, oversize block, zero block
+    assert !torr.engine.is_valid_piece_block(65536u64, 1u32, 16384u64)
+    assert !torr.engine.is_valid_piece_block(65536u64, 0u32, 1u64)
+    assert !torr.engine.is_valid_piece_block(65536u64, 0u32, 0u64)
+    assert !torr.engine.is_valid_piece_block(65536u64, 0u32, 32768u64)
+    assert !torr.engine.is_valid_piece_block(65536u64, 65536u32, 16384u64)
+
+    // Non-multiple final piece (20,000 bytes = 16,384 + 3,616)
+    assert torr.engine.is_valid_piece_block(20000u64, 0u32, 16384u64)
+    assert torr.engine.is_valid_piece_block(20000u64, 16384u32, 3616u64)
+    assert !torr.engine.is_valid_piece_block(20000u64, 16384u32, 3615u64)
+    assert !torr.engine.is_valid_piece_block(20000u64, 16384u32, 3617u64)
+}
+
+test "PeerPhase makes incoming pre-handshake peers independent of torrent 0" {
+    let inc = torr.engine.PeerPhase.AwaitIncomingHandshake
+    assert inc.torrent_idx_opt().is_none()
+    assert !inc.belongs_to(0u64)
+    assert !inc.is_active()
+    assert !inc.is_active_for(0u64)
+    assert inc.is_pre_handshake()
+    assert !inc.is_connecting()
+
+    let conn = torr.engine.PeerPhase.Connecting { torrent_idx: 2u64 }
+    assert conn.torrent_idx_opt() == .Some(2u64)
+    assert conn.belongs_to(2u64)
+    assert !conn.belongs_to(0u64)
+    assert conn.is_connecting()
+    assert !conn.is_active()
+    assert conn.is_pre_handshake()
+
+    let out_hs = torr.engine.PeerPhase.AwaitOutgoingHandshake { torrent_idx: 1u64 }
+    assert out_hs.belongs_to(1u64)
+    assert out_hs.is_pre_handshake()
+    assert !out_hs.is_active_for(1u64)
+
+    let act = torr.engine.PeerPhase.Active { torrent_idx: 3u64 }
+    assert act.is_active()
+    assert act.is_active_for(3u64)
+    assert !act.is_active_for(0u64)
+    assert !act.is_pre_handshake()
+}

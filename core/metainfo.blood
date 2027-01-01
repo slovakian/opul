@@ -592,7 +592,7 @@ pub fn parse_magnet(raw: str) -> Magnet fails { MetaError } {
             return Magnet { info_hash: h, name: .None, trackers: [], peers: [] }
         }
     }
-    if !s.starts_with("magnet:?") {
+    if s.len() < 8u64 || torr.sys.ascii_lower(s[0..8]) != "magnet:?" {
         fail MetaError { message: "expected magnet:? URI or info hash" }
     }
     let query = s[8..s.len()].clone()
@@ -607,7 +607,7 @@ pub fn parse_magnet(raw: str) -> Magnet fails { MetaError } {
         if eq == part.len() {
             continue
         }
-        let k = part[0..eq]
+        let k = torr.sys.ascii_lower(part[0..eq])
         let v = part[(eq + 1u64)..part.len()]
         if k == "xt" {
             let dec = torr.sys.percent_decode(v.clone(), false)

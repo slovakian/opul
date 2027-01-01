@@ -263,10 +263,8 @@ priv fn sample_state(populated: bool) -> AppState {
         prev_nav: NavView.Downloads,
         settings_section: SettingsSection.Appearance,
         kind_filter: KindFilter.All,
-        open_menu: OpenMenu.None,
-        show_about: false,
+        modal: ActiveModal.None,
         window_zoomed: false,
-        show_add_bar: false,
         search_field: ui.TextField {},
         art: empty_art_bank(),
 
@@ -281,15 +279,13 @@ priv fn sample_state(populated: bool) -> AppState {
         perm_denied_polls: 0u64,
         drop_hovering: false,
         reduce_motion: false,
-        login_status: 0u64,
+        login_status: opul_sdk.shell.LoginItemStatus.Disabled,
         want_quit: false,
 
-        cmdk_open: false,
         cmdk_field: ui.TextField {},
         cmdk_selected: 0u64,
         download_dir: "/Users/test/Downloads/torr",
         input_field: ui.TextField {},
-        show_cc_menu: false,
         scanning_tvs: false,
         user_picked_output: false,
         target_ip: "",
@@ -337,9 +333,7 @@ priv fn sample_state(populated: bool) -> AppState {
         pending_seek_secs: .None,
         seek_settle_ticks: 0u64,
 
-        scrub_hovering: false,
-        scrub_dragging: false,
-        scrub_pre_drag_secs: 0.0,
+        scrub: ScrubState.Idle,
         scrub_hover_secs: 0.0,
         scrub_hover_ratio: 0.0,
         scrub_track_x: 0.0,
@@ -519,7 +513,7 @@ test "clicking + Add from empty, populated, library, or settings causes zero lay
     let e1 = sample_state(false)
     let we1 = step_state(e1.clone(), [], 1080.0, 680.0)
     let e2 = e1.clone()
-    e2.show_add_bar = true
+    e2.modal = ActiveModal.AddDialog
     let we2 = step_state(e2, [], 1080.0, 680.0)
     assert_zero_shift("AddDialog(empty)", we1, we2)
     assert lint_str("AddDialog(empty,1080)", we2) == ""
@@ -528,7 +522,7 @@ test "clicking + Add from empty, populated, library, or settings causes zero lay
     let p1 = sample_state(true)
     let wp1 = step_state(p1.clone(), [], 820.0, 520.0)
     let p2 = p1.clone()
-    p2.show_add_bar = true
+    p2.modal = ActiveModal.AddDialog
     let wp2 = step_state(p2, [], 820.0, 520.0)
     assert_zero_shift("AddDialog(820)", wp1, wp2)
     assert lint_str("AddDialog(820)", wp2) == ""
@@ -538,7 +532,7 @@ test "clicking + Add from empty, populated, library, or settings causes zero lay
     l1.nav = NavView.Library
     let wl1 = step_state(l1.clone(), [], 1080.0, 680.0)
     let l2 = l1.clone()
-    l2.show_add_bar = true
+    l2.modal = ActiveModal.AddDialog
     let wl2 = step_state(l2, [], 1080.0, 680.0)
     assert_zero_shift("AddDialog(library)", wl1, wl2)
 }
@@ -729,7 +723,7 @@ test "switching Settings sections and clicking General/Network controls causes z
 
     // Clicking login checkbox causes zero shift
     let sg2 = sg.clone()
-    sg2.login_status = 1u64
+    sg2.login_status = opul_sdk.shell.LoginItemStatus.Enabled
     assert_zero_shift("LoginCheckbox", wg, step_state(sg2, [], 820.0, 520.0))
 
     // Clicking Scan Wi-Fi in Network causes zero shift
@@ -749,7 +743,7 @@ test "opening top pull-down menus causes zero base shift and aligns cleanly" {
     let menus: [OpenMenu; 5] = [OpenMenu.Apple, OpenMenu.File, OpenMenu.Transfers, OpenMenu.Cast, OpenMenu.Settings]
     for m in menus {
         let sm = s1.clone()
-        sm.open_menu = m
+        sm.modal = ActiveModal.Menu { menu: m }
         let wm = step_state(sm, [], 1080.0, 680.0)
         assert_zero_shift("MenuOpen", w_base, wm)
         assert_lint_clean("MenuOpen", wm)
@@ -757,7 +751,7 @@ test "opening top pull-down menus causes zero base shift and aligns cleanly" {
 
     // Switching checked device inside Cast menu causes zero shift of menu labels
     let sc1 = s1.clone()
-    sc1.open_menu = OpenMenu.Cast
+    sc1.modal = ActiveModal.Menu { menu: OpenMenu.Cast }
     let wc1 = step_state(sc1.clone(), [], 1080.0, 680.0)
     let sc2 = sc1.clone()
     sc2.target_ip = "192.168.1.42"
@@ -767,14 +761,14 @@ test "opening top pull-down menus causes zero base shift and aligns cleanly" {
 
     // Verify each dropdown aligns to the exact X coordinate of its menu bar button
     let sf = s1.clone()
-    sf.open_menu = OpenMenu.File
+    sf.modal = ActiveModal.Menu { menu: OpenMenu.File }
     let wf = step_state(sf, [], 1080.0, 680.0)
     let .Some(dd_file) = rect_of_text(wf, "Add Magnet or Torrent...") else { assert false; return }
     // File menu starts at base_x (81) + 36 = 117; dd_row pad_x = 12 -> label x = 129
     assert (dd_file.x - 129.0).abs() < 0.05
 
     let st_m = s1.clone()
-    st_m.open_menu = OpenMenu.Transfers
+    st_m.modal = ActiveModal.Menu { menu: OpenMenu.Transfers }
     let wt_m = step_state(st_m, [], 1080.0, 680.0)
     let .Some(dd_tr) = rect_of_text(wt_m, "Pause All Transfers") else { assert false; return }
     // Transfers menu starts at base_x (81) + 80 = 161; dd_row pad_x = 12 -> label x = 173
@@ -787,18 +781,18 @@ test "About and Cmd+K dialogs cause zero shift on open and selection movement" {
 
     // About dialog
     let sab = s1.clone()
-    sab.show_about = true
+    sab.modal = ActiveModal.AboutDialog
     let wab = step_state(sab, [], 1080.0, 680.0)
     assert_zero_shift("AboutOpen", w_base, wab)
     assert lint_str("AboutOpen", wab) == ""
 
     // Cmd+K open and Up/Down selection
     let krows: Vec<CmdKEntry> = [
-        CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & monitor style", tag: "⌘,", kind: "action", arg1: "set_app", arg2: "", arg3: "", port: 0u64, busy: false, score: 100u64 },
-        CmdKEntry { title: "Big Buck Bunny", subtitle: "42.7% · 4.8 GB", tag: "PLAY", kind: "transfer", arg1: "aaaa", arg2: "video", arg3: "", port: 0u64, busy: false, score: 80u64 },
+        CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & monitor style", tag: "⌘,", action: CmdKAction.OpenAppearance, score: 100u64 },
+        CmdKEntry { title: "Big Buck Bunny", subtitle: "42.7% · 4.8 GB", tag: "PLAY", action: CmdKAction.PlayTransfer { hash: "aaaa", content_kind: "video" }, score: 80u64 },
     ]
     let k1 = s1.clone()
-    k1.cmdk_open = true
+    k1.modal = ActiveModal.CmdK
     k1.cmdk_selected = 0u64
     let wk1 = step_state(k1.clone(), krows.clone(), 1080.0, 680.0)
     assert_zero_shift("CmdKOpen", w_base, wk1)
@@ -848,7 +842,7 @@ test "TV Remote DA preparing->playing, Play/Pause, CC toggle, and CC dialog caus
 
     // Open CC dialog and switch track
     let s5 = s2.clone()
-    s5.show_cc_menu = true
+    s5.modal = ActiveModal.CcMenu
     let w_ccm1 = step_state(s5.clone(), [], 1080.0, 680.0)
     let s6 = s5.clone()
     s6.cast_active_sub = 1u64
@@ -906,4 +900,18 @@ test "Continue Watching, Drop overlay, Toast, and Zoomed window are lint-clean a
     let se = sample_state(false)
     assert lint_str("Empty(820)", step_state(se.clone(), [], 820.0, 520.0)) == ""
     assert lint_str("Empty(1080)", step_state(se, [], 1080.0, 680.0)) == ""
+}
+
+test "desktop texture clamping matches rasterized RGBA buffer size on 4K/ultrawide displays" {
+    let (w4k, h4k) = clamp_desktop_dims(3840.0, 2160.0)
+    assert w4k == 2560u64
+    assert h4k == 1600u64
+    let buf4k = raster_desktop_pattern(w4k, h4k, RetroMode.ClassicBW, DeskPattern.Stipple)
+    assert buf4k.len() == w4k * h4k * 4u64
+
+    let (wtiny, htiny) = clamp_desktop_dims(0.0, -50.0)
+    assert wtiny == 1080u64
+    assert htiny == 680u64
+    let buft = raster_desktop_pattern(wtiny, htiny, RetroMode.Platinum, DeskPattern.Weave)
+    assert buft.len() == wtiny * htiny * 4u64
 }

@@ -74,7 +74,7 @@ pub fn parse_tracker_response(body: [u8]) -> AnnounceResult {
 }
 
 /// Decode HTTP/1.1 response body (supports plain and chunked transfer encoding).
-priv fn extract_http_body(raw: [u8]) -> Vec<u8> {
+pub fn extract_http_body(raw: [u8]) -> Vec<u8> {
     let sep = std.bytes.find(raw, 0u64, raw.len(), b"\r\n\r\n")
     if sep == raw.len() {
         return []
@@ -96,19 +96,36 @@ priv fn extract_http_body(raw: [u8]) -> Vec<u8> {
         let hex_part = line[0..semi].trim()
         let chunk_len: u64 = 0u64
         let hb: [u8] = hex_part
+        if hb.is_empty() {
+            break
+        }
+        let hex_ok = true
         for i in 0u64..hb.len() {
             let v = torr.sys.hex_val(hb[i])
             if v < 0i32 {
+                hex_ok = false
+                break
+            }
+            if chunk_len > 0x0FFF_FFFF_FFFF_FFFFu64 {
+                hex_ok = false
                 break
             }
             chunk_len = (chunk_len << 4u64) | v.to_u64()
         }
+        if !hex_ok {
+            break
+        }
         pos = crlf + 2u64
-        if chunk_len == 0u64 || pos + chunk_len > body.len() {
+        if chunk_len == 0u64 || pos > body.len() || chunk_len > body.len() - pos {
             break
         }
         out.push_bytes(body[pos..(pos + chunk_len)])
-        pos += chunk_len + 2u64
+        pos += chunk_len
+        if pos + 2u64 <= body.len() && body[pos] == '\r' && body[pos + 1u64] == '\n' {
+            pos += 2u64
+        } else {
+            break
+        }
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -305,7 +322,14 @@ pub fn announce_udp(
         return empty
     }
     let interval = torr.sys.read_u32_be(rx2, 8u64).to_u64()
-    let peers = torr.wire.parse_compact_peers_v4(rx2.view_range(20u64, rx2.len()))
+    let raw_peers = torr.wire.parse_compact_peers_v4(rx2.view_range(20u64, rx2.len()))
+    let peers: Vec<torr.wire.CompactPeer> = []
+    for i in 0u64..raw_peers.len() {
+        if loopback_only && !torr.sys.is_loopback_v4(raw_peers[i].ip) {
+            continue
+        }
+        peers.push(raw_peers[i])
+    }
     AnnounceResult {
         peers: move peers,
         interval_secs: if interval >= 15u64 && interval <= 86400u64 { interval } else { 120u64 },

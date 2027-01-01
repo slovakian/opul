@@ -242,31 +242,31 @@ priv fn draw_top_menubar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
         pad: ui.Insets { left: outer_left, top: 0.0, right: 8.0, bottom: 0.0 },
     }, { mut v =>
         v.row("mb-l", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 0.0 }, { mut v =>
-            let a_open = st.open_menu == OpenMenu.Apple
+            let a_open = st.modal == ActiveModal.Menu { menu: OpenMenu.Apple }
             v.row("m-apple", ui.Box { style: if a_open { s.menu_item_open } else { s.menu_item }, w: .Fixed { pt: 36.0 }, h: .Fill, align: .Center, justify: .Center }, { mut v =>
                 draw_sprite(mut v, "ap", st.art.apple, 15.0)
             })
             v.on_click(Msg.ToggleMenu { menu: OpenMenu.Apple })
 
-            let f_open = st.open_menu == OpenMenu.File
+            let f_open = st.modal == ActiveModal.Menu { menu: OpenMenu.File }
             v.row("m-file", ui.Box { style: if f_open { s.menu_item_open } else { s.menu_item }, w: .Fixed { pt: 44.0 }, h: .Fill, align: .Center, justify: .Center }, { mut v =>
                 v.text("t", "File", if f_open { s.menu_lbl_open } else { s.menu_lbl })
             })
             v.on_click(Msg.ToggleMenu { menu: OpenMenu.File })
 
-            let t_open = st.open_menu == OpenMenu.Transfers
+            let t_open = st.modal == ActiveModal.Menu { menu: OpenMenu.Transfers }
             v.row("m-tr", ui.Box { style: if t_open { s.menu_item_open } else { s.menu_item }, w: .Fixed { pt: 80.0 }, h: .Fill, align: .Center, justify: .Center }, { mut v =>
                 v.text("t", "Transfers", if t_open { s.menu_lbl_open } else { s.menu_lbl })
             })
             v.on_click(Msg.ToggleMenu { menu: OpenMenu.Transfers })
 
-            let c_open = st.open_menu == OpenMenu.Cast
+            let c_open = st.modal == ActiveModal.Menu { menu: OpenMenu.Cast }
             v.row("m-cast", ui.Box { style: if c_open { s.menu_item_open } else { s.menu_item }, w: .Fixed { pt: 50.0 }, h: .Fill, align: .Center, justify: .Center }, { mut v =>
                 v.text("t", "Cast", if c_open { s.menu_lbl_open } else { s.menu_lbl })
             })
             v.on_click(Msg.ToggleMenu { menu: OpenMenu.Cast })
 
-            let s_open = st.open_menu == OpenMenu.Settings
+            let s_open = st.modal == ActiveModal.Menu { menu: OpenMenu.Settings }
             v.row("m-set", ui.Box { style: if s_open { s.menu_item_open } else { s.menu_item }, w: .Fixed { pt: 72.0 }, h: .Fill, align: .Center, justify: .Center }, { mut v =>
                 v.text("t", "Settings", if s_open { s.menu_lbl_open } else { s.menu_lbl })
             })
@@ -322,16 +322,15 @@ priv fn draw_dd_check_item(mut v: ui.View<Msg>, key: str, checked: bool, label: 
 }
 
 priv fn draw_dropdown_menus(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
-    if st.open_menu == OpenMenu.None { return }
+    let .Menu { menu: open_menu } = st.modal else { return }
     let base_x = menubar_left_pad(st.chrome_insets)
     let bar_h = menubar_height(st.chrome_insets)
-    let left_pt: f32 = match st.open_menu {
+    let left_pt: f32 = match open_menu {
         .Apple => base_x,
         .File => base_x + 36.0,
         .Transfers => base_x + 80.0,
         .Cast => base_x + 160.0,
         .Settings => base_x + 210.0,
-        .None => base_x,
     }
     let layer_st = v.style(ui.Style { overlay: true, blocks_input: true })
     v.stack("menu-dd-layer", ui.Box { style: layer_st, w: .Fill, h: .Fill }, { mut v =>
@@ -347,7 +346,7 @@ priv fn draw_dropdown_menus(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
                 })
                 v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 3.0 } }, { mut v =>
                     v.col("dd-box", ui.Box { style: s.dropdown_box, w: .Fill, h: .Hug }, { mut v =>
-                        match st.open_menu {
+                        match open_menu {
                             .Apple => {
                                 draw_dd_item(mut v, "a-ab", "About Opul Classic...", "", s, Msg.ToggleAbout)
                                 v.rect("s1", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
@@ -407,7 +406,6 @@ priv fn draw_dropdown_menus(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
                                 draw_dd_item(mut v, "s-m", "Cycle Retro Palette", "⇧⌘L", s, Msg.CycleRetroMode)
                                 draw_dd_item(mut v, "s-rs", "Reset to Default Look", "", s, Msg.ResetLook)
                             },
-                            .None => (),
                         }
                     })
                 })
@@ -626,7 +624,7 @@ priv fn draw_finder_info_bar(st: AppState, s: RetroStyles, win_w: f32, mut v: ui
                         v.spacer("f-x-sp", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 })
                     }
                 })
-                draw_btn(mut v, "ib-add", "+ Add", if st.show_add_bar { s.btn_active } else { s.btn_sm }, 56.0, 24.0, Msg.ToggleAddBar)
+                draw_btn(mut v, "ib-add", "+ Add", if st.modal == ActiveModal.AddDialog { s.btn_active } else { s.btn_sm }, 56.0, 24.0, Msg.ToggleAddBar)
                 draw_btn(mut v, "ib-ps", "Paste", s.btn_sm, 52.0, 24.0, Msg.PasteAndWatch)
                 draw_btn(mut v, "ib-set", "Settings", s.btn_sm, 66.0, 24.0, Msg.OpenSettings { section: st.settings_section })
             }
@@ -686,7 +684,7 @@ priv fn draw_banners(st: AppState, s: RetroStyles, doc_w: f32, mut v: ui.View<Ms
 }
 
 priv fn draw_add_dialog(st: AppState, p: RetroPalette, s: RetroStyles, mut v: ui.View<Msg>) {
-    if !st.show_add_bar { return }
+    if st.modal != ActiveModal.AddDialog { return }
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.20)) })
     v.stack("add-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
@@ -1211,13 +1209,13 @@ priv fn draw_settings_view(st: AppState, p: RetroPalette, s: RetroStyles, doc_w:
                     })
                     v.rect("gs2", ui.Box { style: s.rule_soft, w: .Fill, h: .Fixed { pt: 1.0 } })
 
-                    let login_lbl = if st.shell_synced && st.login_status == 3u64 {
+                    let login_lbl = if st.shell_synced && st.login_status == opul_sdk.shell.LoginItemStatus.Unavailable {
                         "Launch Opul quietly at macOS login (requires Opul.app)"
                     } else {
                         "Launch Opul quietly at macOS login"
                     }
                     v.row("g-log", ui.Box { style: s.list_row, w: .Fill, h: .Fixed { pt: 42.0 }, align: .Center, justify: .SpaceBetween }, { mut v =>
-                        draw_checkbox(mut v, "chk-lg", login_lbl, st.login_status == 1u64, p, s, Msg.ToggleLoginItem)
+                        draw_checkbox(mut v, "chk-lg", login_lbl, st.login_status == opul_sdk.shell.LoginItemStatus.Enabled, p, s, Msg.ToggleLoginItem)
                     })
                 })
             },
@@ -1270,7 +1268,7 @@ priv fn draw_remote_da(st: AppState, win_w: f32, s: RetroStyles, mut v: ui.View<
             let raw_w = win_w - 148.0
             let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
             let dur_f = if has_dur { st.cast_duration } else { 1.0 }
-            let disp_time = if !has_dur { 0.0 } else if st.scrub_dragging { st.scrub_hover_secs } else { st.cast_time }
+            let disp_time = if !has_dur { 0.0 } else if st.scrub.is_dragging() { st.scrub_hover_secs } else { st.cast_time }
             let disp_ratio = if has_dur { ui.clamp01((disp_time / dur_f).to_f32()) } else { 0.0 }
             let thumb_w: f32 = 10.0
             let travel = if scrub_w > thumb_w { scrub_w - thumb_w } else { 1.0 }
@@ -1345,7 +1343,7 @@ priv fn draw_remote_da(st: AppState, win_w: f32, s: RetroStyles, mut v: ui.View<
 // ============================================================================
 
 priv fn draw_about_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
-    if !st.show_about { return }
+    if st.modal != ActiveModal.AboutDialog { return }
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.22)) })
 
     v.stack("about-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
@@ -1379,7 +1377,7 @@ priv fn draw_about_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_cmdk_dialog(st: AppState, rows: Vec<CmdKEntry>, p: RetroPalette, s: RetroStyles, mut v: ui.View<Msg>) {
-    if !st.cmdk_open { return }
+    if st.modal != ActiveModal.CmdK { return }
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.20)) })
     v.stack("cmdk-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCmdK)
@@ -1436,7 +1434,7 @@ priv fn draw_cmdk_dialog(st: AppState, rows: Vec<CmdKEntry>, p: RetroPalette, s:
 }
 
 priv fn draw_cc_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
-    if !(st.show_cc_menu && st.cast_active) { return }
+    if !(st.modal == ActiveModal.CcMenu && st.cast_active) { return }
     let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000u32, 0.16)) })
     v.stack("cc-layer", ui.Box { style: scrim, w: .Fill, h: .Fill }, { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseCcMenu)
@@ -1491,7 +1489,7 @@ priv fn draw_cc_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_thumb_preview(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
-    if !(st.cast_active && st.cast_duration > 1.0 && (st.scrub_hovering || st.scrub_dragging) && !st.cmdk_open && !st.show_cc_menu && st.open_menu == OpenMenu.None) { return }
+    if !(st.cast_active && st.cast_duration > 1.0 && st.scrub.is_active() && st.modal == ActiveModal.None) { return }
     let vp = v.vp()
     let card_w: f32 = 170.0
     let card_h: f32 = 114.0
@@ -1560,7 +1558,7 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
 
-    if st.cast_active && !st.cmdk_open {
+    if st.cast_active && st.modal != ActiveModal.CmdK {
         v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })

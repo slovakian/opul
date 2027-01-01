@@ -19,11 +19,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -43,15 +46,41 @@ static uint64_t now_mono_ms(void) {
 #define MAX_TLS_SLOTS 64
 
 typedef struct {
-    int in_use;
     int fd;
     SSL *ssl;
-} TlsSlot;
+    int refs;
+} TlsConn;
 
 static pthread_mutex_t g_tls_mu = PTHREAD_MUTEX_INITIALIZER;
-static TlsSlot g_tls_slots[MAX_TLS_SLOTS];
+static TlsConn *g_tls_slots[MAX_TLS_SLOTS];
 static pthread_once_t g_ssl_once = PTHREAD_ONCE_INIT;
 static SSL_CTX *g_ssl_ctx = NULL;
+
+static TlsConn *tls_acquire(int32_t handle) {
+    if (handle <= 0 || handle > MAX_TLS_SLOTS) return NULL;
+    pthread_mutex_lock(&g_tls_mu);
+    TlsConn *c = g_tls_slots[handle - 1];
+    if (c) c->refs++;
+    pthread_mutex_unlock(&g_tls_mu);
+    return c;
+}
+
+static void tls_release(TlsConn *c) {
+    if (!c) return;
+    int drop = 0;
+    pthread_mutex_lock(&g_tls_mu);
+    c->refs--;
+    if (c->refs <= 0) drop = 1;
+    pthread_mutex_unlock(&g_tls_mu);
+    if (drop) {
+        if (c->ssl) {
+            (void)SSL_shutdown(c->ssl);
+            SSL_free(c->ssl);
+        }
+        if (c->fd >= 0) close(c->fd);
+        free(c);
+    }
+}
 
 static void init_ssl_ctx(void) {
     g_ssl_ctx = SSL_CTX_new(TLS_client_method());
@@ -170,13 +199,22 @@ int32_t cast_tls_connect(const uint8_t *host_bytes, uint64_t host_len, uint16_t 
         }
     }
 
+    TlsConn *conn = (TlsConn *)calloc(1, sizeof(*conn));
+    if (!conn) {
+        SSL_shutdown(ssl);
+        SSL_free(ssl);
+        close(fd);
+        return -1;
+    }
+    conn->fd = fd;
+    conn->ssl = ssl;
+    conn->refs = 1;
+
     int32_t handle = -1;
     pthread_mutex_lock(&g_tls_mu);
     for (int i = 0; i < MAX_TLS_SLOTS; i++) {
-        if (!g_tls_slots[i].in_use) {
-            g_tls_slots[i].in_use = 1;
-            g_tls_slots[i].fd = fd;
-            g_tls_slots[i].ssl = ssl;
+        if (g_tls_slots[i] == NULL) {
+            g_tls_slots[i] = conn;
             handle = i + 1;
             break;
         }
@@ -184,9 +222,7 @@ int32_t cast_tls_connect(const uint8_t *host_bytes, uint64_t host_len, uint16_t 
     pthread_mutex_unlock(&g_tls_mu);
 
     if (handle < 0) {
-        SSL_shutdown(ssl);
-        SSL_free(ssl);
-        close(fd);
+        tls_release(conn);
     }
     return handle;
 }
@@ -201,81 +237,77 @@ int32_t cast_local_network_check(const uint8_t *host_bytes, uint64_t host_len, u
 }
 
 int32_t cast_tls_send(int32_t handle, const uint8_t *buf, uint64_t len, int32_t timeout_ms) {
-    if (handle <= 0 || handle > MAX_TLS_SLOTS || (!buf && len > 0)) return -1;
-    pthread_mutex_lock(&g_tls_mu);
-    TlsSlot slot = g_tls_slots[handle - 1];
-    pthread_mutex_unlock(&g_tls_mu);
-    if (!slot.in_use || !slot.ssl) return -1;
+    if (!buf || len == 0) return 0;
+    TlsConn *conn = tls_acquire(handle);
+    if (!conn) return -1;
 
     uint64_t deadline = now_mono_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 5000);
     uint64_t off = 0;
+    int32_t rc = 0;
     while (off < len) {
         uint64_t rem = len - off;
         int chunk = rem > 65536ULL ? 65536 : (int)rem;
-        int n = SSL_write(slot.ssl, buf + off, chunk);
+        int n = SSL_write(conn->ssl, buf + off, chunk);
         if (n > 0) {
             off += (uint64_t)n;
             continue;
         }
-        int err = SSL_get_error(slot.ssl, n);
+        int err = SSL_get_error(conn->ssl, n);
         if (err == SSL_ERROR_WANT_READ) {
-            if (poll_fd_until(slot.fd, POLLIN, deadline) <= 0) return -1;
+            if (poll_fd_until(conn->fd, POLLIN, deadline) <= 0) { rc = -1; break; }
         } else if (err == SSL_ERROR_WANT_WRITE) {
-            if (poll_fd_until(slot.fd, POLLOUT, deadline) <= 0) return -1;
+            if (poll_fd_until(conn->fd, POLLOUT, deadline) <= 0) { rc = -1; break; }
         } else {
-            return -1;
+            rc = -1;
+            break;
         }
     }
-    return 0;
+    tls_release(conn);
+    return rc;
 }
 
 int32_t cast_tls_recv_exact(int32_t handle, uint8_t *buf, uint64_t len, int32_t timeout_ms) {
-    if (handle <= 0 || handle > MAX_TLS_SLOTS || (!buf && len > 0)) return -1;
-    pthread_mutex_lock(&g_tls_mu);
-    TlsSlot slot = g_tls_slots[handle - 1];
-    pthread_mutex_unlock(&g_tls_mu);
-    if (!slot.in_use || !slot.ssl) return -1;
+    if (!buf || len == 0 || len > 16777216ULL) return -1;
+    TlsConn *conn = tls_acquire(handle);
+    if (!conn) return -1;
 
     uint64_t deadline = now_mono_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 5000);
     uint64_t off = 0;
+    int32_t rc = -1;
     while (off < len) {
         uint64_t rem = len - off;
         int chunk = rem > 65536ULL ? 65536 : (int)rem;
-        int n = SSL_read(slot.ssl, buf + off, chunk);
+        int n = SSL_read(conn->ssl, buf + off, chunk);
         if (n > 0) {
             off += (uint64_t)n;
             continue;
         }
-        int err = SSL_get_error(slot.ssl, n);
+        int err = SSL_get_error(conn->ssl, n);
         if (err == SSL_ERROR_WANT_READ) {
-            if (poll_fd_until(slot.fd, POLLIN, deadline) <= 0) return -1;
+            if (poll_fd_until(conn->fd, POLLIN, deadline) <= 0) { off = 0; break; }
         } else if (err == SSL_ERROR_WANT_WRITE) {
-            if (poll_fd_until(slot.fd, POLLOUT, deadline) <= 0) return -1;
+            if (poll_fd_until(conn->fd, POLLOUT, deadline) <= 0) { off = 0; break; }
         } else {
-            return -1;
+            off = 0;
+            break;
         }
     }
-    return 0;
+    if (off == len) rc = (int32_t)off;
+    tls_release(conn);
+    return rc;
 }
 
 void cast_tls_close(int32_t handle) {
     if (handle <= 0 || handle > MAX_TLS_SLOTS) return;
-    SSL *ssl = NULL;
-    int fd = -1;
+    TlsConn *conn = NULL;
     pthread_mutex_lock(&g_tls_mu);
-    if (g_tls_slots[handle - 1].in_use) {
-        ssl = g_tls_slots[handle - 1].ssl;
-        fd = g_tls_slots[handle - 1].fd;
-        g_tls_slots[handle - 1].in_use = 0;
-        g_tls_slots[handle - 1].ssl = NULL;
-        g_tls_slots[handle - 1].fd = -1;
-    }
+    conn = g_tls_slots[handle - 1];
+    g_tls_slots[handle - 1] = NULL;
     pthread_mutex_unlock(&g_tls_mu);
-    if (ssl) {
-        (void)SSL_shutdown(ssl);
-        SSL_free(ssl);
+    if (conn) {
+        if (conn->fd >= 0) (void)shutdown(conn->fd, SHUT_RDWR);
+        tls_release(conn);
     }
-    if (fd >= 0) close(fd);
 }
 
 // ============================================================================
@@ -335,6 +367,31 @@ uint64_t cast_file_allocated_bytes(const uint8_t *path_bytes, uint64_t path_len)
     struct stat st;
     if (lstat(p, &st) != 0) return 0;
     return (uint64_t)st.st_blocks * 512ULL;
+}
+
+int32_t cast_flock_try(const uint8_t *path_bytes, uint64_t path_len) {
+    if (!path_bytes || path_len == 0 || path_len >= 4095 || memchr(path_bytes, 0, (size_t)path_len)) return -1;
+    char path[4096];
+    memcpy(path, path_bytes, (size_t)path_len);
+    path[path_len] = '\0';
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
+}
+
+void cast_flock_release(int32_t fd) {
+    if (fd >= 0) close(fd);
+}
+
+uint64_t cast_peak_rss_bytes(void) {
+    struct rusage ru;
+    memset(&ru, 0, sizeof(ru));
+    if (getrusage(RUSAGE_SELF, &ru) != 0 || ru.ru_maxrss <= 0) return 0;
+    return (uint64_t)ru.ru_maxrss * 1024ULL;
 }
 
 // ============================================================================
@@ -685,14 +742,27 @@ int32_t cast_discover_json(uint8_t *out_buf, uint64_t out_cap, int32_t timeout_m
 void cast_kill_pgroup(int32_t pid) {
     if (pid <= 1) return;
     (void)kill((pid_t)(-pid), SIGTERM);
-    usleep(60000);
-    if (kill((pid_t)(-pid), 0) == 0) {
-        (void)kill((pid_t)(-pid), SIGKILL);
+    (void)kill((pid_t)pid, SIGTERM);
+    for (int i = 0; i < 15; i++) {
+        pid_t w = waitpid((pid_t)pid, NULL, WNOHANG);
+        if (w == (pid_t)pid) return;
+        if (kill((pid_t)pid, 0) != 0) return;
+        usleep(10000);
+    }
+    (void)kill((pid_t)(-pid), SIGKILL);
+    (void)kill((pid_t)pid, SIGKILL);
+    for (int i = 0; i < 5; i++) {
+        pid_t w = waitpid((pid_t)pid, NULL, WNOHANG);
+        if (w == (pid_t)pid || kill((pid_t)pid, 0) != 0) return;
+        usleep(10000);
     }
 }
 
 int32_t cast_pid_alive(int32_t pid) {
     if (pid <= 1) return 0;
+    int st = 0;
+    pid_t w = waitpid((pid_t)pid, &st, WNOHANG);
+    if (w == (pid_t)pid) return 0;
     if (kill((pid_t)pid, 0) == 0) return 1;
     return errno == EPERM ? 1 : 0;
 }
