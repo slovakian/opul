@@ -367,8 +367,8 @@ priv fn apply_live_events(
                 st.library = move items
             },
             .TvsSync { devices, notify } => {
-                st.scanning_tvs = false
                 if notify {
+                    st.scanning_tvs = false
                     set_toast(mut st, if devices.is_empty() { "No TVs found on Wi-Fi" } else { "Found ${devices.len()} TV(s) on Wi-Fi" }, false)
                 }
                 st.devices = move devices
@@ -504,8 +504,10 @@ priv fn exec_cmdk(
             let p = opul_desktop.pick_file()
             if !p.is_empty() { launch_source_async(mut st, tx, p) }
         } else if entry.arg1 == "scan" {
-            st.scanning_tvs = true
-            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            if !st.scanning_tvs {
+                st.scanning_tvs = true
+                dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            }
         }
     }
 }
@@ -694,8 +696,10 @@ priv fn handle_msg(
         .ToggleAllowBusy => { st.allow_busy_tv = !st.allow_busy_tv },
         .ScanDevices => {
             st.open_menu = OpenMenu.None
-            st.scanning_tvs = true
-            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            if !st.scanning_tvs {
+                st.scanning_tvs = true
+                dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            }
         },
         .FieldEdit { change } => { let _ = st.input_field.apply_change(change) },
         .PasteAndWatch => {
@@ -1082,7 +1086,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             download_dir: "",
             input_field: ui.TextField {},
             show_cc_menu: false,
-            scanning_tvs: true,
+            scanning_tvs: false,
             user_picked_output: false,
             target_ip: "",
             target_name: "This Mac",

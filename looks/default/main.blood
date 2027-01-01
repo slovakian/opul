@@ -441,7 +441,9 @@ priv fn apply_live_events(
                 st.library = move items
             },
             .TvsSync { devices, notify } => {
-                st.scanning_tvs = false
+                if notify {
+                    st.scanning_tvs = false
+                }
                 if !st.target_ip.is_empty() {
                     for j in 0u64..devices.len() {
                         if devices[j].ip == st.target_ip {
@@ -765,8 +767,10 @@ priv fn exec_cmdk_entry(
             let chosen = opul_desktop.pick_file()
             if !chosen.is_empty() { launch_source_async(mut st, tx, chosen) }
         } else if entry.arg1 == "scan" {
-            st.scanning_tvs = true
-            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            if !st.scanning_tvs {
+                st.scanning_tvs = true
+                dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            }
         } else if entry.arg1 == "open_dir" {
             let dir = if st.download_dir.is_empty() { "${opul_sdk.ipc.home_dir()}/Downloads/torr" } else { st.download_dir.clone() }
             let _ = opul_desktop.reveal_in_finder(dir, false)
@@ -925,8 +929,9 @@ priv fn handle_msg(
             st.show_output_menu = !st.show_output_menu
             if st.show_output_menu {
                 st.show_cc_menu = false
-                st.scanning_tvs = true
-                dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: false })
+                if !st.scanning_tvs {
+                    dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: false })
+                }
             }
         },
         .CloseOutputMenu => { st.show_output_menu = false },
@@ -975,8 +980,10 @@ priv fn handle_msg(
         .OpenAirPlayPicker => { dispatch_job(tx, opul_sdk.live.LiveJob.AirPlayPicker { x: 860.0, y: 560.0 }) },
         .ToggleAllowBusy => { st.allow_busy_tv = !st.allow_busy_tv },
         .ScanDevices => {
-            st.scanning_tvs = true
-            dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            if !st.scanning_tvs {
+                st.scanning_tvs = true
+                dispatch_job(tx, opul_sdk.live.LiveJob.ScanTvs { notify: true })
+            }
         },
         .FieldEdit { change } => { let _ = st.input_field.apply_change(change) },
         .PasteAndWatch => {
@@ -1421,7 +1428,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             input_field: ui.TextField {},
             show_output_menu: false,
             show_cc_menu: false,
-            scanning_tvs: true,
+            scanning_tvs: false,
             user_picked_output: false,
             target_ip: "",
             target_name: "This Mac",
