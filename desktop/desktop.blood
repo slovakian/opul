@@ -73,6 +73,7 @@ pub extern service DesktopBridge {
     fn opul_desk_window_zoom(title: [u8]) -> u64 = "opul_desk_window_zoom"
     fn opul_desk_window_set_movable_by_bg(title: [u8], enabled: u64) -> u64 = "opul_desk_window_set_movable_by_bg"
     fn opul_desk_window_start_drag(title: [u8]) -> u64 = "opul_desk_window_start_drag"
+    fn opul_desk_bind_window_frame(title: [u8], state_dir: [u8]) -> u64 = "opul_desk_bind_window_frame"
 }
 
 priv fn bytes_to_str(raw: [u8], n: u64) -> str {
@@ -216,4 +217,13 @@ pub fn set_movable_by_background(title: str, enabled: bool) -> bool needs { Desk
 pub fn start_window_drag(title: str) -> bool needs { DesktopBridge } {
     let raw: [u8] = title
     DesktopBridge.opul_desk_window_start_drag(raw) == 1u64
+}
+
+/// Restores the saved Opul window position & size (clamped safely to visible displays)
+/// and observes subsequent moves/resizes so switching Looks or reopening preserves window geometry.
+pub fn bind_window_frame(title: str, state_dir: str) -> bool needs { DesktopBridge } {
+    if state_dir.is_empty() { return false }
+    let t_raw: [u8] = title
+    let s_raw: [u8] = state_dir
+    DesktopBridge.opul_desk_bind_window_frame(t_raw, s_raw) == 1u64
 }

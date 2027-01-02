@@ -11,6 +11,95 @@ pub fn ascii_lower(s: str) -> str {
     std.bytes.Bytes.into_str_lossy(move out)
 }
 
+/// Lowercases ASCII and normalizes torrent punctuation (`.`, `_`, `-`, `/`, brackets) into spaces
+/// so multi-word queries like `"buck 4k"` match `"Big.Buck.Bunny_2008_(4K).mkv"`.
+pub fn normalize_search_text(s: str) -> str {
+    let raw: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0u64..raw.len() {
+        let b = raw[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else if b == '.' || b == '_' || b == '-' || b == '/' || b == '(' || b == ')' || b == '[' || b == ']' {
+            out.push_byte(' ')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn split_search_tokens(q_low: str) -> Vec<str> {
+    let raw: [u8] = q_low
+    let toks: Vec<str> = []
+    let i: u64 = 0u64
+    let n = raw.len()
+    while i < n {
+        while i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+            i += 1u64
+        }
+        if i >= n { break }
+        let start = i
+        while i < n && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\n' && raw[i] != '\r' {
+            i += 1u64
+        }
+        toks.push(q_low[start..i].clone())
+    }
+    toks
+}
+
+/// Returns true iff every whitespace-separated token in `query_low` appears in `haystack`
+/// (matching both raw lowercase and punctuation-normalized text).
+pub fn matches_search_tokens(query_low: str, haystack: str) -> bool {
+    let toks = split_search_tokens(query_low)
+    if toks.is_empty() { return true }
+    let low = ascii_lower(haystack)
+    let norm = normalize_search_text(haystack)
+    for i in 0u64..toks.len() {
+        let tok = toks[i]
+        if !low.contains(tok) && !norm.contains(tok) {
+            return false
+        }
+    }
+    true
+}
+
+/// Scores a Command Palette (`Cmd+K`) entry against a lowercase query using multi-token fuzzy matching.
+/// Returns `0` if any query token does not match `title`, `subtitle`, or `keywords`.
+pub fn score_search_tokens(query_low: str, title: str, subtitle: str, keywords: str) -> u64 {
+    let q = query_low.trim()
+    if q.is_empty() { return 10u64 }
+    let tl = ascii_lower(title)
+    let tn = normalize_search_text(title)
+    if tl == q || tn == q { return 1000u64 }
+    if tl.starts_with(q) || tn.starts_with(q) { return 720u64 }
+    if tl.contains(q) || tn.contains(q) { return 460u64 }
+
+    let sl = ascii_lower(subtitle)
+    let sn = normalize_search_text(subtitle)
+    let kl = ascii_lower(keywords)
+    let kn = normalize_search_text(keywords)
+
+    let toks = split_search_tokens(q)
+    if toks.is_empty() { return 10u64 }
+    let score: u64 = 100u64
+    for i in 0u64..toks.len() {
+        let tok = toks[i]
+        if tl.starts_with(tok) || tn.starts_with(tok) {
+            score += 180u64
+        } else if tl.contains(tok) || tn.contains(tok) {
+            score += 130u64
+        } else if sl.contains(tok) || sn.contains(tok) {
+            score += 70u64
+        } else if kl.contains(tok) || kn.contains(tok) {
+            score += 35u64
+        } else {
+            return 0u64
+        }
+    }
+    score
+}
+
 pub fn format_f64_1(v: f64) -> str {
     if !(v >= -1.0e15 && v <= 1.0e15) { return "0.0" }
     let neg = v < 0.0

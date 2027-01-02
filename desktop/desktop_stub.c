@@ -33,3 +33,7 @@ uint64_t opul_desk_window_minimize(const uint8_t *title, uint64_t title_len) { (
 uint64_t opul_desk_window_zoom(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
 uint64_t opul_desk_window_set_movable_by_bg(const uint8_t *title, uint64_t title_len, uint64_t enabled) { (void)title; (void)title_len; (void)enabled; return 0; }
 uint64_t opul_desk_window_start_drag(const uint8_t *title, uint64_t title_len) { (void)title; (void)title_len; return 0; }
+uint64_t opul_desk_bind_window_frame(const uint8_t *title, uint64_t title_len, const uint8_t *state_dir, uint64_t state_dir_len) {
+    (void)title; (void)title_len; (void)state_dir; (void)state_dir_len;
+    return 0;
+}

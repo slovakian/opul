@@ -471,7 +471,28 @@ pub fn scan_library(download_dir: str) -> Vec<CatalogEntry> needs { std.sys.Fs, 
             added_at: "",
         })
     }
+    sort_catalog_entries(mut entries)
     entries
+}
+
+priv fn catalog_entry_before(a: CatalogEntry, b: CatalogEntry) -> bool {
+    if a.pinned != b.pinned { return a.pinned }
+    if a.mtime_ns != b.mtime_ns { return a.mtime_ns > b.mtime_ns }
+    a.name < b.name
+}
+
+/// Deterministically sorts library entries: pinned first, then most recently modified, then name.
+pub fn sort_catalog_entries(mut entries: Vec<CatalogEntry>) {
+    let n = entries.len()
+    for i in 1u64..n {
+        let j = i
+        while j > 0u64 && catalog_entry_before(entries[j], entries[j - 1u64]) {
+            let tmp = entries[j].clone()
+            entries[j] = entries[j - 1u64].clone()
+            entries[j - 1u64] = move tmp
+            j -= 1u64
+        }
+    }
 }
 
 /// Compute a deterministic revision token over the library catalog for two-step safe pruning.

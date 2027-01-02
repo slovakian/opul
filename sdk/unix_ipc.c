@@ -3,6 +3,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -188,4 +190,50 @@ int32_t opul_sdk_flock_try(const uint8_t *path_bytes, uint64_t path_len) {
         return -1;
     }
     return (int32_t)fd;
+}
+
+int32_t opul_sdk_fd_wait_readable(int32_t fd, int32_t timeout_ms) {
+    if (fd < 0) return -1;
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    for (;;) {
+        int rc = poll(&pfd, 1, timeout_ms);
+        if (rc < 0 && errno == EINTR) continue;
+        return rc > 0 ? 1 : (rc == 0 ? 0 : -1);
+    }
+}
+
+static atomic_uint_fast64_t g_notify_seq = 0;
+
+void opul_sdk_bump_notify(const uint8_t *path_bytes, uint64_t path_len) {
+    char buf[4096];
+    if (!path_bytes || path_len == 0 || path_len >= sizeof(buf) || memchr(path_bytes, 0, (size_t)path_len)) return;
+    memcpy(buf, path_bytes, (size_t)path_len);
+    buf[path_len] = '\0';
+    int fd = open(buf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    uint64_t seq = atomic_fetch_add_explicit(&g_notify_seq, 1u, memory_order_relaxed) + 1u;
+    size_t sz = (size_t)((seq % 63u) + 1u);
+    uint8_t pad[64];
+    memset(pad, 'x', sz);
+    (void)write(fd, pad, sz);
+    close(fd);
+}
+
+uint64_t opul_sdk_notify_stamp(const uint8_t *path_bytes, uint64_t path_len) {
+    char buf[4096];
+    if (!path_bytes || path_len == 0 || path_len >= sizeof(buf) || memchr(path_bytes, 0, (size_t)path_len)) return 0;
+    memcpy(buf, path_bytes, (size_t)path_len);
+    buf[path_len] = '\0';
+    struct stat st;
+    if (stat(buf, &st) != 0) return 0;
+#ifdef __APPLE__
+    uint64_t mt = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    uint64_t mt = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+#endif
+    uint64_t sz = (uint64_t)(st.st_size & 0xFF);
+    return (mt & 0x00FFFFFFFFFFFFFFull) | (sz << 56);
 }

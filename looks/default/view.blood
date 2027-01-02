@@ -152,18 +152,28 @@ priv fn nav_title(nav: NavView, kind: KindFilter, sec: SettingsSection) -> str {
     }
 }
 
+priv fn fit_chars(avail_pt: f32, char_pt: f32, min_c: u64, max_c: u64) -> u64 {
+    if avail_pt <= char_pt { return min_c }
+    let raw = (avail_pt / char_pt).to_u64()
+    if raw < min_c { min_c } else if raw > max_c { max_c } else { raw }
+}
+
+priv fn trunc_total(s: str, max_total: u64) -> str {
+    if s.len() <= max_total { return s.clone() }
+    let keep = if max_total > 3u64 { max_total - 3u64 } else { 1u64 }
+    opul_sdk.fmt.trunc_label(s, keep)
+}
+
 priv fn transfer_matches_search(q_low: str, t: opul_sdk.core.Transfer) -> bool {
     if q_low.is_empty() { return true }
-    if opul_sdk.fmt.ascii_lower(t.name).contains(q_low) { return true }
-    if !t.format_label.is_empty() && opul_sdk.fmt.ascii_lower(t.format_label).contains(q_low) { return true }
-    opul_sdk.fmt.ascii_lower(t.content_kind).contains(q_low)
+    let hay = "${t.name} ${t.format_label} ${t.content_kind}"
+    opul_sdk.fmt.matches_search_tokens(q_low, hay)
 }
 
 priv fn library_matches_search(q_low: str, it: opul_sdk.core.LibraryItem) -> bool {
     if q_low.is_empty() { return true }
-    if opul_sdk.fmt.ascii_lower(it.name).contains(q_low) { return true }
-    if !it.format_label.is_empty() && opul_sdk.fmt.ascii_lower(it.format_label).contains(q_low) { return true }
-    opul_sdk.fmt.ascii_lower(it.content_kind).contains(q_low)
+    let hay = "${it.name} ${it.format_label} ${it.content_kind}"
+    opul_sdk.fmt.matches_search_tokens(q_low, hay)
 }
 
 // ============================================================================
@@ -182,14 +192,16 @@ priv fn draw_sb_nav_row(
     move msg: Msg,
 ) {
     let ic_col = if selected { p.accent } else { p.sub }
-    v.row(key, ui.Box { style: if selected { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+    v.row(key, ui.Box { style: if selected { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+        v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
             draw_icon_slot(mut v, "ic", sym, 13.5, 16.0, ic_col)
-            v.text("tx", title, if selected { s.sb_label_sel } else { s.sb_label })
+            v.text_box("tx", title, .Fill, .Fixed { pt: 18.0 }, if selected { s.sb_label_sel } else { s.sb_label })
         })
-        if count > 0u64 {
-            v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
-        }
+        v.row("cs", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .End }, { mut v =>
+            if count > 0u64 {
+                v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
+            }
+        })
     })
     v.on_click(move msg)
 }
@@ -206,14 +218,16 @@ priv fn draw_sb_filter_row(
     move msg: Msg,
 ) {
     let ic_col = if selected { p.accent } else { p.sub }
-    v.row(key, ui.Box { style: if selected { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+    v.row(key, ui.Box { style: if selected { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+        v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
             draw_icon_slot(mut v, "ic", sym, 13.0, 16.0, ic_col)
-            v.text("tx", title, if selected { s.sb_label_sel } else { s.sb_label })
+            v.text_box("tx", title, .Fill, .Fixed { pt: 18.0 }, if selected { s.sb_label_sel } else { s.sb_label })
         })
-        if count > 0u64 {
-            v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
-        }
+        v.row("cs", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .End }, { mut v =>
+            if count > 0u64 {
+                v.text("ct", "$count", if selected { s.sb_badge_sel } else { s.sb_badge })
+            }
+        })
     })
     v.on_click(move msg)
 }
@@ -273,7 +287,7 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 v.row("sb-knd-h", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 } }, { mut v =>
                     v.text("t", "CATEGORIES", s.sb_section)
                 })
-                draw_sb_filter_row(mut v, "kf-all", "square.grid.2x2", "All Media", count_kind(st, KindFilter.All), false, p, s, Msg.SelectKind { kind: KindFilter.All })
+                draw_sb_filter_row(mut v, "kf-all", "square.grid.2x2", "All Media", count_kind(st, KindFilter.All), st.kind_filter == KindFilter.All, p, s, Msg.SelectKind { kind: KindFilter.All })
                 draw_sb_filter_row(mut v, "kf-vid", "film", "Video", count_kind(st, KindFilter.Video), st.kind_filter == KindFilter.Video, p, s, Msg.SelectKind { kind: KindFilter.Video })
                 draw_sb_filter_row(mut v, "kf-aud", "music.note", "Audio", count_kind(st, KindFilter.Audio), st.kind_filter == KindFilter.Audio, p, s, Msg.SelectKind { kind: KindFilter.Audio })
                 draw_sb_filter_row(mut v, "kf-bk", "book.closed", "Books & Comics", count_kind(st, KindFilter.Books), st.kind_filter == KindFilter.Books, p, s, Msg.SelectKind { kind: KindFilter.Books })
@@ -295,12 +309,12 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 })
 
                 let mac_sel = !is_tv
-                v.row("sb-mac", ui.Box { style: s.sb_item, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("sb-mac", ui.Box { style: if mac_sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "laptopcomputer", 13.0, 16.0, if mac_sel { p.accent } else { p.sub })
-                        v.text("tx", "This Mac", if mac_sel { s.sb_label_sel } else { s.sb_label })
+                        v.text_box("tx", "This Mac", .Fill, .Fixed { pt: 18.0 }, if mac_sel { s.sb_label_sel } else { s.sb_label })
                     })
-                    v.row("rt", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
+                    v.row("rt", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .End }, { mut v =>
                         if mac_sel { draw_icon(mut v, "ck", "checkmark", 10.5, p.accent) }
                     })
                 })
@@ -312,12 +326,13 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                     let is_ap = d.protocol == "airplay"
                     let is_ours = (st.cast_active && d.ip == st.cast_device_ip) || d.status.starts_with("Casting:") || d.status == "Default Media Receiver"
                     let dot_st = if is_ours { s.dot_accent } else if d.busy { s.dot_amber } else { s.dot_green }
-                    v.row("sb-tv-$i", ui.Box { style: if sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                    v.row("sb-tv-$i", ui.Box { style: if sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                        v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                             draw_icon_slot(mut v, "ic", if is_ap { "airplayvideo" } else { "tv" }, 13.0, 16.0, if sel { p.accent } else { p.sub })
-                            v.text("tx", opul_sdk.fmt.trunc_label(d.name, 19u64), if sel { s.sb_label_sel } else { s.sb_label })
+                            v.text_box("tx", trunc_total(d.name, 17u64), .Fill, .Fixed { pt: 18.0 }, if sel { s.sb_label_sel } else { s.sb_label })
                         })
-                        v.row("rt", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
+                        v.row("rt", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .End, gap: 5.0 }, { mut v =>
+                            if sel { draw_icon(mut v, "ck", "checkmark", 10.0, p.accent) }
                             v.rect("dt", ui.Box { style: dot_st, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
                         })
                     })
@@ -325,12 +340,12 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 }
 
                 let ap_sel = st.target_proto == "airplay" && st.target_ip == "airplay"
-                v.row("sb-ap", ui.Box { style: if ap_sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("sb-ap", ui.Box { style: if ap_sel { s.sb_item_subtle_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "airplayvideo", 13.0, 16.0, if ap_sel { p.accent } else { p.sub })
-                        v.text("tx", "AirPlay", if ap_sel { s.sb_label_sel } else { s.sb_label })
+                        v.text_box("tx", "AirPlay", .Fill, .Fixed { pt: 18.0 }, if ap_sel { s.sb_label_sel } else { s.sb_label })
                     })
-                    v.row("rt", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
+                    v.row("rt", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .End }, { mut v =>
                         if ap_sel { draw_icon(mut v, "ck", "checkmark", 10.5, p.accent) }
                     })
                 })
@@ -342,10 +357,10 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 v.row("sb-set-h", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 } }, { mut v =>
                     v.text("t", "PREFERENCES", s.sb_section)
                 })
-                v.row("nav-settings", ui.Box { style: s.sb_item, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("nav-settings", ui.Box { style: s.sb_item, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "gearshape.fill", 13.0, 16.0, p.sub)
-                        v.text("tx", "Settings", s.sb_label)
+                        v.text_box("tx", "Settings", .Fill, .Fixed { pt: 18.0 }, s.sb_label)
                     })
                     v.text("ks", "⌘,", s.sb_badge)
                 })
@@ -357,11 +372,13 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
         v.rect("sb-fsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
         v.col("sb-foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 9.0 }, { mut v =>
             v.row("sb-stat", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
-                v.row("sb-stl", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                v.row("sb-stl", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, gap: 7.0 }, { mut v =>
                     let dot = if st.cast_active { s.dot_accent } else if st.daemon_online { s.dot_green } else { s.dot_muted }
                     v.rect("st-d", ui.Box { style: dot, w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 } })
                     let txt = if st.stats.download_bps > 0u64 {
                         "↓ ${opul_sdk.fmt.fmt_speed(st.stats.download_bps)}"
+                    } else if st.stats.upload_bps > 0u64 {
+                        "↑ ${opul_sdk.fmt.fmt_speed(st.stats.upload_bps)}"
                     } else if st.cast_active {
                         "Casting to TV"
                     } else if st.daemon_online {
@@ -369,7 +386,7 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                     } else {
                         "Starting engine..."
                     }
-                    v.text("st-t", txt, if st.stats.download_bps > 0u64 { s.speed_txt } else { s.muted_txt })
+                    v.text_box("st-t", txt, .Fill, .Fixed { pt: 16.0 }, if st.stats.download_bps > 0u64 { s.speed_txt } else { s.muted_txt })
                 })
                 v.row("sb-dir", ui.Box { style: s.toolbar_icon_btn, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, { mut v =>
                     draw_icon(mut v, "di", "folder", 12.5, p.sub)
@@ -386,11 +403,15 @@ priv fn draw_sidebar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
 // Content Toolbar (Unified 52pt macOS Toolbar)
 // ============================================================================
 
-priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     let is_airplay_target = st.target_proto == "airplay"
     let is_busy = !st.busy_action.is_empty() || st.switching_look
-    let out_label = if is_tv { opul_sdk.fmt.trunc_label(st.target_name, 13u64) } else { "This Mac" }
+    let compact = pane_w < 680.0
+    let search_w: f32 = if pane_w >= 760.0 { 184.0 } else if pane_w >= 650.0 { 136.0 } else { 104.0 }
+    let out_w: f32 = if compact { 116.0 } else { 146.0 }
+    let out_chars: u64 = if compact { 9u64 } else { 13u64 }
+    let out_label = if is_tv { trunc_total(st.target_name, out_chars) } else { "This Mac" }
     let left_pad: f32 = if st.sidebar_open {
         18.0
     } else if st.chrome_insets.traffic_visible {
@@ -404,16 +425,26 @@ priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
         TOOLBAR_HEIGHT
     }
 
+    let right_total = search_w + 68.0 + 56.0 + 28.0 + out_w + 32.0
+    let extra_l: f32 = if !st.sidebar_open { 66.0 } else { 0.0 }
+    let busy_lbl = if st.switching_look { "Switching Look..." } else { st.busy_action.clone() }
+    let show_busy_text = is_busy && (pane_w - left_pad - 16.0 - right_total - extra_l > 170.0)
+    let busy_w: f32 = if show_busy_text { busy_lbl.len().to_f32() * 6.5 + 26.0 } else if is_busy { 24.0 } else { 0.0 }
+    let title_avail = pane_w - left_pad - 16.0 - right_total - extra_l - busy_w - 20.0
+    let title_max = fit_chars(title_avail, 8.2, 8u64, 38u64)
+    let raw_title = nav_title(st.nav, st.kind_filter, st.settings_section)
+    let disp_title = trunc_total(raw_title, title_max)
+
     v.row("toolbar", ui.Box {
         style: s.toolbar,
         w: .Fill,
         h: .Fixed { pt: bar_h },
         align: .Center,
         justify: .SpaceBetween,
-        gap: 12.0,
+        gap: 10.0,
         pad: ui.Insets { left: left_pad, top: 0.0, right: 16.0, bottom: 0.0 },
     }, { mut v =>
-        v.row("tb-l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+        v.row("tb-l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 9.0 }, { mut v =>
             if !st.sidebar_open {
                 v.row("tb-sb", ui.Box { style: s.toolbar_icon_btn, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }, { mut v =>
                     draw_icon(mut v, "ic", "sidebar.left", 14.0, p.sub)
@@ -421,18 +452,19 @@ priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 v.on_click(Msg.ToggleSidebar)
                 draw_opul_icon(st, mut v, "tb-logo", 20.0)
             }
-            v.text("tb-title", nav_title(st.nav, st.kind_filter, st.settings_section), s.view_title)
+            v.text("tb-title", disp_title, s.view_title)
             if is_busy {
-                let busy_lbl = if st.switching_look { "Switching Look..." } else { st.busy_action.clone() }
-                v.row("tb-busy", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+                v.row("tb-busy", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
                     draw_spinner(mut v, "sp", 12.0, p.accent, st.reduce_motion)
-                    v.text("bt", busy_lbl, s.muted_txt)
+                    if show_busy_text {
+                        v.text("bt", busy_lbl, s.muted_txt)
+                    }
                 })
             }
         })
 
         v.row("tb-r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
-            v.row("tb-search-wrap", ui.Box { style: s.search_wrap, w: .Fixed { pt: 184.0 }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }, { mut v =>
+            v.row("tb-search-wrap", ui.Box { style: s.search_wrap, w: .Fixed { pt: search_w }, h: .Fixed { pt: 28.0 }, align: .Center, gap: 2.0 }, { mut v =>
                 v.text_field("tb-search", "Filter...", st.search_field, ui.FieldSpec {
                     w: .Fill, h: .Fixed { pt: 26.0 }, style: s.search_input,
                 }, { move ch => Msg.SearchEdit { change: move ch } })
@@ -464,13 +496,13 @@ priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
             v.on_click(Msg.OpenSettings { section: st.settings_section })
 
             let live_here = st.cast_active && is_tv && (st.cast_device == st.target_name || (st.cast_airplay && is_airplay_target))
-            v.row("out-pick", ui.Box { style: if is_tv { s.toolbar_pill_tv } else { s.toolbar_pill }, w: .Fixed { pt: 146.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
-                v.row("ol", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }, { mut v =>
+            v.row("out-pick", ui.Box { style: if is_tv { s.toolbar_pill_tv } else { s.toolbar_pill }, w: .Fixed { pt: out_w }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, gap: 5.0 }, { mut v =>
+                v.row("ol", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, gap: 5.0 }, { mut v =>
                     let out_ic = if is_airplay_target { "airplayvideo" } else if is_tv { "tv" } else { "laptopcomputer" }
                     draw_icon_slot(mut v, "ic", out_ic, 12.5, 14.0, if is_tv { p.accent_text } else { p.sub })
-                    v.text("nm", out_label, s.btn_txt)
+                    v.text_box("nm", out_label, .Fill, .Fixed { pt: 18.0 }, s.btn_txt)
                 })
-                v.row("or", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
+                v.row("or", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }, { mut v =>
                     if live_here {
                         v.rect("lv", ui.Box { style: s.dot_accent, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
                     }
@@ -486,23 +518,25 @@ priv fn draw_toolbar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
 // Crash Recovery Banner, Permission Banner, Quick-Add, Continue Watching
 // ============================================================================
 
-priv fn draw_crash_banner(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_crash_banner(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     let .Some(cr) = st.last_crash else { return }
-    let detail = if !cr.stderr_tail.is_empty() {
-        "${cr.reason} · ${opul_sdk.fmt.trunc_label(cr.stderr_tail, 72u64)}"
+    let t_max = fit_chars(pane_w - 220.0, 7.2, 18u64, 60u64)
+    let d_max = fit_chars(pane_w - 220.0, 6.4, 22u64, 76u64)
+    let raw_detail = if !cr.stderr_tail.is_empty() {
+        "${cr.reason} · ${cr.stderr_tail}"
     } else {
         "${cr.reason} · Switched back to Default so your transfers kept running."
     }
     v.row("crash-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 0.0 } }, { mut v =>
-        v.row("crash-banner", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-            v.row("cl", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+        v.row("crash-banner", ui.Box { style: s.warn_bar, w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+            v.row("cl", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0 }, { mut v =>
                 draw_icon(mut v, "ic", "arrow.uturn.backward.circle.fill", 15.0, p.amber)
-                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
-                    v.text("t", "Recovered from '${cr.look_name}' Look", s.label)
-                    v.text("s", detail, s.sub_txt)
+                v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 34.0 }, justify: .Center, gap: 2.0 }, { mut v =>
+                    v.text_box("t", trunc_total("Recovered from '${cr.look_name}' Look", t_max), .Fill, .Fixed { pt: 16.0 }, s.label)
+                    v.text_box("s", trunc_total(raw_detail, d_max), .Fill, .Fixed { pt: 16.0 }, s.sub_cap)
                 })
             })
-            v.row("cr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.row("cr", ui.Box { w: .Fixed { pt: 112.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .End, gap: 8.0 }, { mut v =>
                 if !cr.log_path.is_empty() {
                     draw_btn(mut v, "lg", "View Log", s.btn_sm, 78.0, 26.0, Msg.ViewCrashLog { path: cr.log_path.clone() })
                 }
@@ -515,7 +549,7 @@ priv fn draw_crash_banner(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
     })
 }
 
-priv fn draw_perm_banner(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_perm_banner(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     if !(st.local_net_denied && !st.perm_dismissed && !st.cast_active) { return }
     let perm_stale = st.perm_opened_settings && st.perm_denied_polls >= 4u64
     let perm_title = if perm_stale {
@@ -532,16 +566,18 @@ priv fn draw_perm_banner(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
     } else {
         "Allow Opul in System Settings to discover and cast to TVs on your Wi-Fi."
     }
+    let t_max = fit_chars(pane_w - 346.0, 7.2, 16u64, 54u64)
+    let s_max = fit_chars(pane_w - 346.0, 6.6, 18u64, 72u64)
     v.row("perm-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 0.0 } }, { mut v =>
-        v.row("perm-banner", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-            v.row("perm-l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+        v.row("perm-banner", ui.Box { style: s.warn_bar, w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+            v.row("perm-l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0 }, { mut v =>
                 draw_icon(mut v, "ic", "exclamationmark.triangle.fill", 15.0, p.amber)
-                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
-                    v.text("t", perm_title, s.label)
-                    v.text("s", perm_sub, s.sub_txt)
+                v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 34.0 }, justify: .Center, gap: 2.0 }, { mut v =>
+                    v.text_box("t", trunc_total(perm_title, t_max), .Fill, .Fixed { pt: 16.0 }, s.label)
+                    v.text_box("s", trunc_total(perm_sub, s_max), .Fill, .Fixed { pt: 16.0 }, s.sub_cap)
                 })
             })
-            v.row("perm-r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, { mut v =>
+            v.row("perm-r", ui.Box { w: .Fixed { pt: 228.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .End, gap: 8.0 }, { mut v =>
                 if st.perm_opened_settings {
                     draw_btn(mut v, "rl", "Relaunch", s.btn_sm, 78.0, 26.0, Msg.RelaunchApp)
                 }
@@ -564,8 +600,9 @@ priv fn draw_add_bar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
                 w: .Fill, h: .Fixed { pt: 34.0 }, style: s.input,
             }, { move ch => Msg.FieldEdit { change: move ch } })
             v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.WatchInput)
+            v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseAddBar)
 
-            v.row("go-btn", ui.Box { style: s.btn_primary, w: .Fixed { pt: 86.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, gap: 6.0 }, { mut v =>
+            v.row("go-btn", ui.Box { style: s.btn_primary, w: .Fixed { pt: 80.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center, gap: 6.0 }, { mut v =>
                 v.row("icw", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
                     if is_busy {
                         draw_spinner(mut v, "sp", 12.0, p.on_accent, st.reduce_motion)
@@ -577,35 +614,42 @@ priv fn draw_add_bar(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>)
             })
             v.on_click(Msg.WatchInput)
 
-            draw_btn(mut v, "ab-paste", "Paste", s.btn_sm, 64.0, 34.0, Msg.PasteAndWatch)
-            draw_btn(mut v, "ab-file", "Open File...", s.btn_sm, 98.0, 34.0, Msg.OpenFilePicker)
+            draw_btn(mut v, "ab-paste", "Paste", s.btn_sm, 60.0, 34.0, Msg.PasteAndWatch)
+            draw_btn(mut v, "ab-file", "Open File...", s.btn_sm, 102.0, 34.0, Msg.OpenFilePicker)
+            v.row("ab-close", ui.Box { style: s.toolbar_icon_btn, w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center }, { mut v =>
+                draw_icon(mut v, "ic", "xmark", 11.0, p.muted)
+            })
+            v.on_click(Msg.CloseAddBar)
         })
     })
 }
 
-priv fn draw_continue_watching(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_continue_watching(st: AppState, p: Palette, s: UiStyles, box_w: f32, mut v: ui.View<Msg>) {
     if st.cast_active || !st.last_cast.available || st.last_cast.title.is_empty() { return }
+    let t_max = fit_chars(box_w - 170.0, 7.6, 16u64, 56u64)
+    let m_max = fit_chars(box_w - 170.0, 6.6, 18u64, 62u64)
     v.row("cw-card", ui.Box { style: s.card, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-        v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 11.0 }, { mut v =>
+        v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, align: .Center, gap: 11.0 }, { mut v =>
             draw_icon(mut v, "ic", "play.circle.fill", 22.0, p.accent)
-            v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.5 }, { mut v =>
+            v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                 v.text("k", "CONTINUE WATCHING", s.sb_section)
-                v.text("t", opul_sdk.fmt.trunc_label(st.last_cast.title, 56u64), s.h2)
+                v.text_box("t", trunc_total(st.last_cast.title, t_max), .Fill, .Fixed { pt: 18.0 }, s.h2_cap)
                 let dur_s = if st.last_cast.duration > 1.0 { " / ${opul_sdk.fmt.fmt_clock(st.last_cast.duration)}" } else { "" }
                 let dev_s = if st.last_cast.device_name.is_empty() { "" } else { " · ${st.last_cast.device_name}" }
-                v.text("m", "${opul_sdk.fmt.fmt_clock(st.last_cast.current_time)}$dur_s$dev_s", s.sub_txt)
+                v.text_box("m", trunc_total("${opul_sdk.fmt.fmt_clock(st.last_cast.current_time)}$dur_s$dev_s", m_max), .Fill, .Fixed { pt: 16.0 }, s.sub_cap)
             })
         })
         draw_btn(mut v, "btn", "Resume", s.btn_sm_primary, 78.0, 28.0, Msg.ResumeLastCast)
     })
 }
 
-priv fn draw_busy_tv_notice(st: AppState, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_busy_tv_notice(st: AppState, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     if !(is_tv && st.target_proto != "airplay" && st.target_busy && !is_our_cast_target(st)) { return }
+    let d_max = fit_chars(pane_w - 190.0, 6.8, 16u64, 60u64)
     v.row("busy-note", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
         let desc = if st.target_status.is_empty() { "${st.target_name} is currently in use." } else { "${st.target_name}: ${st.target_status}" }
-        v.text("t", desc, s.amber_txt)
+        v.text_box("t", trunc_total(desc, d_max), .Fill, .Fixed { pt: 16.0 }, s.amber_txt)
         draw_btn(mut v, "b", if st.allow_busy_tv { "Will switch TV" } else { "Play anyway" }, s.btn_sm, 108.0, 26.0, Msg.ToggleAllowBusy)
     })
 }
@@ -625,18 +669,25 @@ priv fn draw_empty_state(
     add_bar_visible: bool,
     mut v: ui.View<Msg>,
 ) {
+    if !st.core_synced && !has_filter {
+        v.col("boot-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }, { mut v =>
+            draw_spinner(mut v, "sp", 18.0, p.muted, st.reduce_motion)
+            v.text("t", "Connecting to Opul...", s.muted_txt)
+        })
+        return
+    }
     let show_cw = !is_library && !st.cast_active && st.last_cast.available && !st.last_cast.title.is_empty()
     v.col("empty-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(28.0, 24.0), gap: 14.0 }, { mut v =>
         if show_cw {
             v.col("empty-cw", ui.Box { w: .Fill, max_w: 520.0, h: .Hug }, { mut v =>
-                draw_continue_watching(st, p, s, mut v)
+                draw_continue_watching(st, p, s, 520.0, mut v)
             })
         }
-        v.col("empty-box", ui.Box { style: s.empty_card, w: .Fixed { pt: 520.0 }, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
+        v.col("empty-box", ui.Box { style: s.empty_card, w: .Fill, max_w: 520.0, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
             draw_opul_icon(st, mut v, "empty-logo", 60.0)
             v.col("ec", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 5.0 }, { mut v =>
-                v.text("t", title, s.h1_center)
-                v.text("s", subtitle, s.sub_center)
+                v.text_box("t", title, .Fill, .Hug, s.h1_center)
+                v.text_box("s", subtitle, .Fill, .Hug, s.sub_center)
             })
             if !has_filter && !is_library && !add_bar_visible {
                 let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
@@ -686,14 +737,16 @@ priv fn draw_empty_state(
     })
 }
 
-priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, add_bar_visible: bool, mut v: ui.View<Msg>) {
+priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, pane_w: f32, add_bar_visible: bool, mut v: ui.View<Msg>) {
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     let q_low = opul_sdk.fmt.ascii_lower(st.search_field.value.trim())
     let only_ip = st.nav == NavView.InProgress
 
     let idxs: Vec<u64> = []
+    let any_unpaused = false
     for i in 0u64..st.transfers.len() {
         let t = st.transfers[i]
+        if !t.paused { any_unpaused = true }
         if only_ip && !opul_sdk.core.is_transfer_in_progress(t) { continue }
         if !matches_kind_filter(st.kind_filter, t.content_kind) { continue }
         if !transfer_matches_search(q_low, t) { continue }
@@ -712,21 +765,43 @@ priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, add_bar_visib
         let sub = if has_filter {
             "Try clearing the filter or switching categories in the sidebar."
         } else {
-            "Paste a magnet link, open a file, or drop a .torrent anywhere in this window."
+            "Paste a magnet link, open a file, or drop a .torrent anywhere here."
         }
         draw_empty_state(st, p, s, title, sub, has_filter, false, add_bar_visible, mut v)
         return
     }
 
-    v.scroll("main-scroll", ui.Box {
+    let scroll_key = if only_ip { "tr-scroll-ip" } else { "tr-scroll-dl" }
+    let content_w = if pane_w > 44.0 { pane_w - 44.0 } else { 320.0 }
+    let meta_w = if content_w > 380.0 { content_w - 380.0 } else { 150.0 }
+    let max_status_chars = fit_chars(meta_w, 6.7, 16u64, 72u64)
+    let hdr_max = fit_chars(content_w - 120.0, 6.7, 14u64, 64u64)
+    let raw_hdr = if st.stats.download_bps > 0u64 || st.stats.upload_bps > 0u64 {
+        let up_part = if st.stats.upload_bps > 0u64 { " · ↑ ${opul_sdk.fmt.fmt_speed(st.stats.upload_bps)}" } else { "" }
+        let dl_part = if st.stats.download_bps > 0u64 { " · ↓ ${opul_sdk.fmt.fmt_speed(st.stats.download_bps)}" } else { "" }
+        "${idxs.len()} transfer(s)$dl_part$up_part · ${st.stats.peers_live} peer(s)"
+    } else {
+        "${idxs.len()} transfer(s)"
+    }
+
+    v.scroll(scroll_key, ui.Box {
         style: s.scroll,
         w: .Fill,
         h: .Fill,
         pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 20.0 },
         gap: 12.0,
     }, { mut v =>
-        draw_busy_tv_notice(st, s, mut v)
-        draw_continue_watching(st, p, s, mut v)
+        draw_busy_tv_notice(st, s, pane_w, mut v)
+        draw_continue_watching(st, p, s, content_w, mut v)
+
+        v.row("tr-meta-hdr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+            v.text_box("ct", trunc_total(raw_hdr, hdr_max), .Fill, .Fixed { pt: 16.0 }, s.muted_txt)
+            v.row("ba", ui.Box { style: s.toolbar_pill, w: .Fixed { pt: 104.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, gap: 5.0 }, { mut v =>
+                draw_icon_slot(mut v, "ic", if any_unpaused { "pause.fill" } else { "play.fill" }, 10.5, 13.0, p.sub)
+                v.text("tx", if any_unpaused { "Pause All" } else { "Resume All" }, s.btn_txt)
+            })
+            v.on_click(if any_unpaused { Msg.PauseAll } else { Msg.ResumeAll })
+        })
 
         v.col("tr-well", ui.Box { style: s.group_well, w: .Fill, h: .Hug }, { mut v =>
             for k in 0u64..idxs.len() {
@@ -736,7 +811,10 @@ priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, add_bar_visib
                 let resolving = t.state == "resolving" || t.content_kind == "resolving"
                 let pct = if done { 100.0 } else if t.progress_pct < 0.0 { 0.0 } else if t.progress_pct > 100.0 { 100.0 } else { t.progress_pct }
                 let badge = opul_sdk.fmt.kind_badge_text(t.content_kind, t.format_label, t.file_count)
-                let status_txt = if t.paused {
+                let show_badge = !badge.is_empty() && meta_w >= 210.0
+                let badge_w: f32 = if show_badge { badge.len().to_f32() * 6.4 + 22.0 } else { 0.0 }
+                let max_name_chars = fit_chars(meta_w - badge_w, 7.6, 12u64, 56u64)
+                let raw_status = if t.paused {
                     "Paused · ${opul_sdk.fmt.format_f64_1(pct)}%"
                 } else if done {
                     "${opul_sdk.fmt.kind_done_verb(t.content_kind)} · ${opul_sdk.fmt.fmt_size(t.total_bytes)}"
@@ -752,25 +830,26 @@ priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, add_bar_visib
                 } else {
                     "Connecting · ${opul_sdk.fmt.format_f64_1(pct)}%"
                 }
+                let status_txt = trunc_total(raw_status, max_status_chars)
 
                 if k > 0u64 {
                     v.rect("sep-${t.info_hash}", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
                 }
 
-                v.row("tr-${t.info_hash}", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                v.row("tr-${t.info_hash}", ui.Box { style: s.list_row, w: .Fill, h: .Fixed { pt: 76.0 }, align: .Center, justify: .SpaceBetween, gap: 14.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 52.0 }, align: .Center, gap: 12.0 }, { mut v =>
                         draw_kind_badge_icon(mut v, "ki", t.content_kind, p, s)
-                        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, { mut v =>
-                            v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 8.0 }, { mut v =>
-                                v.text("nm", opul_sdk.fmt.trunc_label(t.name, 56u64), s.h2)
-                                if !badge.is_empty() {
+                        v.col("meta", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 50.0 }, justify: .Center, gap: 4.0 }, { mut v =>
+                            v.row("top", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 8.0 }, { mut v =>
+                                v.text("nm", trunc_total(t.name, max_name_chars), s.h2_cap)
+                                if show_badge {
                                     v.row("bp", ui.Box { style: s.badge_pill, w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center }, { mut v =>
                                         v.text("bt", badge, s.badge_txt)
                                     })
                                 }
                             })
-                            v.row("sub", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center, gap: 10.0 }, { mut v =>
-                                v.text("st", status_txt, if done { s.green_mono } else { s.mono_time })
+                            v.row("sub", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }, { mut v =>
+                                v.text_box("st", status_txt, .Fill, .Fixed { pt: 16.0 }, if done { s.green_mono } else { s.mono_cap })
                             })
                             draw_fluid_progress(mut v, "pg", pct, done, s)
                         })
@@ -811,7 +890,7 @@ priv fn draw_transfers_list(st: AppState, p: Palette, s: UiStyles, add_bar_visib
     })
 }
 
-priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     let is_tv = !st.target_ip.is_empty() || st.target_proto == "airplay"
     let q_low = opul_sdk.fmt.ascii_lower(st.search_field.value.trim())
 
@@ -835,6 +914,11 @@ priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
         return
     }
 
+    let content_w = if pane_w > 44.0 { pane_w - 44.0 } else { 320.0 }
+    let meta_w = if content_w > 300.0 { content_w - 300.0 } else { 180.0 }
+    let max_name_chars = fit_chars(meta_w - 22.0, 7.6, 14u64, 56u64)
+    let max_meta_chars = fit_chars(meta_w, 6.7, 16u64, 72u64)
+
     v.scroll("lib-scroll", ui.Box {
         style: s.scroll,
         w: .Fill,
@@ -842,7 +926,7 @@ priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
         pad: ui.Insets { left: 22.0, top: 12.0, right: 22.0, bottom: 20.0 },
         gap: 12.0,
     }, { mut v =>
-        draw_busy_tv_notice(st, s, mut v)
+        draw_busy_tv_notice(st, s, pane_w, mut v)
         v.row("lib-meta-hdr", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, justify: .SpaceBetween }, { mut v =>
             v.text("ct", "${idxs.len()} item(s)", s.muted_txt)
             v.row("op", ui.Box { style: s.toolbar_pill, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, { mut v =>
@@ -862,7 +946,8 @@ priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
                 } else {
                     "Incomplete (${opul_sdk.fmt.fmt_size(item.downloaded_bytes)} / ${opul_sdk.fmt.fmt_size(item.total_bytes)})"
                 }
-                let meta_line = if badge.is_empty() { size_str } else { "$size_str · $badge" }
+                let raw_meta = if badge.is_empty() { size_str } else { "$size_str · $badge" }
+                let meta_line = trunc_total(raw_meta, max_meta_chars)
                 let act_lbl = if item.content_kind == "video" {
                     if is_tv { "Cast" } else { "Watch" }
                 } else if item.content_kind == "audio" {
@@ -879,16 +964,18 @@ priv fn draw_library_list(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
                     v.rect("lsep-$idx", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
                 }
 
-                v.row("li-$idx", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 12.0 }, { mut v =>
+                v.row("li-$idx", ui.Box { style: s.list_row, w: .Fill, h: .Fixed { pt: 62.0 }, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 12.0 }, { mut v =>
                         draw_kind_badge_icon(mut v, "ki", item.content_kind, p, s)
-                        v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
-                            v.row("nr", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 6.0 }, { mut v =>
-                                v.text("n", opul_sdk.fmt.trunc_label(item.name, 56u64), s.h2)
-                                if item.pinned { draw_icon_slot(mut v, "pi", "pin.fill", 10.5, 14.0, p.accent_text) }
+                        v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 38.0 }, justify: .Center, gap: 2.0 }, { mut v =>
+                            v.row("nr", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 6.0 }, { mut v =>
+                                v.text("n", trunc_total(item.name, max_name_chars), s.h2_cap)
+                                v.row("psl", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
+                                    if item.pinned { draw_icon_slot(mut v, "pi", "pin.fill", 10.5, 14.0, p.accent_text) }
+                                })
                             })
-                            v.row("sr", ui.Box { w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }, { mut v =>
-                                v.text("s", meta_line, s.mono_time)
+                            v.row("sr", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 16.0 }, align: .Center }, { mut v =>
+                                v.text_box("s", meta_line, .Fill, .Fixed { pt: 16.0 }, s.mono_cap)
                             })
                         })
                     })
@@ -989,7 +1076,7 @@ priv fn draw_look_preview_swatch(mut v: ui.View<Msg>, key: str, look_id: str, p:
     }
 }
 
-priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     let sec_title = v.style(ui.Style { color: .Some(p.text), font: ui.Font { size_pt: 18.0, face: ui.FACE_SEMIBOLD } })
     let is_busy = !st.busy_action.is_empty() || st.switching_look
 
@@ -1003,6 +1090,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
     } else {
         TOOLBAR_HEIGHT
     }
+    let row_meta_max = fit_chars(pane_w - 240.0, 6.8, 22u64, 72u64)
 
     v.row("settings-split", ui.Box { w: .Fill, h: .Fill }, { mut v =>
         // Dedicated Settings Navigation Sidebar (replaces main app sidebar — zero double sidebars)
@@ -1033,31 +1121,33 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                 })
 
                 let is_app = st.settings_section == SettingsSection.Appearance
-                v.row("ss-app", ui.Box { style: if is_app { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("ss-app", ui.Box { style: if is_app { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "paintbrush.fill", 13.0, 16.0, if is_app { p.accent } else { p.sub })
-                        v.text("tx", "Appearance", if is_app { s.sb_label_sel } else { s.sb_label })
+                        v.text_box("tx", "Appearance", .Fill, .Fixed { pt: 18.0 }, if is_app { s.sb_label_sel } else { s.sb_label })
                     })
-                    if st.looks.len() > 0u64 {
-                        v.text("ct", "${st.looks.len()}", if is_app { s.sb_badge_sel } else { s.sb_badge })
-                    }
+                    v.row("cs", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .End }, { mut v =>
+                        if st.looks.len() > 0u64 {
+                            v.text("ct", "${st.looks.len()}", if is_app { s.sb_badge_sel } else { s.sb_badge })
+                        }
+                    })
                 })
                 v.on_click(Msg.SelectSettingsSection { section: SettingsSection.Appearance })
 
                 let is_gen = st.settings_section == SettingsSection.General
-                v.row("ss-gen", ui.Box { style: if is_gen { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("ss-gen", ui.Box { style: if is_gen { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "slider.horizontal.3", 13.0, 16.0, if is_gen { p.accent } else { p.sub })
-                        v.text("tx", "General", if is_gen { s.sb_label_sel } else { s.sb_label })
+                        v.text_box("tx", "General", .Fill, .Fixed { pt: 18.0 }, if is_gen { s.sb_label_sel } else { s.sb_label })
                     })
                 })
                 v.on_click(Msg.SelectSettingsSection { section: SettingsSection.General })
 
                 let is_net = st.settings_section == SettingsSection.Network
-                v.row("ss-net", ui.Box { style: if is_net { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                    v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                v.row("ss-net", ui.Box { style: if is_net { s.sb_item_sel } else { s.sb_item }, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, gap: 6.0 }, { mut v =>
+                    v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 9.0 }, { mut v =>
                         draw_icon_slot(mut v, "ic", "wifi", 13.0, 16.0, if is_net { p.accent } else { p.sub })
-                        v.text("tx", "TV & Network", if is_net { s.sb_label_sel } else { s.sb_label })
+                        v.text_box("tx", "TV & Network", .Fill, .Fixed { pt: 18.0 }, if is_net { s.sb_label_sel } else { s.sb_label })
                     })
                     v.row("rt", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .Center, justify: .Center }, { mut v =>
                         if st.local_net_denied && !st.cast_active {
@@ -1070,10 +1160,10 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
 
             v.rect("set-sb-fsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
             v.row("set-sb-foot", ui.Box { w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), gap: 6.0 }, { mut v =>
-                v.row("fl", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 7.0 }, { mut v =>
+                v.row("fl", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center, gap: 7.0 }, { mut v =>
                     let dot = if st.daemon_online { s.dot_green } else { s.dot_muted }
                     v.rect("dt", ui.Box { style: dot, w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 } })
-                    v.text("lk", "Look: ${opul_sdk.fmt.trunc_label(st.env.look_name, 14u64)}", s.muted_txt)
+                    v.text_box("lk", "Look: ${trunc_total(st.env.look_name, 14u64)}", .Fill, .Fixed { pt: 16.0 }, s.muted_txt)
                 })
                 v.row("fd", ui.Box { style: s.toolbar_icon_btn, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, { mut v =>
                     draw_icon(mut v, "ic", "folder", 12.5, p.sub)
@@ -1095,7 +1185,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                 gap: 12.0,
                 pad: ui.Insets { left: 26.0, top: 0.0, right: 18.0, bottom: 0.0 },
             }, { mut v =>
-                v.row("stl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+                v.row("stl", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }, { mut v =>
                     v.text("st-title", settings_section_title(st.settings_section), s.view_title)
                     if is_busy {
                         let busy_lbl = if st.switching_look { "Switching Look..." } else { st.busy_action.clone() }
@@ -1108,8 +1198,8 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                 draw_btn(mut v, "set-done", "Done", s.btn_sm, 66.0, 28.0, Msg.CloseSettings)
             })
             v.rect("settings-hsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
-            draw_crash_banner(st, p, s, mut v)
-            draw_perm_banner(st, p, s, mut v)
+            draw_crash_banner(st, p, s, pane_w, mut v)
+            draw_perm_banner(st, p, s, pane_w, mut v)
 
             let scroll_key = match st.settings_section {
                 .Appearance => "settings-scroll-app",
@@ -1127,7 +1217,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                         .Appearance => {
                             v.col("app-hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, { mut v =>
                                 v.text("t", "Appearance", sec_title)
-                                v.text("s", "Choose a Look and color scheme. Switching Looks never interrupts downloads, streams, or TV casting.", s.sub_txt)
+                                v.text_box("s", "Choose a Look and color scheme. Switching Looks never interrupts downloads, streams, or TV casting.", .Fill, .Hug, s.sub_txt)
                             })
 
                             // Looks gallery well
@@ -1138,7 +1228,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                                         if st.env.managed {
                                             draw_btn(mut v, "rl", "Reload", s.btn_sm, 68.0, 26.0, Msg.ReloadLook)
                                         }
-                                        draw_btn(mut v, "dir", "Open Looks Folder...", s.btn_sm, 146.0, 26.0, Msg.RevealLooksFolder)
+                                        draw_btn(mut v, "dir", "Open Looks Folder...", s.btn_sm, 158.0, 26.0, Msg.RevealLooksFolder)
                                     })
                                 })
 
@@ -1166,12 +1256,13 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                                             if i > 0u64 {
                                                 v.rect("lk-sep-$i", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
                                             }
+                                            let lk_name_max = fit_chars(pane_w - 380.0, 7.6, 10u64, 34u64)
                                             v.row("lk-row-$i", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 14.0 }, { mut v =>
-                                                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
+                                                v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, align: .Center, gap: 14.0 }, { mut v =>
                                                     draw_look_preview_swatch(mut v, "sw", lk.id, p)
-                                                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
-                                                        v.row("nr", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 7.0 }, { mut v =>
-                                                            v.text("n", lk.name, s.h2)
+                                                    v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
+                                                        v.row("nr", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, gap: 7.0 }, { mut v =>
+                                                            v.text("n", trunc_total(lk.name, lk_name_max), s.h2_cap)
                                                             v.row("bg", ui.Box { style: s.badge_pill, w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center }, { mut v =>
                                                                 v.text("bt", if lk.builtin { "BUILT-IN" } else { "CUSTOM" }, s.badge_txt)
                                                             })
@@ -1206,7 +1297,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                                     v.row("th-row", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
                                         v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                             v.text("t", "Default Look Theme", s.h2)
-                                            v.text("s", "Switch between Dark and Light mode (⌘⇧L).", s.sub_txt)
+                                            v.text_box("s", "Switch between Dark and Light mode (⌘⇧L).", .Fill, .Hug, s.sub_txt)
                                         })
                                         draw_theme_segment(st, p, s, "set-theme-seg", .Fixed { pt: 176.0 }, mut v)
                                     })
@@ -1216,29 +1307,29 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                         .General => {
                             v.col("gen-hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, { mut v =>
                                 v.text("t", "General", sec_title)
-                                v.text("s", "Startup behavior, downloads location, and Core engine health.", s.sub_txt)
+                                v.text_box("s", "Startup behavior, downloads location, and Core engine health.", .Fill, .Hug, s.sub_txt)
                             })
 
                             v.col("gen-well", ui.Box { style: s.group_well, w: .Fill, h: .Hug }, { mut v =>
                                 v.row("g-dir", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                                    v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                    v.col("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                         v.text("t", "Downloads Folder", s.h2)
                                         let dp = if st.download_dir.is_empty() { "~/Downloads/torr" } else { st.download_dir.clone() }
-                                        v.text("s", dp, s.mono_time)
+                                        v.text_box("s", trunc_total(dp, row_meta_max), .Fill, .Fixed { pt: 16.0 }, s.mono_cap)
                                     })
                                     draw_btn(mut v, "b", "Reveal in Finder", s.btn_sm, 124.0, 28.0, Msg.OpenDownloadsFolder)
                                 })
                                 v.rect("g-s1", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
 
                                 v.row("g-core", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                                    v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                    v.col("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                         v.text("t", "Opul Core Engine", s.h2)
                                         let st_s = if st.daemon_online {
                                             "Online · ${st.transfers.len()} transfer(s) · ${st.stats.peers_live} live peer(s)"
                                         } else {
                                             "Starting background daemon..."
                                         }
-                                        v.text("s", st_s, if st.daemon_online { s.green_mono } else { s.mono_time })
+                                        v.text_box("s", trunc_total(st_s, row_meta_max), .Fill, .Fixed { pt: 16.0 }, if st.daemon_online { s.green_mono } else { s.mono_cap })
                                     })
                                     draw_btn(mut v, "b", "Relaunch Opul", s.btn_sm, 124.0, 28.0, Msg.RelaunchApp)
                                 })
@@ -1261,9 +1352,9 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                                     "Start Opul quietly in the Menu Bar when you sign in to macOS."
                                 }
                                 v.row("g-login", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                                    v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                    v.col("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                         v.text("t", "Launch at Login", s.h2)
-                                        v.text("s", login_sub, s.sub_txt)
+                                        v.text_box("s", login_sub, .Fill, .Hug, s.sub_txt)
                                     })
                                     draw_btn(mut v, "b", login_lbl, if enabled { s.btn_sm_active } else { s.btn_sm }, 124.0, 28.0, Msg.ToggleLoginItem)
                                 })
@@ -1272,23 +1363,23 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                         .Network => {
                             v.col("net-hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, { mut v =>
                                 v.text("t", "TV & Network", sec_title)
-                                v.text("s", "Manage macOS Local Network permissions and discover Chromecast / AirPlay TVs.", s.sub_txt)
+                                v.text_box("s", "Manage macOS Local Network permissions and discover Chromecast / AirPlay TVs.", .Fill, .Hug, s.sub_txt)
                             })
 
                             v.col("net-well", ui.Box { style: s.group_well, w: .Fill, h: .Hug }, { mut v =>
                                 v.row("n-perm", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                                    v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                    v.col("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                         v.text("t", "Local Network Access", s.h2)
-                                        v.text("s", if st.local_net_denied { "Blocked by macOS — allow Opul to cast to TVs on your Wi-Fi." } else { "Ready for local Chromecast and AirPlay discovery." }, if st.local_net_denied { s.amber_txt } else { s.green_txt })
+                                        v.text_box("s", if st.local_net_denied { "Blocked by macOS — allow Opul to cast to TVs on your Wi-Fi." } else { "Ready for local Chromecast and AirPlay discovery." }, .Fill, .Hug, if st.local_net_denied { s.amber_txt } else { s.green_txt })
                                     })
                                     draw_btn(mut v, "b", "Open System Settings", s.btn_sm, 152.0, 28.0, Msg.OpenLocalNetSettings)
                                 })
                                 v.rect("n-s1", ui.Box { style: s.row_sep, w: .Fill, h: .Fixed { pt: 1.0 } })
 
                                 v.row("n-scan", ui.Box { style: s.list_row, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-                                    v.col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
+                                    v.col("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 2.0 }, { mut v =>
                                         v.text("t", "Wi-Fi TV Discovery", s.h2)
-                                        v.text("s", "Active output: ${st.target_name} · ${st.devices.len()} TV(s) discovered", s.sub_txt)
+                                        v.text_box("s", trunc_total("Active output: ${st.target_name} · ${st.devices.len()} TV(s) discovered", row_meta_max), .Fill, .Fixed { pt: 16.0 }, s.sub_cap)
                                     })
                                     draw_btn(mut v, "b", if st.scanning_tvs { "Scanning..." } else { "Scan Wi-Fi" }, s.btn_sm_primary, 108.0, 28.0, Msg.ScanDevices)
                                 })
@@ -1298,7 +1389,7 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
                 })
             })
 
-            draw_remote_dock(st, p, s, mut v)
+            draw_remote_dock(st, p, s, pane_w, mut v)
         })
     })
 }
@@ -1307,68 +1398,76 @@ priv fn draw_settings_screen(st: AppState, p: Palette, s: UiStyles, mut v: ui.Vi
 // Bottom Cast Remote Dock + GPU Timeline Scrubber
 // ============================================================================
 
-priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<Msg>) {
+priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, pane_w: f32, mut v: ui.View<Msg>) {
     if !st.cast_active { return }
+    let has_dur = st.cast_duration > 1.0
+    let raw_w = pane_w - 168.0
+    let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
+    let dur_f = if has_dur { st.cast_duration } else { 1.0 }
+    let is_dragging = has_dur && st.scrub.is_dragging()
+    let is_scrub_active = has_dur && st.scrub.is_active()
+    let disp_time = if !has_dur { 0.0 } else if is_dragging { st.scrub_hover_secs } else { st.cast_time }
+    let disp_ratio = if has_dur { ui.clamp01((disp_time / dur_f).to_f32()) } else { 0.0 }
+    let buf_r0 = if has_dur { ui.clamp01((st.cast_hls_base / dur_f).to_f32()) } else { 0.0 }
+    let buf_r1 = if has_dur { ui.clamp01((if st.cast_hls_end > st.cast_hls_base { st.cast_hls_end / dur_f } else { disp_time / dur_f }).to_f32()) } else { 0.0 }
+    let max_thumb: f32 = 14.0
+    let thumb_sz: f32 = if is_dragging { 14.0 } else if is_scrub_active { 13.0 } else { 11.0 }
+    let track_h: f32 = if is_scrub_active { 6.0 } else { 4.0 }
+    let travel = if scrub_w > max_thumb { scrub_w - max_thumb } else { 1.0 }
+    let center_x = travel * disp_ratio + max_thumb * 0.5
+    let thumb_x = center_x - thumb_sz * 0.5
+    let fill_w = if disp_ratio > 0.0 { center_x } else { 0.0 }
+    let buf_left = scrub_w * buf_r0
+    let buf_w = if buf_r1 > buf_r0 { scrub_w * (buf_r1 - buf_r0) } else { 0.0 }
+    let hover_x_local = travel * st.scrub_hover_ratio + max_thumb * 0.5
+
+    let has_51 = for ai in 0u64..st.cast_audio_tracks.len() {
+        let ac = st.cast_audio_tracks[ai].codec
+        if ac == "ac3" || ac == "eac3" || st.cast_audio_tracks[ai].channels > 2u64 { break true }
+    } else { false }
+    let show_tracks_btn = st.cast_sub_count > 0u64 || st.cast_audio_tracks.len() > 1u64 || has_51
+    let ctrl_est: f32 = 278.0 + (if !st.cast_next_title.is_empty() { 58.0 } else { 0.0 }) + (if st.cast_airplay { 70.0 } else { 0.0 }) + (if show_tracks_btn { 68.0 } else { 0.0 })
+    let info_avail = pane_w - ctrl_est - 78.0
+    let info_max = fit_chars(info_avail, 7.2, 12u64, 48u64)
+    let sub_max = fit_chars(info_avail, 6.4, 14u64, 56u64)
+
     v.rect("rem-sep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
     v.col("rem-dock", ui.Box { style: s.remote_dock, w: .Fill, h: .Hug, gap: 8.0 }, { mut v =>
-        if st.cast_duration > 1.0 {
-            let vp_w = v.vp().w
-            let eff_sidebar = st.nav == NavView.Settings || st.sidebar_open
-            let side_w: f32 = if eff_sidebar { SIDEBAR_WIDTH + 1.0 } else { 0.0 }
-            let raw_w = vp_w - side_w - 168.0
-            let scrub_w = if raw_w > 180.0 { raw_w } else { 180.0 }
-            let dur_f = st.cast_duration
-            let is_dragging = st.scrub.is_dragging()
-            let is_scrub_active = st.scrub.is_active()
-            let disp_time = if is_dragging { st.scrub_hover_secs } else { st.cast_time }
-            let disp_ratio = ui.clamp01((disp_time / dur_f).to_f32())
-            let buf_r0 = ui.clamp01((st.cast_hls_base / dur_f).to_f32())
-            let buf_r1 = ui.clamp01((if st.cast_hls_end > st.cast_hls_base { st.cast_hls_end / dur_f } else { disp_time / dur_f }).to_f32())
-            let max_thumb: f32 = 14.0
-            let thumb_sz: f32 = if is_dragging { 14.0 } else if is_scrub_active { 13.0 } else { 11.0 }
-            let track_h: f32 = if is_scrub_active { 6.0 } else { 4.0 }
-            let travel = if scrub_w > max_thumb { scrub_w - max_thumb } else { 1.0 }
-            let center_x = travel * disp_ratio + max_thumb * 0.5
-            let thumb_x = center_x - thumb_sz * 0.5
-            let fill_w = if disp_ratio > 0.0 { center_x } else { 0.0 }
-            let buf_left = scrub_w * buf_r0
-            let buf_w = if buf_r1 > buf_r0 { scrub_w * (buf_r1 - buf_r0) } else { 0.0 }
-            let hover_x_local = travel * st.scrub_hover_ratio + max_thumb * 0.5
-
-            v.row("rem-scrub-row", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 10.0 }, { mut v =>
-                v.text_box("rem-t0", opul_sdk.fmt.fmt_clock(disp_time), .Fixed { pt: 54.0 }, .Hug, s.mono_time_right)
-                v.stack("rem-scrub", ui.Box { w: .Fixed { pt: scrub_w }, h: .Fixed { pt: 26.0 } }, { mut v =>
-                    v.stack("scrub-vis", ui.Box { w: .Fill, h: .Fill }, { mut v =>
-                        v.decorative()
-                        v.row("scrub-tr-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, { mut v =>
-                            v.stack("scrub-tr", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: s.scrub_track }, { mut v =>
-                                if buf_w > 2.0 {
-                                    v.row("scrub-buf-pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: buf_left, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
-                                        v.rect("scrub-buf", ui.Box { w: .Fixed { pt: buf_w }, h: .Fill, style: s.scrub_buf })
-                                    })
-                                }
-                                if fill_w > 0.5 {
-                                    v.rect("scrub-fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: s.scrub_fill })
-                                }
-                                if !st.cast_chapters.is_empty() {
-                                    for ci in 0u64..st.cast_chapters.len() {
-                                        let cs = st.cast_chapters[ci].start
-                                        if cs > 2.0 && cs < dur_f - 2.0 {
-                                            let cx = scrub_w * ui.clamp01((cs / dur_f).to_f32())
-                                            v.row("ch-tk-$ci", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
-                                                v.rect("ch-b-$ci", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: s.scrub_notch })
-                                            })
-                                        }
+        v.row("rem-scrub-row", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 10.0 }, { mut v =>
+            v.text_box("rem-t0", if has_dur { opul_sdk.fmt.fmt_clock(disp_time) } else { "0:00" }, .Fixed { pt: 54.0 }, .Hug, s.mono_time_right)
+            v.stack("rem-scrub", ui.Box { w: .Fixed { pt: scrub_w }, h: .Fixed { pt: 26.0 } }, { mut v =>
+                v.stack("scrub-vis", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                    v.decorative()
+                    v.row("scrub-tr-row", ui.Box { w: .Fill, h: .Fill, align: .Center }, { mut v =>
+                        v.stack("scrub-tr", ui.Box { w: .Fill, h: .Fixed { pt: track_h }, style: s.scrub_track }, { mut v =>
+                            if buf_w > 2.0 {
+                                v.row("scrub-buf-pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: buf_left, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                    v.rect("scrub-buf", ui.Box { w: .Fixed { pt: buf_w }, h: .Fill, style: s.scrub_buf })
+                                })
+                            }
+                            if fill_w > 0.5 {
+                                v.rect("scrub-fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill, style: s.scrub_fill })
+                            }
+                            if has_dur && !st.cast_chapters.is_empty() {
+                                for ci in 0u64..st.cast_chapters.len() {
+                                    let cs = st.cast_chapters[ci].start
+                                    if cs > 2.0 && cs < dur_f - 2.0 {
+                                        let cx = scrub_w * ui.clamp01((cs / dur_f).to_f32())
+                                        v.row("ch-tk-$ci", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                                            v.rect("ch-b-$ci", ui.Box { w: .Fixed { pt: 1.5 }, h: .Fill, style: s.scrub_notch })
+                                        })
                                     }
                                 }
-                            })
+                            }
                         })
-                        if st.scrub.is_hovering_only() {
-                            let hx = if hover_x_local > 1.0 { hover_x_local - 1.0 } else { 0.0 }
-                            v.row("scrub-tick-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: hx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
-                                v.rect("scrub-tick", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 11.0 }, style: s.scrub_tick })
-                            })
-                        }
+                    })
+                    if has_dur && st.scrub.is_hovering_only() {
+                        let hx = if hover_x_local > 1.0 { hover_x_local - 1.0 } else { 0.0 }
+                        v.row("scrub-tick-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: hx, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
+                            v.rect("scrub-tick", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 11.0 }, style: s.scrub_tick })
+                        })
+                    }
+                    if has_dur {
                         let thumb_st = v.style(ui.Style {
                             corners: .Circle,
                             bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0)),
@@ -1381,8 +1480,10 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
                         v.row("scrub-th-row", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: thumb_x, top: 0.0, right: 0.0, bottom: 0.0 } }, { mut v =>
                             v.rect("scrub-th", ui.Box { w: .Fixed { pt: thumb_sz }, h: .Fixed { pt: thumb_sz }, style: thumb_st })
                         })
-                    })
+                    }
+                })
 
+                if has_dur {
                     v.rect("scrub-hit", ui.Box { w: .Fill, h: .Fill, style: s.clear_hit })
                     v.on_input({ move ev =>
                         let span = if ev.rect.w > 14.0 { ev.rect.w - 14.0 } else { 1.0 }
@@ -1412,16 +1513,16 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
                             _ => ui.Reply.Pass,
                         }
                     })
-                })
-                v.text_box("rem-t1", opul_sdk.fmt.fmt_clock(st.cast_duration), .Fixed { pt: 54.0 }, .Hug, s.mono_time)
+                }
             })
-        }
+            v.text_box("rem-t1", if has_dur { opul_sdk.fmt.fmt_clock(st.cast_duration) } else { "--:--" }, .Fixed { pt: 54.0 }, .Hug, s.mono_time)
+        })
 
-        v.row("rem-bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }, { mut v =>
-            v.row("rem-l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }, { mut v =>
+        v.row("rem-bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
+            v.row("rem-l", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0 }, { mut v =>
                 draw_icon(mut v, "ic", if st.cast_airplay { "airplayvideo" } else { "tv.fill" }, 15.0, p.accent)
-                v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
-                    v.text("t", opul_sdk.fmt.trunc_label(st.cast_title, 48u64), s.label)
+                v.col("info", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 34.0 }, justify: .Center, gap: 1.0 }, { mut v =>
+                    v.text_box("t", trunc_total(st.cast_title, info_max), .Fill, .Fixed { pt: 16.0 }, s.label)
                     let state_lbl = if st.busy_action == "Seeking..." { "Seeking..." } else if st.busy_action == "Switching audio..." { "Switching audio..." } else if st.cast_state == "PAUSED" { "Paused" } else if st.cast_state == "PREPARING" { "Connecting" } else if st.cast_state == "BUFFERING" { "Buffering" } else if st.cast_state == "PLAYING" { "Playing" } else { st.cast_state }
                     let dev_lbl = if st.cast_airplay {
                         if st.cast_airplay_ext { "AirPlay TV" } else { "AirPlay" }
@@ -1432,12 +1533,12 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
                         "$dev_lbl · Connecting..."
                     } else if st.cast_state == "BUFFERING" && st.cast_time < 1.0 {
                         "$dev_lbl · Buffering..."
-                    } else if st.cast_duration > 0.0 {
-                        "$dev_lbl · $state_lbl"
+                    } else if st.cast_muted {
+                        "$dev_lbl · $state_lbl · Muted"
                     } else {
-                        "$dev_lbl · $state_lbl · ${opul_sdk.fmt.fmt_clock(st.cast_time)}"
+                        "$dev_lbl · $state_lbl"
                     }
-                    v.text("s", sub_line, s.muted_txt)
+                    v.text_box("s", trunc_total(sub_line, sub_max), .Fill, .Fixed { pt: 15.0 }, s.muted_txt)
                 })
             })
             v.row("rem-r", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }, { mut v =>
@@ -1447,17 +1548,16 @@ priv fn draw_remote_dock(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<M
                 draw_btn(mut v, "bk", "-30s", s.btn_sm, 52.0, 26.0, Msg.CastControl { action: "seek", val: seek_back })
                 draw_btn(mut v, "pp", if paused { "Play" } else { "Pause" }, s.btn_sm_primary, 62.0, 26.0, Msg.CastControl { action: if paused { "resume" } else { "pause" }, val: 0.0 })
                 draw_btn(mut v, "fw", "+30s", s.btn_sm, 52.0, 26.0, Msg.CastControl { action: "seek", val: seek_fwd })
+                v.row("mt", ui.Box { style: if st.cast_muted { s.btn_sm_active } else { s.btn_sm }, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }, { mut v =>
+                    draw_icon(mut v, "ic", if st.cast_muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, 12.0, if st.cast_muted { p.accent_text } else { p.sub })
+                })
+                v.on_click(Msg.CastToggleMute)
                 if !st.cast_next_title.is_empty() {
                     draw_btn(mut v, "nxt", "Next", s.btn_sm, 52.0, 26.0, Msg.CastPlayNext)
                 }
                 if st.cast_airplay {
                     draw_btn(mut v, "ap", "AirPlay", s.btn_sm, 64.0, 26.0, Msg.OpenAirPlayPicker)
                 }
-                let has_51 = for ai in 0u64..st.cast_audio_tracks.len() {
-                    let ac = st.cast_audio_tracks[ai].codec
-                    if ac == "ac3" || ac == "eac3" || st.cast_audio_tracks[ai].channels > 2u64 { break true }
-                } else { false }
-                let show_tracks_btn = st.cast_sub_count > 0u64 || st.cast_audio_tracks.len() > 1u64 || has_51
                 if show_tracks_btn {
                     let cc_lbl = if st.cast_active_sub > 0u64 { "CC On" } else if st.cast_sub_count > 0u64 { "CC" } else { "Audio" }
                     draw_btn(mut v, "cc", cc_lbl, if st.cast_active_sub > 0u64 || st.cast_audio_passthrough { s.btn_sm_active } else { s.btn_sm }, 62.0, 26.0, Msg.ToggleCcMenu)
@@ -1545,11 +1645,11 @@ priv fn draw_output_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, m
                         }
                         let sub_st = if is_our_tv { s.sel_sub } else if d.busy { s.amber_txt } else { s.green_txt }
                         v.row("tp-tv-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                            v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                            v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
                                 draw_icon_slot(mut v, "ic", if is_ap { "airplayvideo" } else { "tv" }, 14.0, 18.0, if sel { p.accent } else { p.sub })
-                                v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
-                                    v.text("n", d.name, s.label)
-                                    v.text("s", sub_lbl, sub_st)
+                                v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                    v.text_box("n", trunc_total(d.name, 26u64), .Fill, .Fixed { pt: 16.0 }, s.label)
+                                    v.text_box("s", trunc_total(sub_lbl, 28u64), .Fill, .Fixed { pt: 15.0 }, sub_st)
                                 })
                             })
                             v.row("rt", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, { mut v =>
@@ -1577,7 +1677,7 @@ priv fn draw_output_popover(st: AppState, p: Palette, s: UiStyles, anim: bool, m
 
                     if is_tv && st.target_proto != "airplay" && st.target_busy && !is_our_cast_target(st) {
                         v.row("tp-busy", ui.Box { style: s.warn_bar, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
-                            v.text("bt", "${st.target_name} is busy", s.amber_txt)
+                            v.text_box("bt", trunc_total("${st.target_name} is busy", 24u64), .Fill, .Fixed { pt: 16.0 }, s.amber_txt)
                             draw_btn(mut v, "bb", if st.allow_busy_tv { "Will switch" } else { "Play anyway" }, s.btn_sm, 96.0, 26.0, Msg.ToggleAllowBusy)
                         })
                     }
@@ -1629,15 +1729,16 @@ priv fn draw_cmdk_palette(st: AppState, rows: Vec<CmdKEntry>, p: Palette, s: UiS
                     })
                 } else {
                     v.col("cmdk-list", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, { mut v =>
+                        let eff_sel = if st.cmdk_selected < rows.len() { st.cmdk_selected } else { rows.len() - 1u64 }
                         for i in 0u64..rows.len() {
                             let row = rows[i]
-                            let sel = i == st.cmdk_selected
+                            let sel = i == eff_sel
                             v.row("ck-$i", ui.Box { style: if sel { s.opt_on } else { s.opt_off }, w: .Fill, h: .Fixed { pt: 46.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
-                                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
+                                v.row("l", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, align: .Center, gap: 9.0 }, { mut v =>
                                     draw_icon_slot(mut v, "ic", row.icon, 13.5, 18.0, if sel { p.accent } else { p.sub })
-                                    v.col("c", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
-                                        v.text("t", opul_sdk.fmt.trunc_label(row.title, 44u64), s.label)
-                                        v.text("s", opul_sdk.fmt.trunc_label(row.subtitle, 54u64), if sel { s.sel_sub } else { s.muted_txt })
+                                    v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Hug, gap: 1.0 }, { mut v =>
+                                        v.text_box("t", trunc_total(row.title, 44u64), .Fill, .Fixed { pt: 16.0 }, s.label)
+                                        v.text_box("s", trunc_total(row.subtitle, 54u64), .Fill, .Fixed { pt: 15.0 }, if sel { s.sel_sub } else { s.muted_txt })
                                     })
                                 })
                                 v.row("rt", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, { mut v =>
@@ -1837,8 +1938,8 @@ priv fn draw_drop_overlay(st: AppState, p: Palette, s: UiStyles, mut v: ui.View<
     v.col("drop-layer", ui.Box { style: drop_scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
         v.col("drop-box", ui.Box { style: drop_frame, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }, { mut v =>
             draw_icon(mut v, "ic", "arrow.down.doc.fill", 34.0, p.accent)
-            v.text("t", "Drop to stream or download", s.h1_center)
-            v.text("s", "Release a .torrent file, magnet link, movie, music, or book.", s.sub_center)
+            v.text_box("t", "Drop to stream or download", .Fill, .Hug, s.h1_center)
+            v.text_box("s", "Release a .torrent file, magnet link, movie, music, or book.", .Fill, .Hug, s.sub_center)
         })
     })
 }
@@ -1872,6 +1973,7 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Library })
     v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { section: SettingsSection.Appearance })
     v.key(ui.KeyIn.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSidebar)
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, Msg.FocusSearch)
     v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme)
     v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.ToggleAddBar)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleCmdK)
@@ -1879,15 +1981,18 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
 
-    if st.cast_active && st.overlay != ActiveOverlay.CmdK {
+    if st.cast_active && st.overlay == ActiveOverlay.None && !st.show_add_bar && st.search_field.value.is_empty() {
         v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })
         v.key(ui.KeyIn.Left, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: -60.0 })
         v.key(ui.KeyIn.Right, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: 60.0 })
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.CastVolumeDelta { delta: 0.1 })
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.CastVolumeDelta { delta: -0.1 })
         v.key(ui.KeyIn.Left, ui.Mods { opt: true }, Msg.CastChapterJump { dir: -1i64 })
         v.key(ui.KeyIn.Right, ui.Mods { opt: true }, Msg.CastChapterJump { dir: 1i64 })
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.CastUndoSeek)
+        v.key(ui.KeyIn.Char { ch: 109u32 }, ui.Mods {}, Msg.CastToggleMute)
         v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.CastSubtitleToggle)
         v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.CastSubOffset { delta: -0.25, reset: false })
         v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods {}, Msg.CastSubOffset { delta: 0.25, reset: false })
@@ -1899,15 +2004,19 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
         }
     }
 
+    let vp = v.vp()
+    let cw = if vp.w > 320.0 { vp.w } else { 1080.0 }
+    let eff_sidebar = st.nav == NavView.Settings || st.sidebar_open
+    let pane_w = if eff_sidebar { cw - SIDEBAR_WIDTH - 1.0 } else { cw }
     let anim = !st.reduce_motion
     let p = palette(st.is_light)
     let s = build_styles(mut v, p, anim)
 
     v.stack("window-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
         if st.nav == NavView.Settings {
-            draw_settings_screen(st, p, s, mut v)
+            draw_settings_screen(st, p, s, pane_w, mut v)
         } else {
-            let add_bar_visible = st.show_add_bar || (st.nav != NavView.Library && !st.transfers.is_empty())
+            let add_bar_visible = st.show_add_bar
             v.row("split-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
                 if st.sidebar_open {
                     draw_sidebar(st, p, s, mut v)
@@ -1915,22 +2024,22 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
                 }
 
                 v.col("content-pane", ui.Box { style: s.canvas, w: .Fill, h: .Fill }, { mut v =>
-                    draw_toolbar(st, p, s, mut v)
+                    draw_toolbar(st, p, s, pane_w, mut v)
                     v.rect("tb-hsep", ui.Box { style: s.sep, w: .Fill, h: .Fixed { pt: 1.0 } })
-                    draw_crash_banner(st, p, s, mut v)
-                    draw_perm_banner(st, p, s, mut v)
+                    draw_crash_banner(st, p, s, pane_w, mut v)
+                    draw_perm_banner(st, p, s, pane_w, mut v)
 
                     if add_bar_visible {
                         draw_add_bar(st, p, s, mut v)
                     }
 
                     if st.nav == NavView.Library {
-                        draw_library_list(st, p, s, mut v)
+                        draw_library_list(st, p, s, pane_w, mut v)
                     } else {
-                        draw_transfers_list(st, p, s, add_bar_visible, mut v)
+                        draw_transfers_list(st, p, s, pane_w, add_bar_visible, mut v)
                     }
 
-                    draw_remote_dock(st, p, s, mut v)
+                    draw_remote_dock(st, p, s, pane_w, mut v)
                 })
             })
         }

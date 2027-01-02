@@ -100,12 +100,23 @@ static NSDictionary *drop_file_url_opts(void) {
     return @{ NSPasteboardURLReadingFileURLsOnlyKey: @YES };
 }
 
+static BOOL drop_is_hex_hash(NSString *s) {
+    if (!s || s.length != 40) return NO;
+    for (NSUInteger i = 0; i < 40; i++) {
+        unichar c = [s characterAtIndex:i];
+        BOOL ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!ok) return NO;
+    }
+    return YES;
+}
+
 static NSString * _Nullable drop_magnet_from_pb(NSPasteboard *pb) {
     if (!pb) return nil;
     NSString *s = [pb stringForType:NSPasteboardTypeURL] ?: [pb stringForType:NSPasteboardTypeString];
     if (!s) return nil;
     NSString *trimmed = [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmed hasPrefix:@"magnet:"]) return trimmed;
+    if ([[trimmed lowercaseString] hasPrefix:@"magnet:"]) return trimmed;
+    if (drop_is_hex_hash(trimmed)) return trimmed;
     return nil;
 }
 
@@ -910,5 +921,148 @@ uint64_t opul_desk_window_start_drag(const uint8_t *title, uint64_t title_len) {
             return 1u;
         }
         return 0u;
+    }
+}
+
+// ============================================================================
+// 5. Window Frame Continuity Across Look Switches & Reduce Motion Observer
+// ============================================================================
+
+static NSString *g_frame_file_path = nil;
+static __weak NSWindow *g_frame_win = nil;
+static id g_frame_obs_move = nil;
+static id g_frame_obs_resize = nil;
+static id g_frame_obs_close = nil;
+static id g_a11y_obs = nil;
+static atomic_uint_fast64_t g_frame_save_gen = 0;
+
+static void desk_save_frame_now(NSWindow *win) {
+    if (!win || !g_frame_file_path || g_frame_file_path.length == 0) return;
+    if ((win.styleMask & NSWindowStyleMaskFullScreen) != 0) return;
+    if (win.isMiniaturized) return;
+    NSRect r = win.frame;
+    if (r.size.width < 320.0 || r.size.height < 240.0) return;
+    NSString *line = [NSString stringWithFormat:@"%.1f %.1f %.1f %.1f\n",
+                      (double)r.origin.x, (double)r.origin.y,
+                      (double)r.size.width, (double)r.size.height];
+    NSString *path = g_frame_file_path;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            NSString *dir = [path stringByDeletingLastPathComponent];
+            if (dir.length > 0) {
+                [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            }
+            [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+    });
+}
+
+static void desk_schedule_frame_save(NSWindow *win) {
+    if (!win) return;
+    uint64_t gen = atomic_fetch_add_explicit(&g_frame_save_gen, 1u, memory_order_acq_rel) + 1u;
+    __weak NSWindow *weakWin = win;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(220 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        if (atomic_load_explicit(&g_frame_save_gen, memory_order_acquire) != gen) return;
+        NSWindow *w = weakWin;
+        if (w) desk_save_frame_now(w);
+    });
+}
+
+static void desk_remove_frame_observers(void) {
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (g_frame_obs_move)   { [nc removeObserver:g_frame_obs_move];   g_frame_obs_move = nil; }
+    if (g_frame_obs_resize) { [nc removeObserver:g_frame_obs_resize]; g_frame_obs_resize = nil; }
+    if (g_frame_obs_close)  { [nc removeObserver:g_frame_obs_close];  g_frame_obs_close = nil; }
+    if (g_a11y_obs) {
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:g_a11y_obs];
+        g_a11y_obs = nil;
+    }
+}
+
+static void desk_restore_frame_clamped(NSWindow *win) {
+    if (!win || !g_frame_file_path || g_frame_file_path.length == 0) return;
+    NSString *txt = [NSString stringWithContentsOfFile:g_frame_file_path encoding:NSUTF8StringEncoding error:nil];
+    if (!txt || txt.length == 0) return;
+    double x = 0.0, y = 0.0, w = 0.0, h = 0.0;
+    if (sscanf(txt.UTF8String, "%lf %lf %lf %lf", &x, &y, &w, &h) != 4) return;
+    if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h)) return;
+    if (w < 320.0 || h < 240.0 || w > 8192.0 || h > 4608.0) return;
+
+    NSSize minSz = win.minSize;
+    if (minSz.width > 0.0 && w < minSz.width) w = minSz.width;
+    if (minSz.height > 0.0 && h < minSz.height) h = minSz.height;
+
+    NSRect saved = NSMakeRect((CGFloat)x, (CGFloat)y, (CGFloat)w, (CGFloat)h);
+    NSScreen *bestScreen = nil;
+    CGFloat bestArea = 0.0;
+    for (NSScreen *scr in [NSScreen screens]) {
+        NSRect inter = NSIntersectionRect(saved, scr.visibleFrame);
+        CGFloat area = inter.size.width * inter.size.height;
+        if (area > bestArea) {
+            bestArea = area;
+            bestScreen = scr;
+        }
+    }
+    if (!bestScreen) bestScreen = win.screen ?: [NSScreen mainScreen];
+    if (bestScreen) {
+        NSRect vf = bestScreen.visibleFrame;
+        if (saved.size.width > vf.size.width) saved.size.width = vf.size.width;
+        if (saved.size.height > vf.size.height) saved.size.height = vf.size.height;
+        if (NSMaxX(saved) > NSMaxX(vf)) saved.origin.x = NSMaxX(vf) - saved.size.width;
+        if (saved.origin.x < vf.origin.x) saved.origin.x = vf.origin.x;
+        if (NSMaxY(saved) > NSMaxY(vf)) saved.origin.y = NSMaxY(vf) - saved.size.height;
+        if (saved.origin.y < vf.origin.y) saved.origin.y = vf.origin.y;
+    }
+    [win setFrame:saved display:YES];
+}
+
+uint64_t opul_desk_bind_window_frame(
+    const uint8_t *title, uint64_t title_len,
+    const uint8_t *state_dir, uint64_t state_dir_len
+) {
+    if (![NSThread isMainThread]) return 0u;
+    if (!state_dir || state_dir_len == 0 || state_dir_len > 3800 || memchr(state_dir, 0, (size_t)state_dir_len)) return 0u;
+    @autoreleasepool {
+        NSString *sd = [[NSString alloc] initWithBytes:state_dir length:(NSUInteger)state_dir_len encoding:NSUTF8StringEncoding];
+        if (sd.length == 0) return 0u;
+        g_frame_file_path = [sd stringByAppendingPathComponent:@"window-frame.txt"];
+
+        NSWindow *win = desk_find_window(title, title_len);
+        if (!win) return 1u; // Headless render mode
+
+        desk_restore_frame_clamped(win);
+
+        if (g_frame_win != win) {
+            desk_remove_frame_observers();
+            g_frame_win = win;
+            __weak NSWindow *weakWin = win;
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            g_frame_obs_move = [nc addObserverForName:NSWindowDidMoveNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                (void)n;
+                NSWindow *w = weakWin;
+                if (w) desk_schedule_frame_save(w);
+            }];
+            g_frame_obs_resize = [nc addObserverForName:NSWindowDidResizeNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                (void)n;
+                NSWindow *w = weakWin;
+                if (w) desk_schedule_frame_save(w);
+            }];
+            g_frame_obs_close = [nc addObserverForName:NSWindowWillCloseNotification object:win queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+                (void)n;
+                NSWindow *w = weakWin;
+                if (w) desk_save_frame_now(w);
+                desk_remove_frame_observers();
+                g_frame_win = nil;
+            }];
+            g_a11y_obs = [[[NSWorkspace sharedWorkspace] notificationCenter]
+                addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *n) {
+                            (void)n;
+                            drop_wake();
+                        }];
+        }
+        return 1u;
     }
 }

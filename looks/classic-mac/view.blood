@@ -134,6 +134,7 @@ priv fn draw_striped_titlebar(
     p: RetroPalette,
     s: RetroStyles,
     show_zoom: bool,
+    draggable: bool,
     move close_msg: Msg,
 ) {
     let stripe_col = p.stripe
@@ -146,6 +147,20 @@ priv fn draw_striped_titlebar(
                 c.line(ui.canvas.Pt.new(4.0, y), ui.canvas.Pt.new(w - 4.0, y), st)
             }
         })
+        if draggable {
+            v.rect("drag-hit", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+            v.on_input({ move ev =>
+                match ev.kind {
+                    .Down { button, clicks } => {
+                        if button is .Left {
+                            if clicks >= 2u32 { ui.Reply.Send(Msg.ToggleZoom) }
+                            else { ui.Reply.Send(Msg.StartWindowDrag) }
+                        } else { ui.Reply.Pass }
+                    },
+                    _ => ui.Reply.Pass,
+                }
+            })
+        }
         v.row("chrome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0) }, { mut v =>
             // Left classic Close Box
             v.row("cls-wrap", ui.Box { style: s.titlebar_bg, w: .Hug, h: .Hug, pad: ui.Insets.xy(2.0, 2.0) }, { mut v =>
@@ -197,16 +212,14 @@ priv fn window_title_for(st: AppState) -> str {
 
 priv fn transfer_matches_search(q_low: str, t: opul_sdk.core.Transfer) -> bool {
     if q_low.is_empty() { return true }
-    if opul_sdk.fmt.ascii_lower(t.name).contains(q_low) { return true }
-    if !t.format_label.is_empty() && opul_sdk.fmt.ascii_lower(t.format_label).contains(q_low) { return true }
-    opul_sdk.fmt.ascii_lower(t.content_kind).contains(q_low)
+    let hay = "${t.name} ${t.format_label} ${t.content_kind}"
+    opul_sdk.fmt.matches_search_tokens(q_low, hay)
 }
 
 priv fn library_matches_search(q_low: str, it: opul_sdk.core.LibraryItem) -> bool {
     if q_low.is_empty() { return true }
-    if opul_sdk.fmt.ascii_lower(it.name).contains(q_low) { return true }
-    if !it.format_label.is_empty() && opul_sdk.fmt.ascii_lower(it.format_label).contains(q_low) { return true }
-    opul_sdk.fmt.ascii_lower(it.content_kind).contains(q_low)
+    let hay = "${it.name} ${it.format_label} ${it.content_kind}"
+    opul_sdk.fmt.matches_search_tokens(q_low, hay)
 }
 
 // ============================================================================
@@ -271,6 +284,15 @@ priv fn draw_top_menubar(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
                 v.text("t", "Settings", if s_open { s.menu_lbl_open } else { s.menu_lbl })
             })
             v.on_click(Msg.ToggleMenu { menu: OpenMenu.Settings })
+        })
+
+        // Draggable menu bar dead-space (makes Pure Classic mode effortlessly draggable)
+        v.rect("mb-drag", ui.Box { style: s.clear_hit, w: .Fill, h: .Fill })
+        v.on_input({ move ev =>
+            match ev.kind {
+                .Down { button, clicks: _ } => if button is .Left { ui.Reply.Send(Msg.StartWindowDrag) } else { ui.Reply.Pass },
+                _ => ui.Reply.Pass,
+            }
         })
 
         // Right-side classic telemetry strip (fixed width so speed/target updates never shift)
@@ -700,7 +722,7 @@ priv fn draw_add_dialog(st: AppState, p: RetroPalette, s: RetroStyles, mut v: ui
                 })
                 v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 4.0 } }, { mut v =>
                     v.col("ad-win", ui.Box { style: s.win_frame, w: .Fill, h: .Hug }, { mut v =>
-                        draw_striped_titlebar(mut v, "ad-tb", "Add Magnet or Torrent", 492.0, p, s, false, Msg.ToggleAddBar)
+                        draw_striped_titlebar(mut v, "ad-tb", "Add Magnet or Torrent", 492.0, p, s, false, false, Msg.ToggleAddBar)
                         v.col("ad-bd", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(14.0), gap: 12.0 }, { mut v =>
                             v.text("ad-lb", "Enter a magnet link, info hash, or path to a .torrent or media file:", s.sub_cap)
                             v.text_field("src-in", "Paste magnet link, info hash, or .torrent path...", st.input_field, ui.FieldSpec {
@@ -760,6 +782,13 @@ priv fn draw_empty_state(
     doc_w: f32,
     mut v: ui.View<Msg>,
 ) {
+    if !st.core_synced && !has_filter {
+        v.col("boot-wrap", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(20.0), gap: 10.0 }, { mut v =>
+            draw_sprite(mut v, "hm", st.art.happy_mac, 42.0)
+            v.text("t", "Starting Opul Core...", s.mono)
+        })
+        return
+    }
     let show_cw = !is_library && !st.cast_active && st.last_cast.available && !st.last_cast.title.is_empty()
     let avail_w = if doc_w > 340.0 { doc_w - 40.0 } else { 300.0 }
     let card_w = if avail_w < 480.0 { avail_w } else { 480.0 }
@@ -1259,7 +1288,7 @@ priv fn draw_remote_da(st: AppState, win_w: f32, s: RetroStyles, mut v: ui.View<
         // Authentic inverted black Desk Accessory title strip
         v.row("da-hdr", ui.Box { style: s.da_titlebar, w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }, { mut v =>
             v.text_box("t", "TV REMOTE DA — ${trunc_total(st.cast_title, title_max)}", .Fill, .Fixed { pt: 16.0 }, s.inv_txt_cap)
-            let state_lbl = if st.cast_state == "PAUSED" { "PAUSED" } else if st.cast_state == "PREPARING" { "CONNECTING" } else { st.cast_state }
+            let state_lbl = if st.busy_action == "Seeking..." { "SEEKING" } else if st.cast_state == "PAUSED" { "PAUSED" } else if st.cast_state == "PREPARING" { "CONNECTING" } else if st.cast_muted { "MUTED" } else { st.cast_state }
             v.text("s", "${trunc_total(st.cast_device, 18u64)} · $state_lbl", s.inv_mono)
         })
 
@@ -1320,6 +1349,7 @@ priv fn draw_remote_da(st: AppState, win_w: f32, s: RetroStyles, mut v: ui.View<
                     draw_btn(mut v, "bk", "« -30s", s.btn_sm, 60.0, 22.0, Msg.CastControl { action: "seek", val: seek_back })
                     draw_default_btn(mut v, "pp", if paused { "Play" } else { "Pause" }, true, 58.0, s, Msg.CastControl { action: if paused { "resume" } else { "pause" }, val: 0.0 })
                     draw_btn(mut v, "fw", "+30s »", s.btn_sm, 60.0, 22.0, Msg.CastControl { action: "seek", val: st.cast_time + 30.0 })
+                    draw_btn(mut v, "mt", "Mute", if st.cast_muted { s.btn_active } else { s.btn_sm }, 46.0, 22.0, Msg.CastToggleMute)
                     if !st.cast_next_title.is_empty() {
                         draw_btn(mut v, "nx", "Next", s.btn_sm, 52.0, 22.0, Msg.CastPlayNext)
                     }
@@ -1395,7 +1425,7 @@ priv fn draw_cmdk_dialog(st: AppState, rows: Vec<CmdKEntry>, p: RetroPalette, s:
                 })
                 v.row("bx-p", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 4.0 } }, { mut v =>
                     v.col("ck-win", ui.Box { style: s.win_frame, w: .Fill, h: .Hug }, { mut v =>
-                        draw_striped_titlebar(mut v, "ck-tb", "Quick Jump (⌘K)", 472.0, p, s, false, Msg.CloseCmdK)
+                        draw_striped_titlebar(mut v, "ck-tb", "Quick Jump (⌘K)", 472.0, p, s, false, false, Msg.CloseCmdK)
                         v.col("ck-bd", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(10.0), gap: 8.0 }, { mut v =>
                             v.text_field("cmdk-in", "Find downloads, library, TVs, Looks, or Settings...", st.cmdk_field, ui.FieldSpec {
                                 w: .Fill, h: .Fixed { pt: 28.0 }, style: s.input,
@@ -1411,9 +1441,10 @@ priv fn draw_cmdk_dialog(st: AppState, rows: Vec<CmdKEntry>, p: RetroPalette, s:
                                         v.text("et", "No matching commands", s.muted)
                                     })
                                 } else {
+                                    let eff_sel = if st.cmdk_selected < rows.len() { st.cmdk_selected } else { rows.len() - 1u64 }
                                     for i in 0u64..rows.len() {
                                         let r = rows[i]
-                                        let sel = i == st.cmdk_selected
+                                        let sel = i == eff_sel
                                         v.row("cr-$i", ui.Box { style: if sel { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, justify: .SpaceBetween, gap: 8.0 }, { mut v =>
                                             v.col("c", ui.Box { style: s.row_clip, w: .Fill, h: .Fixed { pt: 32.0 }, justify: .Center, gap: 2.0 }, { mut v =>
                                                 v.text_box("t", opul_sdk.fmt.trunc_label(r.title, 44u64), .Fill, .Fixed { pt: 16.0 }, if sel { s.cmdk_title_sel } else { s.cmdk_title })
@@ -1466,13 +1497,34 @@ priv fn draw_cc_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
                         })
                         v.on_click(Msg.CastSubtitleSelect { track_id: tr.id })
                     }
+                    v.row("s-sz", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween }, { mut v =>
+                        v.text("l", "Size", s.muted)
+                        v.row("bs", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, { mut v =>
+                            draw_btn(mut v, "s1", "S", if st.cast_sub_scale < 0.92 { s.btn_active } else { s.btn_sm }, 28.0, 20.0, Msg.CastSubScale { scale: 0.85 })
+                            draw_btn(mut v, "s2", "M", if st.cast_sub_scale >= 0.92 && st.cast_sub_scale < 1.08 { s.btn_active } else { s.btn_sm }, 28.0, 20.0, Msg.CastSubScale { scale: 1.0 })
+                            draw_btn(mut v, "s3", "L", if st.cast_sub_scale >= 1.08 && st.cast_sub_scale < 1.30 { s.btn_active } else { s.btn_sm }, 28.0, 20.0, Msg.CastSubScale { scale: 1.15 })
+                            draw_btn(mut v, "s4", "XL", if st.cast_sub_scale >= 1.30 { s.btn_active } else { s.btn_sm }, 32.0, 20.0, Msg.CastSubScale { scale: 1.45 })
+                        })
+                    })
+                    let off_sign = if st.cast_sub_offset > 0.01 { "+" } else { "" }
+                    let off_lbl = "${off_sign}${opul_sdk.fmt.format_f64_2(st.cast_sub_offset)}s"
+                    v.row("s-of", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween }, { mut v =>
+                        v.text("l", "Sync", s.muted)
+                        v.row("bs", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }, { mut v =>
+                            draw_btn(mut v, "om", "-.25", s.btn_sm, 44.0, 20.0, Msg.CastSubOffset { delta: -0.25, reset: false })
+                            draw_btn(mut v, "or", off_lbl, if st.cast_sub_offset > 0.01 || st.cast_sub_offset < -0.01 { s.btn_active } else { s.btn_sm }, 56.0, 20.0, Msg.CastSubOffset { delta: 0.0, reset: true })
+                            draw_btn(mut v, "op", "+.25", s.btn_sm, 44.0, 20.0, Msg.CastSubOffset { delta: 0.25, reset: false })
+                        })
+                    })
                 }
                 if !st.cast_audio_tracks.is_empty() {
                     v.text("ah", "AUDIO TRACKS", s.sb_hdr)
                     let max_a = if st.cast_audio_tracks.len() > 5u64 { 5u64 } else { st.cast_audio_tracks.len() }
+                    let active_can_pt = false
                     for i in 0u64..max_a {
                         let at = st.cast_audio_tracks[i]
                         let sel = st.cast_active_audio == at.ord
+                        if sel && (at.codec == "ac3" || at.codec == "eac3") { active_can_pt = true }
                         let lbl = "Track ${at.ord + 1u64} · ${at.codec}"
                         v.row("a-$i", ui.Box { style: if sel { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0 }, { mut v =>
                             v.row("ck", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, { mut v =>
@@ -1481,6 +1533,15 @@ priv fn draw_cc_dialog(st: AppState, s: RetroStyles, mut v: ui.View<Msg>) {
                             v.text_box("t", lbl, .Fill, .Fixed { pt: 18.0 }, if sel { s.sb_txt_sel } else { s.sb_txt })
                         })
                         v.on_click(Msg.CastAudioSelect { ord: at.ord })
+                    }
+                    if active_can_pt || st.cast_audio_passthrough {
+                        v.row("a-pt", ui.Box { style: if st.cast_audio_passthrough { s.sb_row_sel } else { s.sb_row }, w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 4.0 }, { mut v =>
+                            v.row("ck", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }, { mut v =>
+                                if st.cast_audio_passthrough { v.text("c", "✓", s.sb_txt_sel) }
+                            })
+                            v.text_box("t", "5.1 AC-3/EAC-3 Passthrough", .Fill, .Fixed { pt: 18.0 }, if st.cast_audio_passthrough { s.sb_txt_sel } else { s.sb_txt })
+                        })
+                        v.on_click(Msg.CastAudioPassthroughToggle)
                     }
                 }
             })
@@ -1550,6 +1611,7 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.InProgress })
     v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.SelectNav { nav: NavView.Library })
     v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings { section: SettingsSection.Appearance })
+    v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, Msg.FocusSearch)
     v.key(ui.KeyIn.Char { ch: 108u32 }, ui.Mods { cmd: true, shift: true }, Msg.CycleRetroMode)
     v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.ToggleAddBar)
     v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, Msg.ToggleCmdK)
@@ -1558,14 +1620,27 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.PasteAndWatch)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.DismissAll)
 
-    if st.cast_active && st.modal != ActiveModal.CmdK {
+    if st.cast_active && st.modal == ActiveModal.None && st.search_field.value.is_empty() {
         v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastTogglePlayPause)
         v.key(ui.KeyIn.Left, ui.Mods {}, Msg.CastSeekDelta { delta: -15.0 })
         v.key(ui.KeyIn.Right, ui.Mods {}, Msg.CastSeekDelta { delta: 15.0 })
         v.key(ui.KeyIn.Left, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: -60.0 })
         v.key(ui.KeyIn.Right, ui.Mods { shift: true }, Msg.CastSeekDelta { delta: 60.0 })
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.CastVolumeDelta { delta: 0.1 })
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.CastVolumeDelta { delta: -0.1 })
+        v.key(ui.KeyIn.Left, ui.Mods { opt: true }, Msg.CastChapterJump { dir: -1i64 })
+        v.key(ui.KeyIn.Right, ui.Mods { opt: true }, Msg.CastChapterJump { dir: 1i64 })
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, Msg.CastUndoSeek)
+        v.key(ui.KeyIn.Char { ch: 109u32 }, ui.Mods {}, Msg.CastToggleMute)
         v.key(ui.KeyIn.Char { ch: 99u32 }, ui.Mods {}, Msg.CastSubtitleToggle)
+        v.key(ui.KeyIn.Char { ch: 91u32 }, ui.Mods {}, Msg.CastSubOffset { delta: -0.25, reset: false })
+        v.key(ui.KeyIn.Char { ch: 93u32 }, ui.Mods {}, Msg.CastSubOffset { delta: 0.25, reset: false })
+        if !st.cast_next_title.is_empty() {
+            v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods {}, Msg.CastPlayNext)
+        }
+        for d in 0u64..10u64 {
+            v.key(ui.KeyIn.Char { ch: (48u64 + d).to_u32() }, ui.Mods {}, Msg.CastJumpTenth { tenth: d })
+        }
     }
 
     let vp = v.vp()
@@ -1606,7 +1681,7 @@ pub fn draw_app(st: AppState, cmdk_rows: Vec<CmdKEntry>, mut v: ui.View<Msg>) {
                     v.row("win-p", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 3.0, bottom: 3.0 } }, { mut v =>
                         v.col("mac-win", ui.Box { style: s.win_frame, w: .Fill, h: .Fill }, { mut v =>
                             let close_msg = if in_settings { Msg.CloseSettings } else { Msg.SelectNav { nav: NavView.Downloads } }
-                            draw_striped_titlebar(mut v, "win-tb", window_title_for(st), win_w_est, p, s, true, move close_msg)
+                            draw_striped_titlebar(mut v, "win-tb", window_title_for(st), win_w_est, p, s, true, true, move close_msg)
                             draw_finder_info_bar(st, s, win_w_est, mut v)
 
                             v.row("win-split", ui.Box { w: .Fill, h: .Fill }, { mut v =>

@@ -80,10 +80,13 @@ pub enum CmdKAction {
     ScanTvs
     OpenDownloadsDir
     CastToggle
+    CastMuteToggle
     CastStop
     CastNext
     ResumeLastCast
     ToggleLogin
+    ToggleSidebar
+    ClearFilter
 }
 
 pub struct CmdKEntry {
@@ -96,6 +99,7 @@ pub struct CmdKEntry {
 
 pub struct AppState {
     pub env: opul_sdk.shell.ShellEnv
+    pub core_synced: bool
     pub daemon_online: bool
     pub shell_online: bool
     pub shell_synced: bool
@@ -155,6 +159,8 @@ pub struct AppState {
     pub cast_state: str
     pub cast_time: f64
     pub cast_duration: f64
+    pub cast_volume: f64
+    pub cast_muted: bool
     pub cast_hls_base: f64
     pub cast_hls_end: f64
     pub cast_streaming: bool
@@ -216,6 +222,8 @@ pub enum Msg {
     SetTheme { is_light: bool }
     ToggleTheme
     ToggleAddBar
+    CloseAddBar
+    FocusSearch
     SearchEdit { change: ui.FieldChange }
     ClearSearch
     ToggleOutputMenu
@@ -252,6 +260,8 @@ pub enum Msg {
     ScrubUp { secs: f64, ratio: f32 }
     ScrubCancel
     CastTogglePlayPause
+    CastToggleMute
+    CastVolumeDelta { delta: f64 }
     CastSeekDelta { delta: f64 }
     CastUndoSeek
     CastJumpTenth { tenth: u64 }

@@ -259,3 +259,33 @@ test "LoginItemStatus and AirPlayCmd wire conversions roundtrip cleanly" {
     assert opul_sdk.shell.AirPlayCmd.from_raw(7u64).is_none()
     assert opul_sdk.shell.AirPlayCmd.Seek.to_raw() == 3u64
 }
+
+test "multi-token search handles torrent punctuation and cross-field Cmd+K scoring" {
+    assert opul_sdk.fmt.matches_search_tokens("buck 2008", "Big.Buck.Bunny_2008_(4K).mkv")
+    assert opul_sdk.fmt.matches_search_tokens("bunny 4k mkv", "Big.Buck.Bunny_2008_(4K).mkv")
+    assert !opul_sdk.fmt.matches_search_tokens("buck 2009", "Big.Buck.Bunny_2008_(4K).mkv")
+    assert opul_sdk.fmt.matches_search_tokens("   ", "Anything")
+
+    let s_exact = opul_sdk.fmt.score_search_tokens("dark", "Dark", "Theme", "color")
+    let s_prefix = opul_sdk.fmt.score_search_tokens("switch", "Switch to Dark Theme", "Cmd+Shift+L", "theme")
+    let s_multi = opul_sdk.fmt.score_search_tokens("buck mkv", "Big.Buck.Bunny.2008", "Download", "video mkv")
+    let s_miss = opul_sdk.fmt.score_search_tokens("buck flac", "Big.Buck.Bunny.2008", "Download", "video mkv")
+    assert s_exact > s_prefix
+    assert s_prefix > s_multi
+    assert s_multi > 0u64
+    assert s_miss == 0u64
+}
+
+test "parse_cast_snap parses volume and muted with safe defaults" {
+    let j = "{\"active\":true,\"device\":\"Living Room\",\"title\":\"Film\",\"state\":\"PLAYING\",\"current_time\":42.0,\"duration\":120.0,\"volume\":0.65,\"muted\":true}"
+    let snap = opul_sdk.core.parse_cast_snap(j)
+    assert snap.active
+    assert snap.muted
+    assert snap.volume > 0.64 && snap.volume < 0.66
+
+    let j_min = "{\"active\":true,\"device\":\"TV\",\"title\":\"Show\",\"state\":\"PAUSED\"}"
+    let snap2 = opul_sdk.core.parse_cast_snap(j_min)
+    assert snap2.active
+    assert !snap2.muted
+    assert snap2.volume > 0.99
+}

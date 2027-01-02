@@ -26,6 +26,9 @@ pub struct State {
     pub toast: str
     pub toast_ticks: u64
     pub phase: f32
+    pub reduce_motion: bool
+    pub drop_hovering: bool
+    pub user_picked_output: bool
     pub chrome_insets: opul_desktop.WindowChromeInsets
     pub want_quit: bool
 }
@@ -35,6 +38,7 @@ pub enum Msg {
     FrameTick
     CanvasClick { x: f32, y: f32, w: f32, h: f32 }
     ToggleAdd
+    CloseAdd
     InputEdit { change: ui.FieldChange }
     SubmitInput
     Paste
@@ -134,11 +138,15 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
         font: ui.Font { size_pt: 12.5, face: ui.FACE_REGULAR },
     })
 
-    v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods {}, Msg.ToggleAdd)
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.Paste)
     v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, Msg.OpenFile)
-    if st.cast.active {
-        v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastToggle)
+    v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.ToggleAdd)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseAdd)
+    if !st.show_add {
+        v.key(ui.KeyIn.Char { ch: 97u32 }, ui.Mods {}, Msg.ToggleAdd)
+        if st.cast.active {
+            v.key(ui.KeyIn.Char { ch: 32u32 }, ui.Mods {}, Msg.CastToggle)
+        }
     }
 
     let phase = st.phase
@@ -304,6 +312,7 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
                             w: .Fill, h: .Fixed { pt: 34.0 }, style: input_st,
                         }, { move ch => Msg.InputEdit { change: move ch } })
                         v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.SubmitInput)
+                        v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseAdd)
                         v.button_styled("launch", "Launch", btn_hi, Msg.SubmitInput)
                     })
                 })
@@ -355,6 +364,16 @@ priv fn draw_orbit_scene(st: State, mut v: ui.View<Msg>) {
                 }
             })
         })
+        if st.drop_hovering {
+            let drop_scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x060913u32, 0.84)), pad: ui.Insets.all(28.0) })
+            let drop_frame = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0ea5e9u32, 0.14)), border: .Some(ui.Color.from_rgb(0x38bdf8u32, 1.0)), border_w: 2.0, radius: 14.0, corners: .Rounded })
+            v.col("drop-layer", ui.Box { style: drop_scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+                v.col("drop-box", ui.Box { style: drop_frame, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }, { mut v =>
+                    v.text("t", "DROP INTO ORBIT", title_st)
+                    v.text("s", "Release a .torrent file, magnet link, or media file.", sub_st)
+                })
+            })
+        }
     })
 }
 
@@ -397,6 +416,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             toast: "",
             toast_ticks: 0u64,
             phase: 0.0,
+            reduce_motion: opul_desktop.reduce_motion(),
+            drop_hovering: false,
+            user_picked_output: false,
             chrome_insets: opul_desktop.empty_chrome_insets(),
             want_quit: false,
         }
@@ -446,13 +468,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                     r.sh.clear()
                     r.sh.window_with(ui.app.MAIN, "Opul · Orbit", spec)
                     if wake_r >= 0i32 { r.sh.fd(wake_r, Msg.WorkerReady) }
-                    r.sh.every("orbit-tick", std.time.millis(33i64), Msg.FrameTick)
+                    if !st.reduce_motion {
+                        r.sh.every("orbit-tick", std.time.millis(33i64), Msg.FrameTick)
+                    } else if st.toast_ticks > 0u64 {
+                        r.sh.every("orbit-tick", std.time.millis(500i64), Msg.FrameTick)
+                    }
                     r.reconcile_windows()
                     if !opened {
                         if !r.is_open(ui.app.MAIN) { clean = true; exit_code = 2u8; break }
                         opened = true
                         let _ = opul_desktop.install_app_icon(env.resources_dir)
                         let _ = opul_desktop.attach_file_drop("Opul · Orbit", wake_w)
+                        let _ = opul_desktop.bind_window_frame("Opul · Orbit", env.state_dir)
                         // Customize macOS traffic lights if desired (`Overlay` | `StandardTitlebar` | `HiddenTrafficLights`):
                         // let _ = opul_desktop.set_window_chrome("Opul · Orbit", opul_desktop.WindowChrome.HiddenTrafficLights)
                     }
@@ -481,20 +508,33 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                 let sink = r.begin_on_any(slot)
                                 match move msg {
                                     .FrameTick => {
-                                        st.phase += 0.033
+                                        if !st.reduce_motion {
+                                            st.phase += 0.033
+                                        }
                                         if st.toast_ticks > 0u64 {
-                                            st.toast_ticks -= 1u64
+                                            let dec: u64 = if st.reduce_motion { 15u64 } else { 1u64 }
+                                            st.toast_ticks = if st.toast_ticks > dec { st.toast_ticks - dec } else { 0u64 }
                                             if st.toast_ticks == 0u64 { st.toast = "" }
                                         }
                                     },
                                     .WorkerReady => {
                                         opul_sdk.ipc.drain_wake(wake_r)
+                                        st.reduce_motion = opul_desktop.reduce_motion()
+                                        st.drop_hovering = opul_desktop.file_drop_hovering()
                                         let batch = opul_sdk.live.drain_events(events)
                                         for i in 0u64..batch.len() {
                                             match batch[i].clone() {
                                                 .FastSync { online, stats, transfers } => { st.online = online; st.stats = move stats; st.transfers = move transfers },
                                                 .CastSync { snap, .. } => { st.cast = move snap },
                                                 .TvsSync { devices, .. } => { st.devices = move devices },
+                                                .ShellSync { status } => {
+                                                    if !st.user_picked_output && !status.target.name.is_empty() {
+                                                        st.target_ip = status.target.ip.clone()
+                                                        st.target_name = status.target.name.clone()
+                                                        st.target_port = status.target.port
+                                                        st.target_proto = status.target.proto.clone()
+                                                    }
+                                                },
                                                 .ActionDone { msg, .. } => { st.toast = move msg; st.toast_ticks = 120u64 },
                                                 .ShellCommands { commands } => {
                                                     for k in 0u64..commands.len() {
@@ -505,6 +545,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                                                 let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move source, target_ip: st.target_ip.clone(), target_name: st.target_name.clone(), target_port: st.target_port, target_proto: st.target_proto.clone() })
                                                             },
                                                             .TargetChanged { target } => {
+                                                                st.user_picked_output = true
                                                                 st.target_ip = move target.ip
                                                                 st.target_name = move target.name
                                                                 st.target_port = target.port
@@ -547,10 +588,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                                 let dy = y - by
                                                 if dx * dx + dy * dy <= 576.0 {
                                                     let d = st.devices[di]
+                                                    st.user_picked_output = true
                                                     st.target_ip = d.ip.clone()
                                                     st.target_name = d.name.clone()
                                                     st.target_port = d.port
                                                     st.target_proto = d.protocol.clone()
+                                                    if st.env.managed {
+                                                        let _ = job_tx.try_send(opul_sdk.live.LiveJob.SetShellTarget {
+                                                            target: opul_sdk.shell.PlaybackTarget {
+                                                                ip: st.target_ip.clone(), name: st.target_name.clone(),
+                                                                port: st.target_port, proto: st.target_proto.clone(),
+                                                                busy: d.busy, status: d.status.clone(),
+                                                            },
+                                                        })
+                                                    }
                                                     st.toast = "Targeted ${d.name}"
                                                     st.toast_ticks = 90u64
                                                     break
@@ -558,7 +609,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                             }
                                         }
                                     },
-                                    .ToggleAdd => { st.show_add = !st.show_add },
+                                    .ToggleAdd => {
+                                        st.show_add = !st.show_add
+                                        if st.show_add { sink.focus(ui.key("orbit-root").child("hud").child("add-wrap").child("add-card").child("in")) }
+                                    },
+                                    .CloseAdd => { st.show_add = false },
                                     .InputEdit { change } => { let _ = st.input.apply_change(change) },
                                     .SubmitInput => {
                                         let src = st.input.value.trim()
@@ -582,7 +637,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                     },
                                     .ScanTvs => { let _ = job_tx.try_send(opul_sdk.live.LiveJob.ScanTvs { notify: true }) },
                                     .SelectMac => {
+                                        st.user_picked_output = true
                                         st.target_ip = ""; st.target_name = "This Mac"; st.target_port = 0u64; st.target_proto = ""
+                                        if st.env.managed {
+                                            let _ = job_tx.try_send(opul_sdk.live.LiveJob.SetShellTarget {
+                                                target: opul_sdk.shell.PlaybackTarget { ip: "", name: "This Mac", port: 0u64, proto: "", busy: false, status: "" },
+                                            })
+                                        }
                                     },
                                     .SelectTransfer { hash } => { st.selected_hash = move hash },
                                     .PlaySelected => {

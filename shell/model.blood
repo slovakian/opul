@@ -219,11 +219,14 @@ pub fn initial_state(
     }
 }
 
-pub fn push_look_cmd(mut st: ShellState, move cmd: opul_sdk.shell.ShellCommand) {
+pub fn push_look_cmd(mut st: ShellState, move cmd: opul_sdk.shell.ShellCommand) needs { opul_sdk.ipc.IpcBridge } {
     if st.pending_cmds.len() >= 64u64 {
         let kept: Vec<opul_sdk.shell.ShellCommand> = []
         for i in 1u64..st.pending_cmds.len() { kept.push(st.pending_cmds[i].clone()) }
         st.pending_cmds = move kept
     }
     st.pending_cmds.push(move cmd)
+    if !st.headless && !st.state_dir.is_empty() {
+        opul_sdk.ipc.bump_notify("${st.state_dir}/cmd.notify")
+    }
 }

@@ -18,6 +18,9 @@ pub shareable extern service IpcBridge {
     fn opul_sdk_fd_read(fd: i32, mut buf: [u8]) -> i32 = "opul_sdk_fd_read"
     fn opul_sdk_fd_close(fd: i32) = "opul_sdk_fd_close"
     fn opul_sdk_flock_try(path_bytes: [u8]) -> i32 = "opul_sdk_flock_try"
+    fn opul_sdk_fd_wait_readable(fd: i32, timeout_ms: i32) -> i32 = "opul_sdk_fd_wait_readable"
+    fn opul_sdk_bump_notify(path_bytes: [u8]) = "opul_sdk_bump_notify"
+    fn opul_sdk_notify_stamp(path_bytes: [u8]) -> u64 = "opul_sdk_notify_stamp"
 }
 
 pub struct HttpRequest {
@@ -80,6 +83,26 @@ pub fn try_flock(path: str) -> i32 needs { IpcBridge } {
     if path.is_empty() { return -1i32 }
     let raw: [u8] = path
     IpcBridge.opul_sdk_flock_try(raw)
+}
+
+/// Blocks up to `timeout_ms` until `fd` is readable (eliminates busy-poll sleep loops).
+pub fn wait_readable(fd: i32, timeout_ms: i32) -> bool needs { IpcBridge } {
+    if fd < 0i32 { return false }
+    IpcBridge.opul_sdk_fd_wait_readable(fd, timeout_ms) > 0i32
+}
+
+/// Lightweight cross-process notification stamp bump (2us stat-checkable wakeup for Looks).
+pub fn bump_notify(path: str) needs { IpcBridge } {
+    if path.is_empty() { return }
+    let raw: [u8] = path
+    IpcBridge.opul_sdk_bump_notify(raw)
+}
+
+/// Reads the combined `(size, mtime_ns)` stamp of a notification file with a single `stat()`.
+pub fn notify_stamp(path: str) -> u64 needs { IpcBridge } {
+    if path.is_empty() { return 0u64 }
+    let raw: [u8] = path
+    IpcBridge.opul_sdk_notify_stamp(raw)
 }
 
 pub fn home_dir() -> str needs { std.sys.Env } {

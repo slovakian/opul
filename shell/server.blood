@@ -260,7 +260,7 @@ pub fn run_rpc_server(
         if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
         let cfd_raw = opul_sdk.ipc.accept_unix_nb(listen_fd)
         if cfd_raw < 0i32 {
-            std.time.sleep(std.time.millis(15i64))
+            let _ = opul_sdk.ipc.wait_readable(listen_fd, 150i32)
             continue
         }
         defer opul_sdk.ipc.close_fd(cfd_raw)
@@ -272,8 +272,8 @@ pub fn run_rpc_server(
             opul_sdk.ipc.signal_wake(wake_w)
 
             let reply_opt: Option<(u16, str)> = .None
-            // Wait up to 125s (allows `blood build` during live Look switch)
-            for _ in 0u64..25000u64 {
+            // Wait up to 125s (allows `blood build` during live Look switch); 1ms fast path for instant RPCs
+            for iter in 0u64..25025u64 {
                 if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
                 let got = std.sync.Shared.with_mutex(mailbox, { mut mb =>
                     mb.take_reply(my_id)
@@ -282,7 +282,7 @@ pub fn run_rpc_server(
                     reply_opt = .Some(move r)
                     break
                 }
-                std.time.sleep(std.time.millis(5i64))
+                std.time.sleep(std.time.millis(if iter < 25u64 { 1i64 } else { 5i64 }))
             }
             match move reply_opt {
                 .Some((code, body)) => {

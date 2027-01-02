@@ -16,6 +16,9 @@ Package {
             "opul_sdk_fd_read",
             "opul_sdk_fd_close",
             "opul_sdk_flock_try",
+            "opul_sdk_fd_wait_readable",
+            "opul_sdk_bump_notify",
+            "opul_sdk_notify_stamp",
         ]
         common: Link {
             c_sources: ["unix_ipc.c"]

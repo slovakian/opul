@@ -250,6 +250,7 @@ priv fn sample_state(populated: bool) -> AppState {
 
     AppState {
         env,
+        core_synced: true,
         daemon_online: true,
         shell_online: true,
         shell_synced: true,
@@ -309,6 +310,8 @@ priv fn sample_state(populated: bool) -> AppState {
         cast_state: "IDLE",
         cast_time: 0.0,
         cast_duration: 0.0,
+        cast_volume: 1.0,
+        cast_muted: false,
         cast_hls_base: 0.0,
         cast_hls_end: 0.0,
         cast_streaming: false,
@@ -788,7 +791,7 @@ test "About and Cmd+K dialogs cause zero shift on open and selection movement" {
 
     // Cmd+K open and Up/Down selection
     let krows: Vec<CmdKEntry> = [
-        CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & monitor style", tag: "⌘,", action: CmdKAction.OpenAppearance, score: 100u64 },
+        CmdKEntry { title: "Settings: Appearance", subtitle: "Looks & monitor style", tag: "⌘,", action: CmdKAction.OpenSettings { section: SettingsSection.Appearance }, score: 100u64 },
         CmdKEntry { title: "Big Buck Bunny", subtitle: "42.7% · 4.8 GB", tag: "PLAY", action: CmdKAction.PlayTransfer { hash: "aaaa", content_kind: "video" }, score: 80u64 },
     ]
     let k1 = s1.clone()
@@ -839,6 +842,12 @@ test "TV Remote DA preparing->playing, Play/Pause, CC toggle, and CC dialog caus
     s4.cast_active_sub = 1u64
     let w_cc = step_state(s4.clone(), [], 820.0, 520.0)
     assert_zero_shift("CastCCToggle(820)", w_play, w_cc)
+
+    // Toggle Mute causes zero shift
+    let sm = s2.clone()
+    sm.cast_muted = true
+    let w_mute = step_state(sm, [], 820.0, 520.0)
+    assert_zero_shift_except_y_in("CastMute(820)", w_play, w_mute, 400.0, 445.0)
 
     // Open CC dialog and switch track
     let s5 = s2.clone()
@@ -899,7 +908,15 @@ test "Continue Watching, Drop overlay, Toast, and Zoomed window are lint-clean a
 
     let se = sample_state(false)
     assert lint_str("Empty(820)", step_state(se.clone(), [], 820.0, 520.0)) == ""
-    assert lint_str("Empty(1080)", step_state(se, [], 1080.0, 680.0)) == ""
+    assert lint_str("Empty(1080)", step_state(se.clone(), [], 1080.0, 680.0)) == ""
+
+    // Boot state (!core_synced) avoids flashing Welcome card before Core answers
+    let sboot = se.clone()
+    sboot.core_synced = false
+    let wboot = step_state(sboot, [], 820.0, 520.0)
+    assert rect_of_text(wboot, "Starting Opul Core...").is_some()
+    assert rect_of_text(wboot, "Welcome to Opul Classic").is_none()
+    assert lint_str("Boot(820)", wboot) == ""
 }
 
 test "desktop texture clamping matches rasterized RGBA buffer size on 4K/ultrawide displays" {

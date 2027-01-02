@@ -1258,6 +1258,20 @@ pub fn dispatch_http(
                 n += 1u64
             }
         }
+        if n > 0u64 {
+            let deadline = std.perf.now_ns() + 150_000_000u64
+            while std.perf.now_ns() < deadline {
+                let all_paused = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+                    let ok = true
+                    for i in 0u64..st.snapshot.torrents.len() {
+                        if !st.snapshot.torrents[i].paused { ok = false; break }
+                    }
+                    ok
+                })
+                if all_paused { break }
+                std.time.sleep(std.time.millis(2i64))
+            }
+        }
         return send_json(fd, 200u16, "{\"ok\":true,\"paused\":$n}")
     }
     if m == "POST" && p == "/api/v1/torrents/resume-all" {
@@ -1267,6 +1281,20 @@ pub fn dispatch_http(
             if snap.torrents[i].paused {
                 handle.send_cmd(torr.engine.EngineCmd.Resume { info_hash: snap.torrents[i].info_hash })
                 n += 1u64
+            }
+        }
+        if n > 0u64 {
+            let deadline = std.perf.now_ns() + 150_000_000u64
+            while std.perf.now_ns() < deadline {
+                let none_paused = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+                    let ok = true
+                    for i in 0u64..st.snapshot.torrents.len() {
+                        if st.snapshot.torrents[i].paused { ok = false; break }
+                    }
+                    ok
+                })
+                if none_paused { break }
+                std.time.sleep(std.time.millis(2i64))
             }
         }
         return send_json(fd, 200u16, "{\"ok\":true,\"resumed\":$n}")
@@ -1297,8 +1325,17 @@ pub fn dispatch_http(
                 let .Some(ih) = ih_opt else {
                     return send_error_json(fd, 404u16, "not_found", "torrent not found")
                 }
+                let hex = ih.to_hex()
                 handle.send_cmd(torr.engine.EngineCmd.Remove { info_hash: ih, delete_files: del_files })
-                return send_json(fd, 200u16, "{\"removed\":\"${ih.to_hex()}\",\"deleted_files\":[],\"failed_paths\":[],\"reclaimed_bytes\":0}")
+                let deadline = std.perf.now_ns() + 200_000_000u64
+                while std.perf.now_ns() < deadline {
+                    let gone = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+                        lookup_torrent(st.snapshot, hex).is_none()
+                    })
+                    if gone { break }
+                    std.time.sleep(std.time.millis(2i64))
+                }
+                return send_json(fd, 200u16, "{\"removed\":\"$hex\",\"deleted_files\":[],\"failed_paths\":[],\"reclaimed_bytes\":0}")
             }
         } else {
             let act = segs[1]
@@ -1506,9 +1543,25 @@ pub fn dispatch_http(
                 if act == "pause" { handle.send_cmd(torr.engine.EngineCmd.Pause { info_hash: ih }) }
                 else if act == "resume" { handle.send_cmd(torr.engine.EngineCmd.Resume { info_hash: ih }) }
                 else { handle.send_cmd(torr.engine.EngineCmd.Recheck { info_hash: ih }) }
-                std.time.sleep(std.time.millis(10i64))
+                let hex = ih.to_hex()
+                if act == "pause" || act == "resume" {
+                    let want_paused = act == "pause"
+                    let deadline = std.perf.now_ns() + 150_000_000u64
+                    while std.perf.now_ns() < deadline {
+                        let settled = std.sync.Shared.with_mutex(handle.shared, { mut st =>
+                            match lookup_torrent(st.snapshot, hex) {
+                                .Some(idx) => st.snapshot.torrents[idx].paused == want_paused,
+                                .None => true,
+                            }
+                        })
+                        if settled { break }
+                        std.time.sleep(std.time.millis(2i64))
+                    }
+                } else {
+                    std.time.sleep(std.time.millis(5i64))
+                }
                 let snap = std.sync.Shared.with_mutex(handle.shared, { mut st => st.snapshot.clone() })
-                if lookup_torrent(snap, ih.to_hex()) is .Some(idx) {
+                if lookup_torrent(snap, hex) is .Some(idx) {
                     let out = std.bytes.Bytes.with_capacity(512u64)
                     push_torrent_json(mut out, snap.torrents[idx], ctx.base_url, true)
                     return send_json(fd, 200u16, std.bytes.Bytes.into_str_lossy(move out))

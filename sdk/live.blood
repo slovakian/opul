@@ -572,6 +572,8 @@ pub fn run_live_poller(
     let last_shell_sig = ""
     let perm_emitted = false
     let last_perm_checked_ns: u64 = 0u64
+    let notify_path = if env.state_dir.is_empty() { "" } else { "${env.state_dir}/cmd.notify" }
+    let last_notify_stamp: u64 = if env.managed { opul_sdk.ipc.notify_stamp(notify_path) } else { 0u64 }
 
     loop {
         if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { break }
@@ -583,7 +585,7 @@ pub fn run_live_poller(
             if !cmds.is_empty() {
                 emit(events, wake_w, LiveEvent.ShellCommands { commands: move cmds })
             }
-            if cycle % 2u64 == 0u64 {
+            if last_cast_active || cycle % 2u64 == 0u64 {
                 if shell.status() is .Some((sh_st, sh_sig)) {
                     if sh_sig != last_shell_sig {
                         last_shell_sig = move sh_sig
@@ -639,10 +641,15 @@ pub fn run_live_poller(
         let want_cast_poll = online && ((last_cast_active && (cycle % 2u64 == 0u64)) || (cycle % 4u64 == 0u64))
         if want_cast_poll {
             if core.cast_status() is .Some((cs, cast_sig)) {
+                let ended_now = last_cast_active && !cs.active
                 last_cast_active = cs.active
                 if cast_sig != last_cast_sig {
                     last_cast_sig = move cast_sig
                     emit(events, wake_w, LiveEvent.CastSync { snap: move cs, from_action: false })
+                }
+                if ended_now {
+                    let last_c = core.last_cast()
+                    emit(events, wake_w, LiveEvent.LastCastSync { last: move last_c })
                 }
             }
         }
@@ -658,6 +665,17 @@ pub fn run_live_poller(
         let sleep_steps: u64 = if has_active { 12u64 } else if env.managed { 16u64 } else { 36u64 }
         for _ in 0u64..sleep_steps {
             if (stop_flag.with { a => a.load(std.sync.Ordering.Acquire) }) { return }
+            if env.managed && !notify_path.is_empty() {
+                let stamp = opul_sdk.ipc.notify_stamp(notify_path)
+                if stamp != last_notify_stamp {
+                    last_notify_stamp = stamp
+                    let cmds = shell.poll_commands()
+                    if !cmds.is_empty() {
+                        emit(events, wake_w, LiveEvent.ShellCommands { commands: move cmds })
+                    }
+                    break
+                }
+            }
             std.time.sleep(std.time.millis(50i64))
         }
     }

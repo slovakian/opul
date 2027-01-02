@@ -12,12 +12,14 @@ pub struct State {
     pub cast: opul_sdk.core.CastSnap
     pub input: ui.TextField
     pub toast: str
+    pub drop_hovering: bool
     pub chrome_insets: opul_desktop.WindowChromeInsets
     pub want_quit: bool
 }
 
 pub enum Msg {
     WorkerReady
+    FocusInput
     InputEdit { change: ui.FieldChange }
     AddInput
     Paste
@@ -60,6 +62,10 @@ priv fn draw(st: State, mut v: ui.View<Msg>) {
         font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD },
     })
 
+    v.key(ui.KeyIn.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.FocusInput)
+    v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, Msg.OpenFile)
+    v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { cmd: true, shift: true }, Msg.Paste)
+
     // Keep top-left UI clear of macOS traffic lights (auto-collapses in fullscreen or StandardTitlebar).
     let top_clear: f32 = if st.chrome_insets.traffic_visible && st.chrome_insets.traffic_bottom > 24.0 {
         st.chrome_insets.traffic_bottom - 24.0 + 4.0
@@ -67,6 +73,7 @@ priv fn draw(st: State, mut v: ui.View<Msg>) {
         0.0
     }
 
+    v.stack("win-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
     v.col("root", ui.Box { style: bg, w: .Fill, h: .Fill, gap: 14.0 }, { mut v =>
         v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 0.0, top: top_clear, right: 0.0, bottom: 0.0 } }, { mut v =>
             v.col("hl", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, { mut v =>
@@ -140,6 +147,17 @@ priv fn draw(st: State, mut v: ui.View<Msg>) {
             })
         }
     })
+    if st.drop_hovering {
+        let drop_scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x101014u32, 0.84)), pad: ui.Insets.all(24.0) })
+        let drop_frame = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0a84ffu32, 0.16)), border: .Some(ui.Color.from_rgb(0x0a84ffu32, 1.0)), border_w: 2.0, radius: 14.0, corners: .Rounded })
+        v.col("drop-layer", ui.Box { style: drop_scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }, { mut v =>
+            v.col("drop-box", ui.Box { style: drop_frame, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }, { mut v =>
+                v.text("t", "Drop to stream or download", title_st)
+                v.text("s", "Release a .torrent file, magnet link, or media file.", sub_st)
+            })
+        })
+    }
+    })
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } {
@@ -172,6 +190,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
             cast: opul_sdk.core.empty_cast_snap(),
             input: ui.TextField {},
             toast: "",
+            drop_hovering: false,
             chrome_insets: opul_desktop.empty_chrome_insets(),
             want_quit: false,
         }
@@ -227,6 +246,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                         opened = true
                         let _ = opul_desktop.install_app_icon(env.resources_dir)
                         let _ = opul_desktop.attach_file_drop("Opul Starter", wake_w)
+                        let _ = opul_desktop.bind_window_frame("Opul Starter", env.state_dir)
                         // macOS Window Chrome: default `Overlay` draws native traffic lights over top-left
                         // (clear them via `window_chrome_insets`). Or pick a dedicated native titlebar or
                         // hide traffic lights for full-bleed custom/retro/game UIs:
@@ -259,6 +279,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                 match move msg {
                                     .WorkerReady => {
                                         opul_sdk.ipc.drain_wake(wake_r)
+                                        st.drop_hovering = opul_desktop.file_drop_hovering()
                                         let batch = opul_sdk.live.drain_events(events)
                                         for i in 0u64..batch.len() {
                                             match batch[i].clone() {
@@ -286,6 +307,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
                                             let _ = job_tx.try_send(opul_sdk.live.LiveJob.LaunchSource { source: move d, target_ip: "", target_name: "This Mac", target_port: 0u64, target_proto: "" })
                                         }
                                     },
+                                    .FocusInput => { sink.focus(ui.key("win-root").child("root").child("add").child("in")) },
                                     .InputEdit { change } => { let _ = st.input.apply_change(change) },
                                     .AddInput => {
                                         let src = st.input.value.trim()

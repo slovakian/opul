@@ -318,3 +318,37 @@ test "PeerPhase makes incoming pre-handshake peers independent of torrent 0" {
     assert !act.is_active_for(0u64)
     assert !act.is_pre_handshake()
 }
+
+test "sort_catalog_entries orders pinned first then newest mtime then name" {
+    let items: Vec<torr.catalog.CatalogEntry> = [
+        torr.catalog.CatalogEntry {
+            info_hash: "1", name: "Old Unpinned", dir: "/dl/1", main_file_path: "",
+            content_kind: "video", format_label: "MKV", file_count: 1u64,
+            total_bytes: 100u64, downloaded_bytes: 100u64, completed: true,
+            pinned: false, mtime_ns: 1000i64, added_at: "",
+        },
+        torr.catalog.CatalogEntry {
+            info_hash: "2", name: "New Unpinned", dir: "/dl/2", main_file_path: "",
+            content_kind: "video", format_label: "MKV", file_count: 1u64,
+            total_bytes: 100u64, downloaded_bytes: 100u64, completed: true,
+            pinned: false, mtime_ns: 5000i64, added_at: "",
+        },
+        torr.catalog.CatalogEntry {
+            info_hash: "3", name: "Older Pinned", dir: "/dl/3", main_file_path: "",
+            content_kind: "video", format_label: "MKV", file_count: 1u64,
+            total_bytes: 100u64, downloaded_bytes: 100u64, completed: true,
+            pinned: true, mtime_ns: 2000i64, added_at: "",
+        },
+        torr.catalog.CatalogEntry {
+            info_hash: "4", name: "Newer Pinned", dir: "/dl/4", main_file_path: "",
+            content_kind: "video", format_label: "MKV", file_count: 1u64,
+            total_bytes: 100u64, downloaded_bytes: 100u64, completed: true,
+            pinned: true, mtime_ns: 4000i64, added_at: "",
+        },
+    ]
+    torr.catalog.sort_catalog_entries(mut items)
+    assert items[0].name == "Newer Pinned"
+    assert items[1].name == "Older Pinned"
+    assert items[2].name == "New Unpinned"
+    assert items[3].name == "Old Unpinned"
+}

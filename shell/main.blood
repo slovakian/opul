@@ -271,6 +271,7 @@ priv fn handle_menubar_actions(
             .CastToggle => {
                 if st.cast_snap.active {
                     let is_paused = st.cast_snap.state == "PAUSED"
+                    st.cast_snap.state = if is_paused { "PLAYING" } else { "PAUSED" }
                     if st.cast_snap.airplay {
                         let ap_cmd = if is_paused { opul_sdk.shell.AirPlayCmd.Resume } else { opul_sdk.shell.AirPlayCmd.Pause }
                         let _ = ShellBridge.opul_sh_airplay_control(ap_cmd.to_raw(), 0.0)
@@ -284,6 +285,8 @@ priv fn handle_menubar_actions(
                         let _ = ShellBridge.opul_sh_airplay_control(opul_sdk.shell.AirPlayCmd.Stop.to_raw(), 0.0)
                         st.airplay_url = ""
                     }
+                    st.cast_snap.active = false
+                    st.cast_snap.state = "IDLE"
                     let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "stop", val: 0.0 })
                 }
             },
@@ -386,15 +389,18 @@ priv fn handle_media_keys(mut st: ShellState, core_tx: std.sync.Sink<ShellCoreJo
         let mk_val = val_buf[0]
         if cmd == 1u64 {
             let is_paused = st.cast_snap.state == "PAUSED"
+            st.cast_snap.state = if is_paused { "PLAYING" } else { "PAUSED" }
             if st.cast_snap.airplay {
                 let ap_cmd = if is_paused { opul_sdk.shell.AirPlayCmd.Resume } else { opul_sdk.shell.AirPlayCmd.Pause }
                 let _ = ShellBridge.opul_sh_airplay_control(ap_cmd.to_raw(), 0.0)
             }
             let _ = core_tx.try_send(ShellCoreJob.CastControl { action: if is_paused { "resume" } else { "pause" }, val: 0.0 })
         } else if cmd == 2u64 {
+            st.cast_snap.state = "PLAYING"
             if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_control(opul_sdk.shell.AirPlayCmd.Resume.to_raw(), 0.0) }
             let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "resume", val: 0.0 })
         } else if cmd == 3u64 {
+            st.cast_snap.state = "PAUSED"
             if st.cast_snap.airplay { let _ = ShellBridge.opul_sh_airplay_control(opul_sdk.shell.AirPlayCmd.Pause.to_raw(), 0.0) }
             let _ = core_tx.try_send(ShellCoreJob.CastControl { action: "pause", val: 0.0 })
         } else if cmd == 4u64 || cmd == 5u64 {
